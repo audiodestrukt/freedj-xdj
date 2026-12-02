@@ -14,7 +14,7 @@ from test_link import QEMU, MACHINE, IMAGE, dsp_idle_env
 
 W, H = 800, 480
 BROWSE_Y0, ROW_H = 48, 34
-NAMES = ["01 Alpha", "02 Bravo", "03 Charlie", "04 Delta"]
+NAMES = [f"{i:02d} trk" for i in range(1, 17)]   # 16 tracks: more than one window
 
 
 def wav():
@@ -89,22 +89,30 @@ def main(image):
             try: mons.connect(mon); break
             except OSError: time.sleep(0.1)
         mons.setblocking(False)
-        check("the first track auto-loads", bool(wait_for(r"deck: loaded 01 Alpha\.wav", 25)))
-        a = dump("deck")
+        check("the first track auto-loads", bool(wait_for(r"deck: loaded 01 trk\.wav", 25)))
+        dump("deck")
         # Turn the BROWSE knob: opens the list and moves the highlight.
         send("0x0E:1:0:rot")
-        check("the knob opens the browse list", bool(wait_for(r"deck: browse 2/4", 4)))
+        check("the knob opens the browse list", bool(wait_for(r"deck: browse 2/16", 4)))
         b = dump("browse")
-        # The browse list shows several rows of text below the title bar.
-        rowspx = bright(b, BROWSE_Y0, BROWSE_Y0 + 4 * ROW_H)
-        check("the track list is drawn", rowspx > 200, f"{rowspx} text px in the list")
-        # Tap row index 2 (03 Charlie) -> loads it, closes browse.
-        ty = BROWSE_Y0 + 2 * ROW_H + ROW_H // 2
+        rowspx = bright(b, BROWSE_Y0, BROWSE_Y0 + 12 * ROW_H)
+        check("the track list is drawn", rowspx > 600, f"{rowspx} text px in the list")
+        # Scroll past the 12-row window: select track 15 (index 14) -> the list
+        # scrolls so browseTop = 14 - 12 + 1 = 3, and the row sits at window pos 11.
+        send("0x0E:13:0:rot")
+        check("the knob scrolls the list past one window", bool(wait_for(r"deck: browse 15/16", 4)))
+        s2 = dump("scrolled")
+        check("the scrolled list is still drawn", bright(s2, BROWSE_Y0, BROWSE_Y0 + 12 * ROW_H) > 600)
+        # Tap that selected row at its on-screen position (window index 11): the
+        # tap->row math must add browseTop (3) back, landing on index 14 = track 15.
+        WIN = 11
+        ty = BROWSE_Y0 + WIN * ROW_H + ROW_H // 2
         for _ in range(3):
             send(f"400:{ty}:400:tap"); pump(0.5)
-            if re.search(r"deck: browse load 3", out[0]): break
-        check("tapping a row loads that track", bool(wait_for(r"deck: loaded 03 Charlie\.wav", 4)))
-        check("browse closes after loading (deck view returns)", bool(wait_for(r"deck: browse load 3", 2)))
+            if re.search(r"deck: browse load 15", out[0]): break
+        check("a tap in a scrolled list resolves to the right track (browseTop math)",
+              bool(wait_for(r"deck: loaded 15 trk\.wav", 4)))
+        check("browse load reports row 15 (not the window index)", bool(re.search(r"deck: browse load 15 ", out[0])))
         check("no fault", "fatal" not in out[0] and "BL-masked" not in open("build/test_browse.qemu.log").read())
     finally:
         p.kill(); p.wait()
