@@ -10,6 +10,8 @@ inline uint32_t le32(const uint8_t *p) { return static_cast<uint32_t>(p[0] | p[1
 
 constexpr uint32_t kTracks = 0;             // table type 0: tracks
 constexpr uint32_t kKeys = 5;               // table type 5: musical keys
+constexpr uint32_t kPlTree = 7;             // table type 7: playlist tree (folders + playlists)
+constexpr uint32_t kPlEntries = 8;          // table type 8: playlist entries (playlist -> track)
 constexpr uint32_t kHeader = 0x28;          // the page header; the row heap follows
 constexpr int kAnalyzePath = 14;            // a track row's 21 string offsets (at 0x5e): 14 = the analysis path
 constexpr int kKeyId = 0x20;                // a track row's key_id (u32); the keys table names it
@@ -119,5 +121,31 @@ bool tracks(const char *path, const TrackFn &fn)
         });
     fclose(f);
     return found;
+}
+
+bool playlists(const char *path, const PlaylistNodeFn &nodeFn, const PlaylistEntryFn &entryFn)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
+    uint8_t h[0x1c + 16 * 32];
+    const size_t got = fread(h, 1, sizeof h, f);
+    const uint32_t page_size = got >= 0x1c ? le32(h + 4) : 0, ntables = got >= 0x1c ? le32(h + 8) : 0;
+    if (page_size < 512 || page_size > sizeof page || 0x1c + 16 * ntables > got) { fclose(f); return false; }
+    uint32_t pf = 0, pl = 0;
+    // The tree: parent(0) _unknown(4) sort(8) id(0x0c) raw_is_folder(0x10) name(0x14).
+    if (table(h, ntables, kPlTree, pf, pl))
+        forEachRow(f, page_size, kPlTree, pf, pl, [&](const uint8_t *row, const uint8_t *end) {
+            char name[128];
+            if (row + 0x14 > end || !str(row + 0x14, end, name, sizeof name)) return;
+            nodeFn(le32(row + 0x0c), le32(row), static_cast<int>(le32(row + 0x08)), le32(row + 0x10) != 0, name);
+        });
+    // The entries: entry_index(0) track_id(4) playlist_id(8).
+    if (table(h, ntables, kPlEntries, pf, pl))
+        forEachRow(f, page_size, kPlEntries, pf, pl, [&](const uint8_t *row, const uint8_t *end) {
+            if (row + 0x0c > end) return;
+            entryFn(le32(row + 0x08), le32(row + 0x04), static_cast<int>(le32(row)));
+        });
+    fclose(f);
+    return true;
 }
 } // namespace pdb

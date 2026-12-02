@@ -41,6 +41,16 @@ def _key_row(kid, name):
     return row + b"\0" * (-len(row) % 4)
 
 
+def _pl_tree_row(pid, parent, sort, folder, name):
+    # parent(0) unknown(4) sort(8) id(0x0c) raw_is_folder(0x10) name(0x14)
+    row = struct.pack("<IIIII", parent, 0, sort, pid, 1 if folder else 0) + _string(name)
+    return row + b"\0" * (-len(row) % 4)
+
+
+def _pl_entry_row(playlist, track, idx):
+    return struct.pack("<III", idx, track, playlist)        # entry_index, track_id, playlist_id
+
+
 def _page(index, kind, next_page, rows, flags):
     p = bytearray(PAGE)
     heap, offsets = bytearray(), []
@@ -61,19 +71,26 @@ def _page(index, kind, next_page, rows, flags):
     return bytes(p)
 
 
-def export_pdb(tracks, keys=None):
-    """`tracks`: (id, path, anlz, title[, key_id]).  `keys`: [(id, name), ...]."""
-    keys = keys or []
+def export_pdb(tracks, keys=None, playlists=None, playlist_entries=None):
+    """tracks: (id, path, anlz, title[, key_id]).  keys: [(id, name)].
+    playlists: [(id, parent, sort, folder, name)] (the tree, type 7).
+    playlist_entries: [(playlist, track, idx)] (type 8)."""
+    tables = [(0, [_track_row(*t) for t in tracks])]        # (table_type, rows)
+    if keys:             tables.append((5, [_key_row(*k) for k in keys]))
+    if playlists:        tables.append((7, [_pl_tree_row(*p) for p in playlists]))
+    if playlist_entries: tables.append((8, [_pl_entry_row(*e) for e in playlist_entries]))
+
     head = bytearray(PAGE)
-    # unknown, page size, tables, next unused page, unknown, sequence, gap; then each table:
-    # type, empty candidate, first page, last page.
-    ntables = 2 if keys else 1
-    next_unused = 5 if keys else 3
-    struct.pack_into("<IIIIIII", head, 0, 0, PAGE, ntables, next_unused, 5, 1, 0)
-    struct.pack_into("<IIII", head, 0x1c, 0, 0, 1, 2)             # table 0: tracks, pages 1-2
-    out = bytes(head) + _page(1, 0, 2, [], 0x64) + _page(2, 0, 3, [_track_row(*t) for t in tracks], 0x34)
-    if keys:
-        struct.pack_into("<IIII", head, 0x2c, 5, 0, 3, 4)          # table 1: keys, pages 3-4
-        out = bytes(head) + _page(1, 0, 2, [], 0x64) + _page(2, 0, 3, [_track_row(*t) for t in tracks], 0x34) \
-              + _page(3, 5, 4, [], 0x64) + _page(4, 5, 5, [_key_row(*k) for k in keys], 0x34)
+    # Two pages per table (an empty candidate, then the rows), numbered from 1.
+    laid, pg = [], 1
+    for i, (typ, rows) in enumerate(tables):
+        struct.pack_into("<IIII", head, 0x1c + 16 * i, typ, 0, pg, pg + 1)   # type, _, first, last
+        laid.append((pg, typ, rows)); pg += 2
+    # unknown, page size, ntables, next unused page, unknown, sequence, gap.
+    struct.pack_into("<IIIIIII", head, 0, 0, PAGE, len(tables), pg, 5, 1, 0)
+
+    out = bytes(head)
+    for first, typ, rows in laid:
+        out += _page(first, typ, first + 1, [], 0x64)        # empty candidate
+        out += _page(first + 1, typ, first + 2, rows, 0x34)  # the rows
     return out

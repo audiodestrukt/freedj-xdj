@@ -12,6 +12,8 @@ void begin();
 // `id`: its rekordbox ID from the stick's export.pdb (main/pdb.h), 0 = none;
 // our status names it, so a peer can find the track on our stick over NFS.
 void add_track(const char *audio, const char *anlz, float bpm, uint32_t id, const char *key = "");
+void add_playlist_node(uint32_t id, uint32_t parent, int sort, bool folder, const char *name);
+void add_playlist_entry(uint32_t playlist, uint32_t track, int idx);
 int  tracks();
 void apply(const deck::Event &e);
 // Call every pass: decode ahead (within a time budget), then fill the DSP's

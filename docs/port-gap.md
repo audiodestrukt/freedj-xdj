@@ -68,7 +68,7 @@ Deliberately not targeted for this port, by hardware reality or decision:
 | USB stick playback (MP3/AAC/WAV/AIFF/FLAC/ALAC) | ✅ all | **partial** — WAV + MP3 only | Add AAC/M4A, FLAC, ALAC, AIFF, OGG decoders |
 | LAN / rekordbox-linked USB playback (read remote) | ✅ | **missing** | Add NFS/dbserver *client* to load from other players |
 | rekordbox library: grid, cues, waveforms | ✅ | **done** (ANLZ + export.pdb parsed) | — |
-| Browse: categories, playlist, tag list, search | ✅ | **partial** — touch track list done | The BROWSE knob opens a touch track list over the deck, a tap loads a row (`tools/test_browse.py`). Categories / playlist / search keyboard still to build on it. |
+| Browse: categories, playlist, tag list, search | ✅ | **partial** — track list + playlist tree done | The BROWSE knob opens a browse view over the deck: a flat track list, or the rekordbox playlist tree (folders + playlists, pdb types 7/8) that drills in on a tap; BACK walks up (`test_browse.py`, `test_playlist.py`). Categories (artist/key/BPM) and a search keyboard still to build on it. |
 | Track filter / sort / key sync | ✅ (planned) | **missing** | Lower priority |
 | No SD / internal storage (USB + LAN only) | — | — | matches factory; nothing to do |
 

@@ -81,6 +81,12 @@ extern "C" int main()
                 return true;
             });
             con_printf("usb: %d analysed track%s on the stick\n", n, n == 1 ? "" : "s");
+            // The playlist tree (folders + playlists) and their entries, for the touch browser.
+            int pn = 0, pe = 0;
+            pdb::playlists("/usb/PIONEER/rekordbox/export.pdb",
+                [&](uint32_t id, uint32_t parent, int sort, bool folder, const char *name) { engine::add_playlist_node(id, parent, sort, folder, name); ++pn; },
+                [&](uint32_t playlist, uint32_t track, int idx) { engine::add_playlist_entry(playlist, track, idx); ++pe; });
+            if (pn) con_printf("usb: %d playlist node%s, %d entr%s\n", pn, pn == 1 ? "" : "s", pe, pe == 1 ? "y" : "ies");
             nfsd::begin();
         }
     }

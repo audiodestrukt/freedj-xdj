@@ -15,4 +15,12 @@ namespace pdb {
 // False when there is no export or it can't be read.
 using TrackFn = std::function<void(uint32_t id, const char *anlz, const char *key)>;
 bool tracks(const char *path, const TrackFn &fn);
+
+// The playlist tree (folders and playlists) and the entries that fill them.
+// A node is a folder when `folder` is set, else a playlist; `parent` is 0 at
+// the root.  An entry maps a playlist to a track ID, in `idx` order.  False
+// when there is no export or it can't be read (missing tables are not an error).
+using PlaylistNodeFn = std::function<void(uint32_t id, uint32_t parent, int sort, bool folder, const char *name)>;
+using PlaylistEntryFn = std::function<void(uint32_t playlist, uint32_t track, int idx)>;
+bool playlists(const char *path, const PlaylistNodeFn &nodeFn, const PlaylistEntryFn &entryFn);
 } // namespace pdb

@@ -17,6 +17,7 @@
 #include "con.h"
 #include <math.h>
 #include <string.h>
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -45,6 +46,16 @@ constexpr int kBrowseY0 = 48, kBrowseRowH = 34, kBrowseRowsMax = 12;
 struct Track { std::string audio, anlz, key; float bpm; uint32_t id; };   // id: rekordbox's (export.pdb), 0 = none; key: musical key
 std::vector<Track> list;
 
+// The rekordbox playlist tree (folders + playlists) and its entries.
+struct PlNode { uint32_t id, parent; int sort; bool folder; std::string name; };
+std::vector<PlNode> plTree;
+struct PlEntry { uint32_t playlist, track; int idx; };
+std::vector<PlEntry> plEntries;
+// The rows of the browse view as it stands (rebuilt on each navigation).
+// kind: 0 folder, 1 playlist, 2 track (ref = list index), 3 all-tracks.
+struct BrowseRow { std::string label, tag; int kind; uint32_t ref; };
+std::vector<BrowseRow> browseRows;
+
 struct HotCue { bool set = false, loop = false; double start = 0, end = 0; };
 struct Deck {
     bool loaded = false, playing = false, previewing = false, keylock = false, quantize = true;
@@ -59,6 +70,8 @@ struct Deck {
     double scratchTarget = 0, pos = 0, cue = 0;
     int selected = 0;
     bool browsing = false;
+    bool browseTree = false;      // Tree view (folders/playlists) vs Tracks view
+    uint32_t browseNode = 0;      // current folder (Tree) or playlist (Tracks); 0 = root/all
     int browseTop = 0;             // first visible row of the browse list
     int64_t aloneSince = 0;                     // playing with no tempo master since (us); 0 = n/a
 };
@@ -281,6 +294,78 @@ void publish()
     }
     prolink::publish(o);
 }
+// ---- the touch browser's navigable view over the track list + playlists ----
+int trackIndexById(uint32_t id)
+{
+    if (!id) return -1;
+    for (int i = 0; i < static_cast<int>(list.size()); i++) if (list[i].id == id) return i;
+    return -1;
+}
+const char *baseOf(const std::string &a)
+{
+    const size_t s = a.rfind('/');
+    return a.c_str() + (s == std::string::npos ? 0 : s + 1);
+}
+uint32_t plParent(uint32_t id)
+{
+    for (const auto &nd : plTree) if (nd.id == id) return nd.parent;
+    return 0;
+}
+void browseRebuild()
+{
+    browseRows.clear();
+    if (d.browseTree) {                               // folders + playlists at this node
+        if (d.browseNode == 0 && !list.empty()) browseRows.push_back({"All Tracks", "ALL", 3, 0});
+        std::vector<const PlNode *> kids;
+        for (const auto &nd : plTree) if (nd.parent == d.browseNode) kids.push_back(&nd);
+        std::sort(kids.begin(), kids.end(), [](const PlNode *a, const PlNode *b) { return a->sort != b->sort ? a->sort < b->sort : a->id < b->id; });
+        for (const PlNode *nd : kids) browseRows.push_back({nd->name, nd->folder ? "DIR" : "LIST", nd->folder ? 0 : 1, nd->id});
+    } else if (d.browseNode == 0) {                   // every track
+        for (int i = 0; i < static_cast<int>(list.size()); i++) browseRows.push_back({baseOf(list[i].audio), list[i].key, 2, static_cast<uint32_t>(i)});
+    } else {                                          // one playlist's tracks, in entry order
+        std::vector<const PlEntry *> es;
+        for (const auto &e : plEntries) if (e.playlist == d.browseNode) es.push_back(&e);
+        std::sort(es.begin(), es.end(), [](const PlEntry *a, const PlEntry *b) { return a->idx < b->idx; });
+        for (const PlEntry *e : es) { const int li = trackIndexById(e->track); if (li >= 0) browseRows.push_back({baseOf(list[li].audio), list[li].key, 2, static_cast<uint32_t>(li)}); }
+    }
+    const int n = static_cast<int>(browseRows.size());
+    if (d.selected >= n) d.selected = n ? n - 1 : 0;
+    if (d.selected < 0) d.selected = 0;
+    d.browseTop = 0;
+}
+void browseScroll()
+{
+    if (d.selected < d.browseTop) d.browseTop = d.selected;
+    if (d.selected >= d.browseTop + kBrowseRowsMax) d.browseTop = d.selected - kBrowseRowsMax + 1;
+}
+void browseOpen()
+{
+    d.browsing = true; d.browseTree = !plTree.empty(); d.browseNode = 0; d.selected = 0;
+    browseRebuild();
+}
+void browseActivate(int row)
+{
+    if (row < 0 || row >= static_cast<int>(browseRows.size())) return;
+    const BrowseRow r = browseRows[row];
+    if (r.kind == 2) { load(static_cast<int>(r.ref)); d.browsing = false; con_printf("deck: browse load %d %s\n", row + 1, r.label.c_str()); return; }
+    if (r.kind == 0) { d.browseNode = r.ref; d.browseTree = true; con_printf("deck: browse folder %s\n", r.label.c_str()); }
+    else if (r.kind == 1) { d.browseNode = r.ref; d.browseTree = false; con_printf("deck: browse playlist %s\n", r.label.c_str()); }
+    else { d.browseNode = 0; d.browseTree = false; con_printf("deck: browse all tracks\n"); }
+    d.selected = 0; browseRebuild();
+    con_printf("deck: browse %d rows\n", static_cast<int>(browseRows.size()));
+}
+void browseBack()
+{
+    if (!d.browseTree) {
+        if (plTree.empty()) { d.browsing = false; return; }   // no tree: the flat list closes
+        d.browseTree = true; d.browseNode = plParent(d.browseNode);
+    } else if (d.browseNode != 0) {
+        d.browseNode = plParent(d.browseNode);
+    } else { d.browsing = false; return; }                    // at the root: close
+    d.selected = 0; browseRebuild();
+    con_printf("deck: browse back\n");
+    con_printf("deck: browse %d rows\n", static_cast<int>(browseRows.size()));
+}
 } // namespace
 
 void begin()
@@ -297,25 +382,29 @@ void add_track(const char *audio, const char *anlz, float bpm, uint32_t id, cons
 
 int tracks() { return static_cast<int>(list.size()); }
 
+void add_playlist_node(uint32_t id, uint32_t parent, int sort, bool folder, const char *name)
+{ plTree.push_back({id, parent, sort, folder, name}); }
+void add_playlist_entry(uint32_t playlist, uint32_t track, int idx)
+{ plEntries.push_back({playlist, track, idx}); }
+
 void apply(const deck::Event &e)
 {
     using deck::Type;
     switch (e.type) {
     case Type::Browse: {
-        const int n = static_cast<int>(list.size());
+        if (!d.browsing) browseOpen();           // the knob opens the touch browser
+        const int n = static_cast<int>(browseRows.size());
         if (!n) break;
-        d.browsing = true;                       // the knob opens the touch browse list
         d.selected = ((d.selected + e.delta) % n + n) % n;
-        if (d.selected < d.browseTop) d.browseTop = d.selected;
-        if (d.selected >= d.browseTop + kBrowseRowsMax) d.browseTop = d.selected - kBrowseRowsMax + 1;
-        con_printf("deck: browse %d/%d %s\n", d.selected + 1, n, list[d.selected].audio.c_str());
+        browseScroll();
+        con_printf("deck: browse %d/%d %s\n", d.selected + 1, n, browseRows[d.selected].label.c_str());
         break;
     }
     case Type::Back:
-        if (e.pressed) d.browsing = false;       // leave the browse list
+        if (e.pressed && d.browsing) browseBack();   // up a level, or close at the root
         break;
     case Type::Load:
-        if (e.pressed) { load(d.selected); d.browsing = false; }
+        if (e.pressed && d.browsing) browseActivate(d.selected);
         break;
     case Type::PlayPause:
         if (e.pressed && d.loaded) {
@@ -423,12 +512,9 @@ void apply(const deck::Event &e)
     case Type::Touch: {                          // browse tap, else needle search
         if (!e.pressed) break;
         const int ty = static_cast<int>(e.position);
-        if (d.browsing) {                        // tap a row to load it
+        if (d.browsing) {                        // tap a row: load a track, or drill into a folder/playlist
             const int row = d.browseTop + (ty - kBrowseY0) / kBrowseRowH;
-            if (ty >= kBrowseY0 && row >= 0 && row < static_cast<int>(list.size())) {
-                d.selected = row; load(row); d.browsing = false;
-                con_printf("deck: browse load %d %s\n", row + 1, list[row].audio.c_str());
-            }
+            if (ty >= kBrowseY0 && row >= 0 && row < static_cast<int>(browseRows.size())) { d.selected = row; browseActivate(row); }
             break;
         }
         if (!d.loaded) break;
@@ -594,16 +680,11 @@ const uint16_t *colors_data() { return grid.color.empty() ? nullptr : grid.color
 uint32_t colors_count() { return static_cast<uint32_t>(grid.color.size()); }
 
 bool browsing() { return d.browsing; }
-int browse_count() { return static_cast<int>(list.size()); }
+int browse_count() { return static_cast<int>(browseRows.size()); }
 int browse_sel() { return d.selected; }
 int browse_top() { return d.browseTop; }
-const char *browse_title(int i) {
-    if (i < 0 || i >= static_cast<int>(list.size())) return "";
-    const std::string &a = list[i].audio;
-    const size_t s = a.rfind('/');
-    return a.c_str() + (s == std::string::npos ? 0 : s + 1);
-}
-const char *browse_key(int i) { return (i >= 0 && i < static_cast<int>(list.size())) ? list[i].key.c_str() : ""; }
+const char *browse_title(int i) { return (i >= 0 && i < static_cast<int>(browseRows.size())) ? browseRows[i].label.c_str() : ""; }
+const char *browse_key(int i) { return (i >= 0 && i < static_cast<int>(browseRows.size())) ? browseRows[i].tag.c_str() : ""; }
 
 uint32_t peaks_decoded()
 {
