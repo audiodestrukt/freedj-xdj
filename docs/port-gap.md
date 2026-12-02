@@ -1,0 +1,117 @@
+# XDJ-1000MK2 port — feature gap & roadmap
+
+What "a perfect freedj port on the XDJ-1000MK2" needs, measured against the
+**factory XDJ-1000MK2's own feature set**. `freedj-3000` (the mature Rust
+implementation, 24 crates) is the *behavioral reference* — a superset — so we
+match its behavior for factory features and borrow its logic, not chase every
+crate.
+
+Status legend: **done** (implemented + emulator-verified) · **partial** ·
+**missing** · **n/a** (out of scope).
+
+## Out of scope
+
+Deliberately not targeted for this port, by hardware reality or decision:
+
+- **Stems / source separation** (reference: `stems`, `demucs`, `stemd`). The
+  SH-4A can't do real-time separation. Decided out, 2026-12-02.
+- **CDJ-3000 screen & faceplate** — the target is the XDJ-1000MK2 layout.
+- **Desktop/interop extras:** AES67 audio-over-IP, VST3/CLAP plugin, Web Audio,
+  DVS/timecode (not a factory XDJ-1000MK2 feature), multi-platform
+  (iOS/Android/Pi/Windows/macOS), GPU/wgpu rendering.
+- **On-device analysis** (BPM/key/grid/waveform generation). The XDJ plays
+  *pre-analysed rekordbox media*; it does not analyse tracks itself. The
+  reference can; we only need to *read* rekordbox's results, which we do.
+
+## Feature gap — factory XDJ-1000MK2 feature × reference × firmware today
+
+### Playback & transport
+
+| Factory XDJ feature | Reference | Firmware today | Gap / plan |
+| --- | --- | --- | --- |
+| Play/Cue, back-cue, cue-preview, auto-cue | ✅ | **done** (auto-cue tbc) | Confirm AUTO CUE level behavior |
+| Tempo fader ±6/10/16/WIDE, tempo reset | ✅ | **done** | — |
+| Master Tempo (key lock) | ✅ (3 engines) | **done** (WSOLA) | WSOLA is the Pi-Zero-grade engine; fine for the deck |
+| Varispeed pitch, jog bend, reverse | ✅ | **done** | — |
+| Jog: vinyl (scratch) + CDJ (nudge) modes | ✅ | **partial** (scratch + bend; no touch-plate vinyl brake) | Add vinyl-speed / touch&release brake |
+| **Slip mode** | ✅ | **missing** | Shadow playhead under loops/cues/scratch — port `engine`'s slip |
+| Quantize (cues & loops) | ✅ | **done** | — |
+
+### Cues & loops
+
+| Factory XDJ feature | Reference | Firmware today | Gap / plan |
+| --- | --- | --- | --- |
+| Hot cues (8) | ✅ A–H | **partial** — logic A–H, panel wires A–C | Expose 8 via the touch UI; data layer already supports it |
+| Memory cues (set / call ± / delete) | ✅ | **done** (session-only) | Persist; read rekordbox memory cues (already parsed) |
+| Manual loop IN/OUT, reloop/exit | ✅ | **done** | — |
+| Auto beat loop (1/32–64 bars) | ✅ 1/2–16 | **partial** (4-beat + beat loops) | Widen range; UI for loop size |
+| Active loop, loop cut/double, loop adjust | ✅ | **missing** | Port loop-move / halve-double / in-out adjust |
+| **Beat Jump / loop move** | ✅ | **missing** | Port beat-jump (±1/2/4/8) — grid math already present |
+
+### Sync & networking (Pro DJ Link)
+
+| Factory XDJ feature | Reference | Firmware today | Gap / plan |
+| --- | --- | --- | --- |
+| Link presence, status, beat broadcast | ✅ | **done** (byte-verified packets) | — |
+| Tempo master identification | ✅ | **done** (display only) | — |
+| **Beat Sync** (follow master tempo+phase) | ✅ | **missing** — parsed, not actuated | Consume `master()`/sync in `engine`; XDJ *has* Beat Sync (unlike CDJ-2000) |
+| Master handoff (take/give master) | ✅ | **missing** | Implement master takeover + handoff |
+| Fader start (via DJM link) | ✅ parsed | **missing** — parsed, not actuated | Wire fader-start to transport |
+| Quantized sync nudge / phase | ✅ | **missing** | Comes with Beat Sync |
+| dbserver (stock CDJs browse this deck) | ✅ | **missing** (TCP RST) | Add dbserver + TCP; needed for full link library interop |
+| Player number auto/fixed, NFS media serve | ✅ | **done** (NFS serve; FOLLOW proven) | Auto-number defends/collision tbc |
+
+### Media & library
+
+| Factory XDJ feature | Reference | Firmware today | Gap / plan |
+| --- | --- | --- | --- |
+| USB stick playback (MP3/AAC/WAV/AIFF/FLAC/ALAC) | ✅ all | **partial** — WAV + MP3 only | Add AAC/M4A, FLAC, ALAC, AIFF, OGG decoders |
+| LAN / rekordbox-linked USB playback (read remote) | ✅ | **missing** | Add NFS/dbserver *client* to load from other players |
+| rekordbox library: grid, cues, waveforms | ✅ | **done** (ANLZ + export.pdb parsed) | — |
+| Browse: categories, playlist, tag list, search | ✅ | **partial** — select-knob browse+load only | Build touch browser: categories, playlist, search keyboard |
+| Track filter / sort / key sync | ✅ (planned) | **missing** | Lower priority |
+| No SD / internal storage (USB + LAN only) | — | — | matches factory; nothing to do |
+
+### Screen & input
+
+| Factory XDJ feature | Reference | Firmware today | Gap / plan |
+| --- | --- | --- | --- |
+| 800×480 waveform + overview, playhead, 30 fps | ✅ | **done** (LCDC; SQ blitter → 58 fps headroom) | — |
+| **RGB / 3-band colour waveform** | ✅ (PWV5/6/7) | **missing** — PWV5 parsed, renderer uses mono peaks | Feed parsed colour waveform to `deck_draw` |
+| Phase meter, beat countdown, beat-in-bar | ✅ | **partial** (beat-in-bar boxes) | Add phase meter + beat countdown |
+| **Key display** | ✅ | **missing** (not parsed or shown) | Read rekordbox key, display it (no detection needed) |
+| **Touchscreen** (needle search, touch browse, zoom) | ✅ | **missing** — panel/knob input only | Biggest UI gap: add touch input + needle search + browse |
+| MENU / UTILITY / INFO screens | ✅ | **missing** | Build menu system |
+| Tempo/BPM/REMAIN/title readouts | ✅ | **done** | — |
+
+## Hardware bring-up prerequisites (gate everything on a real deck)
+
+Not "features," but the port is emulator-only until these are set on real
+silicon (the emulator doesn't require them):
+
+- **Render write path** — SOLVED in principle: SH-4 store-queue blitter, 58 fps
+  (`SQ=1`, see `performance.md`); integrated-`fill()` panel validation pending.
+- **McASP / audio clocking** — released but not configured (clock dividers, I2S
+  frame, pins). "First thing to settle on a real deck."
+- **LCDC panel timings** — clock/pins/panel timing/data format not set.
+- **Ethernet PHY/MDIO**, **real MAC + DHCP/collision** — relies on auto-neg;
+  MAC is made-up link-local today.
+- **USB DMA** — reads 1 KB/SCSI-command by hand today; needs DMAC for speed.
+- **Image/updater + safe route back to stock** (milestone 7) — not done; and no
+  takeover loader yet (only small injected RAM payloads have run on hardware).
+
+## Suggested priority order
+
+1. **Beat Sync + master handoff + fader start** — actuate what Link already
+   parses. The headline factory feature the firmware deliberately skipped (as a
+   CDJ-2000), and the XDJ *has* it.
+2. **Slip mode + beat jump + loop cut/double/active loop** — core performance
+   features, and the grid math is already there.
+3. **Touchscreen input + browse UI + MENU** — the XDJ's defining interaction;
+   largest single chunk of work.
+4. **Colour waveform + key display + phase meter** — cheap wins; data is already
+   parsed, just not rendered.
+5. **More decoders (FLAC/AAC/ALAC/AIFF)** and **load-from-linked-player**
+   (NFS/dbserver client) + **dbserver** so stock CDJs can browse this deck.
+6. **Hardware bring-up** (audio/LCDC/PHY/MAC/USB-DMA, updater) — in parallel,
+   validated on the deck as each lands.
