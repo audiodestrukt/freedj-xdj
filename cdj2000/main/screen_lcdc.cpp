@@ -42,7 +42,8 @@ int64_t next_frame;
 
 void start()
 {
-    dd_frame f{fbs[0], &dd_xdj1000mk2, nullptr, nullptr, peaks, kPeaksMax, nullptr, 0, 0, 0};
+    dd_frame f{fbs[0], &dd_xdj1000mk2, nullptr, nullptr, peaks, kPeaksMax, nullptr, 0, 0, 0,
+               0, nullptr, nullptr, 0, 0, 0, 0};
     static const sl_state idle{};
     f.st = &idle; f.tr = &tr;
     dd_draw(&f, 0);                          // "no track", until one loads
@@ -78,8 +79,21 @@ void service()
     next_frame = now + 33333;                       // 30 frames a second
     const sl_state st = state_of(v);
     const int next = shown ^ 1;
-    const dd_frame f{fbs[next], &dd_xdj1000mk2, &st, &tr, peaks, peaks_have,
-                     engine::colors_data(), engine::colors_count(), tr.color_per_sec, have_track};
+    dd_frame f{fbs[next], &dd_xdj1000mk2, &st, &tr, peaks, peaks_have,
+               engine::colors_data(), engine::colors_count(), tr.color_per_sec, have_track,
+               0, nullptr, nullptr, 0, 0, 0, 0};
+    static const char *titles[16], *keys[16];
+    if (engine::browsing()) {                       // the browse list replaces the deck view
+        const int total = engine::browse_count(), base = engine::browse_top();
+        int cap = dd_xdj1000mk2.browse_rows_max; if (cap > 16) cap = 16;
+        int rows = 0;
+        for (; rows < cap && base + rows < total; rows++) {
+            titles[rows] = engine::browse_title(base + rows);
+            keys[rows] = engine::browse_key(base + rows);
+        }
+        f.browsing = 1; f.browse_titles = titles; f.browse_keys = keys; f.browse_rows = rows;
+        f.browse_sel = engine::browse_sel() - base; f.browse_total = total; f.browse_base = base;
+    }
     dd_draw(&f, v.pos_ms);
     reg(next ? LDSA1R_2 : LDSA1R) = bus(fbs[next]);
     reg(LDRCNTR) = next ? 2u : 0u;                  // scan out the one just drawn

@@ -45,6 +45,7 @@ const dd_layout dd_cdj2000 = {
     .beat_x = 184, .beat_step = 18, .beat_box = 14, .beat_dy = 24,
     .tempo_x = 272, .tempo_dy = 16, .mt_dy = 36, .reset_dy = 50, .margin = 8,
     .key_x = 184, .key_y = 164,
+    .browse_y0 = 26, .browse_row_h = 18, .browse_rows_max = 12,
 };
 const dd_layout dd_xdj1000mk2 = {
     .w = 800, .h = 480, .top_h = 40, .title_x = 14, .title_y = 6, .flag_y = 10,
@@ -55,6 +56,7 @@ const dd_layout dd_xdj1000mk2 = {
     .beat_x = 300, .beat_step = 32, .beat_box = 26, .beat_dy = 42,
     .tempo_x = 450, .tempo_dy = 28, .mt_dy = 64, .reset_dy = 88, .margin = 14,
     .key_x = 300, .key_y = 346,
+    .browse_y0 = 48, .browse_row_h = 34, .browse_rows_max = 12,
 };
 
 static uint16_t *dd_fb;
@@ -65,6 +67,9 @@ static const uint8_t *dd_peaks;
 static uint32_t dd_peaks_max;
 static const uint16_t *dd_color;
 static uint32_t dd_color_max, dd_color_per_sec;
+static int dd_browsing, dd_browse_rows, dd_browse_sel, dd_browse_total, dd_browse_base;
+static const char *const *dd_browse_titles;
+static const char *const *dd_browse_keys;
 
 static void fill(int x0, int y0, int x1, int y1, uint16_t c)      /* [x0, x1) x [y0, y1) */
 {
@@ -327,10 +332,36 @@ static void draw_top(int have_track)
     if (!(dd_st->flags & SL_PLAYING) && (dd_st->flags & SL_LOADED)) { x -= text_width(&font_label, "PAUSE"); text(&font_label, x, dd_L->flag_y, "PAUSE", C_DIM, C_PANEL); }
 }
 
+static void draw_browse(void)
+{
+    const int W = dd_L->w, y0 = dd_L->browse_y0, rh = dd_L->browse_row_h, m = dd_L->margin;
+    fill(0, 0, W, dd_L->top_h, C_PANEL);
+    fill(0, 0, 3, dd_L->top_h, C_LIME);
+    text(&font_small, dd_L->title_x, dd_L->title_y, "BROWSE", C_TEXT, C_PANEL);
+    if (dd_browse_total > 0) {
+        char c[24]; char *p = put_u(c, (uint32_t)(dd_browse_base + (dd_browse_sel < 0 ? 0 : dd_browse_sel) + 1), 1);
+        *p++ = '/'; put_u(p, (uint32_t)dd_browse_total, 1);
+        text_right(&font_label, W - m, dd_L->flag_y, c, C_DIM, C_PANEL);
+    }
+    fill(0, dd_L->top_h, W, dd_L->h, C_BG);
+    for (int i = 0; i < dd_browse_rows; i++) {
+        const int y = y0 + i * rh, on = (i == dd_browse_sel);
+        const uint16_t bg = on ? C_PANEL : C_BG;
+        if (on) fill(m, y, W - m, y + rh - 2, C_PANEL);
+        text(&font_small, m + 8, y + (rh - 14) / 2, dd_browse_titles[i], on ? C_LIME : C_TEXT, bg);
+        if (dd_browse_keys && dd_browse_keys[i] && dd_browse_keys[i][0])
+            text_right(&font_label, W - m - 8, y + (rh - 10) / 2, dd_browse_keys[i], C_DIM, bg);
+    }
+}
+
 void dd_draw(const dd_frame *f, uint32_t pos)
 {
     dd_fb = f->fb; dd_L = f->l; dd_st = f->st; dd_tr = f->tr; dd_peaks = f->peaks; dd_peaks_max = f->peaks_max;
     dd_color = f->colors; dd_color_max = f->colors_max; dd_color_per_sec = f->color_per_sec;
+    dd_browsing = f->browsing; dd_browse_titles = f->browse_titles; dd_browse_keys = f->browse_keys;
+    dd_browse_rows = f->browse_rows; dd_browse_sel = f->browse_sel;
+    dd_browse_total = f->browse_total; dd_browse_base = f->browse_base;
+    if (dd_browsing) { draw_browse(); return; }
     draw_top(f->have_track);
     draw_wave(pos);
     fill(0, dd_L->wave_y1, dd_L->w, dd_L->ov_y0, C_BG);

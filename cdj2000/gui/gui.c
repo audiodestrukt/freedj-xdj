@@ -128,7 +128,8 @@ static void draw(void)
 {
     const uint32_t cmax = tr.colors < COLORS_MAX ? tr.colors : COLORS_MAX;
     const dd_frame f = {fb, &dd_cdj2000, &st, &tr, peaks, PEAKS_MAX,
-                        tr.color_per_sec ? colors : 0, cmax, tr.color_per_sec, have_track};
+                        tr.color_per_sec ? colors : 0, cmax, tr.color_per_sec, have_track,
+                        0, 0, 0, 0, 0, 0, 0};
     dd_draw(&f, now_ms());
 }
 

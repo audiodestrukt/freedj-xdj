@@ -68,7 +68,7 @@ Deliberately not targeted for this port, by hardware reality or decision:
 | USB stick playback (MP3/AAC/WAV/AIFF/FLAC/ALAC) | ✅ all | **partial** — WAV + MP3 only | Add AAC/M4A, FLAC, ALAC, AIFF, OGG decoders |
 | LAN / rekordbox-linked USB playback (read remote) | ✅ | **missing** | Add NFS/dbserver *client* to load from other players |
 | rekordbox library: grid, cues, waveforms | ✅ | **done** (ANLZ + export.pdb parsed) | — |
-| Browse: categories, playlist, tag list, search | ✅ | **partial** — select-knob browse+load only | Build touch browser: categories, playlist, search keyboard |
+| Browse: categories, playlist, tag list, search | ✅ | **partial** — touch track list done | The BROWSE knob opens a touch track list over the deck, a tap loads a row (`tools/test_browse.py`). Categories / playlist / search keyboard still to build on it. |
 | Track filter / sort / key sync | ✅ (planned) | **missing** | Lower priority |
 | No SD / internal storage (USB + LAN only) | — | — | matches factory; nothing to do |
 
@@ -80,7 +80,7 @@ Deliberately not targeted for this port, by hardware reality or decision:
 | **RGB / 3-band colour waveform** | ✅ (PWV5/6/7) | **done** (PWV5) | `engine` reads PWV5 → screen link (`SL_COLOR`) / LCDC → `deck_draw` tints the wave by colour + height; flat blue when a track has no colour (`tools/test_color.py`, both boards) |
 | Phase meter, beat countdown, beat-in-bar | ✅ | **partial** (beat-in-bar boxes) | Add phase meter + beat countdown |
 | **Key display** | ✅ | **done** | `pdb` reads the export keys table (key_id → name), `engine` → screen → `deck_draw` shows the KEY readout (`tools/test_color.py`, both boards) |
-| **Touchscreen** (needle search, touch browse, zoom) | ✅ | **partial** — touch input + needle search done | `panel` decodes touch (report 0x16-0x19, XDJ-only) → `Touch` events; `engine` needle-seeks on the overview (`tools/test_touch.py`). Touch browser + zoom still to build on this input. |
+| **Touchscreen** (needle search, touch browse, zoom) | ✅ | **partial** — touch input, needle search, touch track list done | `panel` → `Touch` events; needle search (`test_touch.py`) and a touch track browser (`test_browse.py`). Categories / playlist / search / zoom still to build. |
 | MENU / UTILITY / INFO screens | ✅ | **missing** | Build menu system |
 | Tempo/BPM/REMAIN/title readouts | ✅ | **done** | — |
 

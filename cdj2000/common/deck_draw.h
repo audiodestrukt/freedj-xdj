@@ -31,6 +31,7 @@ typedef struct {
     int beat_x, beat_step, beat_box, beat_dy;   /* the four beat boxes */
     int tempo_x, tempo_dy, mt_dy, reset_dy; /* TEMPO and what goes under it */
     int key_x, key_y;                       /* the musical-key readout */
+    int browse_y0, browse_row_h, browse_rows_max;  /* the touch browse list */
     int margin;                             /* from the screen's sides */
 } dd_layout;
 
@@ -45,6 +46,12 @@ typedef struct {
     uint32_t colors_max;                    /* how many the buffer holds */
     uint32_t color_per_sec;                 /* colour columns per second (0 = no colour) */
     int have_track;
+    int browsing;                           /* draw the browse list instead of the deck */
+    const char *const *browse_titles;       /* the visible window of row titles */
+    const char *const *browse_keys;         /* per-row key (may be NULL / have NULL rows) */
+    int browse_rows;                        /* rows in the window */
+    int browse_sel;                         /* window index highlighted, -1 none */
+    int browse_total, browse_base;          /* total tracks; the window's first index */
 } dd_frame;
 
 /* The CDJ-2000's 480x234 and the XDJ-1000MK2's 800x480. */

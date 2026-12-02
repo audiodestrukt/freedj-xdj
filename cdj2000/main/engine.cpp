@@ -39,6 +39,8 @@ constexpr float kSyncPhaseGain = 0.2f, kSyncNudgeMax = 0.1f;
 // Needle search: the XDJ overview band (dd_xdj1000mk2 ov_y0..ov_y1) across the
 // 800 px screen. Touch there jumps the playhead. Touch is an XDJ-only input.
 constexpr int kNeedleY0 = 282, kNeedleY1 = 330, kScreenW = 800;
+// The touch browse list (dd_xdj1000mk2 browse_y0 / row_h / rows_max).
+constexpr int kBrowseY0 = 48, kBrowseRowH = 34, kBrowseRowsMax = 12;
 
 struct Track { std::string audio, anlz, key; float bpm; uint32_t id; };   // id: rekordbox's (export.pdb), 0 = none; key: musical key
 std::vector<Track> list;
@@ -56,6 +58,8 @@ struct Deck {
     int range = 1;
     double scratchTarget = 0, pos = 0, cue = 0;
     int selected = 0;
+    bool browsing = false;
+    int browseTop = 0;             // first visible row of the browse list
     int64_t aloneSince = 0;                     // playing with no tempo master since (us); 0 = n/a
 };
 Deck d;
@@ -300,12 +304,18 @@ void apply(const deck::Event &e)
     case Type::Browse: {
         const int n = static_cast<int>(list.size());
         if (!n) break;
+        d.browsing = true;                       // the knob opens the touch browse list
         d.selected = ((d.selected + e.delta) % n + n) % n;
-        con_printf("deck: select %d/%d %s\n", d.selected + 1, n, list[d.selected].audio.c_str());
+        if (d.selected < d.browseTop) d.browseTop = d.selected;
+        if (d.selected >= d.browseTop + kBrowseRowsMax) d.browseTop = d.selected - kBrowseRowsMax + 1;
+        con_printf("deck: browse %d/%d %s\n", d.selected + 1, n, list[d.selected].audio.c_str());
         break;
     }
+    case Type::Back:
+        if (e.pressed) d.browsing = false;       // leave the browse list
+        break;
     case Type::Load:
-        if (e.pressed) load(d.selected);
+        if (e.pressed) { load(d.selected); d.browsing = false; }
         break;
     case Type::PlayPause:
         if (e.pressed && d.loaded) {
@@ -410,9 +420,18 @@ void apply(const deck::Event &e)
     case Type::Master:                           // take the Pro DJ Link tempo master
         if (e.pressed && d.loaded) { prolink::requestMaster(); con_printf("deck: master requested\n"); }
         break;
-    case Type::Touch: {                          // needle search: touch the overview to jump there
-        if (!e.pressed || !d.loaded) break;
+    case Type::Touch: {                          // browse tap, else needle search
+        if (!e.pressed) break;
         const int ty = static_cast<int>(e.position);
+        if (d.browsing) {                        // tap a row to load it
+            const int row = d.browseTop + (ty - kBrowseY0) / kBrowseRowH;
+            if (ty >= kBrowseY0 && row >= 0 && row < static_cast<int>(list.size())) {
+                d.selected = row; load(row); d.browsing = false;
+                con_printf("deck: browse load %d %s\n", row + 1, list[row].audio.c_str());
+            }
+            break;
+        }
+        if (!d.loaded) break;
         if (ty >= kNeedleY0 && ty <= kNeedleY1 && stream.frames() > 0) {
             double frac = static_cast<double>(e.delta) / kScreenW;
             frac = frac < 0 ? 0 : frac > 1 ? 1 : frac;
@@ -573,6 +592,18 @@ uint8_t peak(uint32_t i) { return stream.peak(i); }
 
 const uint16_t *colors_data() { return grid.color.empty() ? nullptr : grid.color.data(); }
 uint32_t colors_count() { return static_cast<uint32_t>(grid.color.size()); }
+
+bool browsing() { return d.browsing; }
+int browse_count() { return static_cast<int>(list.size()); }
+int browse_sel() { return d.selected; }
+int browse_top() { return d.browseTop; }
+const char *browse_title(int i) {
+    if (i < 0 || i >= static_cast<int>(list.size())) return "";
+    const std::string &a = list[i].audio;
+    const size_t s = a.rfind('/');
+    return a.c_str() + (s == std::string::npos ? 0 : s + 1);
+}
+const char *browse_key(int i) { return (i >= 0 && i < static_cast<int>(list.size())) ? list[i].key.c_str() : ""; }
 
 uint32_t peaks_decoded()
 {

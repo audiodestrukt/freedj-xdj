@@ -41,6 +41,13 @@ uint8_t peak(uint32_t i);
 uint32_t peaks_decoded();               // peaks below this have been decoded
 const uint16_t *colors_data();          // the loaded track's PWV5 columns (NULL if none)
 uint32_t colors_count();                // how many colour columns
+// Touch browse list (XDJ): the knob opens it, a tap loads a row.
+bool browsing();
+int browse_count();
+int browse_sel();
+int browse_top();
+const char *browse_title(int i);
+const char *browse_key(int i);
 Lamps lamps();
 // One line for the console: track, position, tempo, beat.
 void summary(char *out, int n);
