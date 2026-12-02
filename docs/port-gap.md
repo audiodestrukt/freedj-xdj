@@ -54,10 +54,10 @@ Deliberately not targeted for this port, by hardware reality or decision:
 | --- | --- | --- | --- |
 | Link presence, status, beat broadcast | ✅ | **done** (byte-verified packets) | — |
 | Tempo master identification | ✅ | **done** (display only) | — |
-| **Beat Sync** (follow master tempo+phase) | ✅ | **missing** — parsed, not actuated | Consume `master()`/sync in `engine`. The `// a CDJ-2000 has none` comment is a *first-gen* artifact: the original CDJ-2000 (2010) lacked sync, but the CDJ-2000**nexus** (2012), NXS2, and the XDJ-1000MK2 all have it. Needs only the rekordbox grid we already read — no on-device analysis. Lands once for both board targets. |
+| **Beat Sync** (follow master tempo+phase) | ✅ | **done** — tempo + continuous phase | `engine::syncUpdate()` matches the master BPM and pulls onto its beat phase (`tools/test_sync.py`: 120→126.05 BPM, 11 ms RMS phase). Runs off the rekordbox grid; serves both board targets. |
 | Master handoff (take/give master) | ✅ | **missing** | Implement master takeover + handoff |
-| Fader start (via DJM link) | ✅ parsed | **missing** — parsed, not actuated | Wire fader-start to transport |
-| Quantized sync nudge / phase | ✅ | **missing** | Comes with Beat Sync |
+| Fader start (via DJM link) | ✅ parsed | **done** — actuated | `service()` plays-from-cue / back-to-cue on the mixer fader-start command |
+| Quantized sync nudge / phase | ✅ | **done** | Continuous phase correction in `syncUpdate()` |
 | dbserver (stock CDJs browse this deck) | ✅ | **missing** (TCP RST) | Add dbserver + TCP; needed for full link library interop |
 | Player number auto/fixed, NFS media serve | ✅ | **done** (NFS serve; FOLLOW proven) | Auto-number defends/collision tbc |
 
@@ -102,11 +102,9 @@ silicon (the emulator doesn't require them):
 
 ## Suggested priority order
 
-1. **Beat Sync + master handoff + fader start** — actuate what Link already
-   parses. The headline factory feature the firmware skipped on a first-gen
-   CDJ-2000 assumption; the nexus-class decks (CDJ-2000nexus/NXS2) and the
-   XDJ-1000MK2 all have it, it needs only the rekordbox grid we already read
-   (no analysis), and the fix lands once for both board targets.
+1. **Beat Sync + fader start — DONE** (`engine::syncUpdate()`, `tools/test_sync.py`);
+   **master handoff** still to do (take/give master via `prolink::requestMaster()`).
+   Beat Sync runs off the rekordbox grid and serves both board targets.
 2. **Slip mode + beat jump + loop cut/double/active loop** — core performance
    features, and the grid math is already there.
 3. **Touchscreen input + browse UI + MENU** — the XDJ's defining interaction;

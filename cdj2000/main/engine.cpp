@@ -4,7 +4,9 @@
 // and preview while held), hot cues A-C, loops (in/out, reloop, 4-beat),
 // memory cue call, the tempo slider with its ranges, TEMPO RESET, MASTER TEMPO
 // (WSOLA), the jog (a bend while playing, a scratch while paused), the
-// DIRECTION lever.  No SYNC: a CDJ-2000 has none.
+// DIRECTION lever.  BEAT SYNC follows the Pro DJ Link tempo master (tempo +
+// continuous phase), as the nexus-class decks and the XDJ-1000MK2 do; it runs
+// off the rekordbox grid, so it needs no on-device analysis.
 #include "engine.h"
 #include "stream.h"
 #include "wsola.h"
@@ -30,6 +32,10 @@ constexpr float kNudgePerCount = 0.0002f, kNudgeMax = 0.3f, kNudgeDecay = 0.97f;
 constexpr double kScrubFramesPerCount = 24.5;   // a turn moves a record's 1.8 s
 constexpr double kScratchChase = 4.0 * 256, kScratchMaxSpeed = 8.0;
 constexpr int64_t kDecodeBudgetUs = 4000;       // per pass, after the DSP is fed
+// BEAT SYNC phase correction: speed is nudged by -gain x (beat-phase error),
+// so a half-beat error pulls at the clamp and shrinks to nothing as it aligns
+// -- a continuous pull onto the master's beat, not a hard snap.
+constexpr float kSyncPhaseGain = 0.2f, kSyncNudgeMax = 0.1f;
 
 struct Track { std::string audio, anlz; float bpm; uint32_t id; };   // id: rekordbox's (export.pdb), 0 = none
 std::vector<Track> list;
@@ -38,10 +44,11 @@ struct HotCue { bool set = false, loop = false; double start = 0, end = 0; };
 struct Deck {
     bool loaded = false, playing = false, previewing = false, keylock = false, quantize = true;
     bool looping = false, loopInSet = false, reverse = false, scratching = false, tempoReset = false;
+    bool sync = false;                          // BEAT SYNC: follow the Link tempo master
     double loopStart = 0, loopEnd = 0, loopIn = 0, loopBeats = 0;
     HotCue hot[8];
     std::vector<double> mem;                    // memory cues from the stick (frames), sorted
-    float fader = 0.5f, tempo = 1.0f, nudge = 0.0f;
+    float fader = 0.5f, tempo = 1.0f, nudge = 0.0f, syncNudge = 0.0f;
     int range = 1;
     double scratchTarget = 0, pos = 0, cue = 0;
     int selected = 0;
@@ -194,7 +201,7 @@ bool renderKeylock(float speed, int16_t *out)
     return true;
 }
 
-float speed() { const float s = d.tempo + d.nudge; return s < 0.05f ? 0.05f : s; }
+float speed() { const float s = d.tempo + d.nudge + d.syncNudge; return s < 0.05f ? 0.05f : s; }
 
 // Where the listener is, in track ms: the playhead less what is queued for
 // the DAC (the ring and the DSP's ping-pong buffer), and WSOLA's lag.
@@ -206,11 +213,46 @@ double heardMs()
     return (d.pos - lag * rate() / kRate) * 1000.0 / rate();
 }
 
+// BEAT SYNC: match the tempo master's effective BPM and pull our beats onto
+// its phase.  Recomputed every service pass while synced and playing; off when
+// there is no master, or when we are the master.  Uses the heard position so
+// our audible beats line up with the master's (its beatUs is esp_timer =
+// tmu_us64, the same clock our beat packets use).
+void syncUpdate()
+{
+    d.syncNudge = 0.0f;
+    if (!d.sync || !d.loaded || !d.playing || d.reverse || grid.empty()) return;
+    prolink::Master m;
+    if (!prolink::master(m) || !m.present || !m.beating || m.bpm <= 0) return;
+    const double ms = heardMs();
+    const double ourBpm = grid.bpmAt(ms);
+    if (ourBpm <= 0) return;
+    // Tempo: play our grid at the master's effective BPM (the fader is inert
+    // while synced).  Clamp to a sane varispeed range.
+    double target = m.bpm / ourBpm;
+    if (target < 0.5) target = 0.5;
+    if (target > 2.0) target = 2.0;
+    d.tempo = static_cast<float>(target);
+    // Phase: fraction of a beat we are into ours vs the master into its beat,
+    // both at the same instant; nudge speed to drive the error to zero.
+    const double periodUs = 60e6 / m.bpm;
+    const double mx = static_cast<double>(tmu_us64() - m.beatUs) / periodUs;
+    const double masterPhase = mx - floor(mx);   // fraction into the master's beat, [0, 1)
+    const double ourBeat = grid.beatAt(ms);
+    double err = (ourBeat - floor(ourBeat)) - masterPhase;
+    err -= floor(err + 0.5);                    // wrap to [-0.5, 0.5)
+    float n = static_cast<float>(-kSyncPhaseGain * err);
+    if (n > kSyncNudgeMax) n = kSyncNudgeMax;
+    if (n < -kSyncNudgeMax) n = -kSyncNudgeMax;
+    d.syncNudge = n;
+}
+
 void publish()
 {
     prolink::Ours o;
     o.loaded = d.loaded;
     o.playing = d.playing;
+    o.sync = d.sync;
     o.pitch = d.tempo;
     o.trackId = d.loaded ? loaded_id : 0;
     if (d.loaded && !grid.empty()) {
@@ -327,9 +369,16 @@ void apply(const deck::Event &e)
     case Type::MemoryDelete:
         if (e.pressed) for (size_t i = 0; i < d.mem.size(); i++) if (fabs(d.mem[i] - d.cue) < 0.1 * rate()) { d.mem.erase(d.mem.begin() + i); break; }
         break;
+    case Type::Sync:                             // BEAT SYNC: follow the Link tempo master
+        if (e.pressed && d.loaded) {
+            d.sync = !d.sync;
+            if (!d.sync) { d.syncNudge = 0.0f; tempoFromFader(); }   // release: back to the fader
+            con_printf("deck: sync %s\n", d.sync ? "on" : "off");
+        }
+        break;
     case Type::TempoFader:
         d.fader = e.position;
-        tempoFromFader();
+        if (!d.sync) tempoFromFader();           // the fader is inert while synced
         break;
     case Type::TempoRange:
         if (e.pressed) { d.range = (d.range + 1) % 4; tempoFromFader(); }
@@ -362,6 +411,20 @@ void apply(const deck::Event &e)
 
 void service()
 {
+    // Commands another device sent us over Link: a player's SYNC on/off, and
+    // the mixer's fader-start (channel up -> play from cue, down -> back to cue).
+    const int rs = prolink::takeRemoteSync();
+    if (rs) {
+        d.sync = (rs == 1);
+        if (!d.sync) { d.syncNudge = 0.0f; tempoFromFader(); }
+    }
+    const int fs = prolink::takeFaderStart();
+    if (fs && d.loaded) {
+        if (fs == 1 && !d.playing) { seek(d.cue); d.playing = true; d.previewing = false; }
+        else if (fs == 2 && d.playing) { d.playing = false; seek(d.cue); dsp::flush(); }
+    }
+    syncUpdate();                                // match the master's tempo + phase
+
     // Feed the DSP first, a block at a time while its ring has room.
     static int16_t out[2 * kBlock];
     while (d.loaded && dsp::room() >= kBlock) {
@@ -394,6 +457,7 @@ View view()
     v.looping = d.looping;
     v.reverse = d.reverse;
     v.tempo_reset = d.tempoReset;
+    v.sync = d.sync;
     v.generation = generation;
     v.range_pct = static_cast<uint8_t>(kRanges[d.range] * 100.0f + 0.5f);
     v.tempo = d.tempo;
@@ -445,6 +509,7 @@ Lamps lamps()
     l.reloop = d.loopEnd > d.loopStart;
     l.master_tempo = d.keylock;
     l.tempo_reset = d.tempoReset;
+    l.sync = d.sync;
     return l;
 }
 
