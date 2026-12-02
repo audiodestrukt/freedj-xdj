@@ -45,7 +45,8 @@ struct Deck {
     bool loaded = false, playing = false, previewing = false, keylock = false, quantize = true;
     bool looping = false, loopInSet = false, reverse = false, scratching = false, tempoReset = false;
     bool sync = false;                          // BEAT SYNC: follow the Link tempo master
-    double loopStart = 0, loopEnd = 0, loopIn = 0, loopBeats = 0;
+    bool slip = false;                          // SLIP: a shadow playhead runs on underneath
+    double loopStart = 0, loopEnd = 0, loopIn = 0, loopBeats = 0, slipPos = 0;
     HotCue hot[8];
     std::vector<double> mem;                    // memory cues from the stick (frames), sorted
     float fader = 0.5f, tempo = 1.0f, nudge = 0.0f, syncNudge = 0.0f;
@@ -336,6 +337,7 @@ void apply(const deck::Event &e)
         const double beats = e.position > 0 ? e.position : 4;
         const double start = d.quantize ? frameOf(floor(beatOf(d.pos) + 1e-6)) : d.pos;
         setLoop(start, frameOf(beatOf(start) + beats), beats);
+        con_printf("deck: beat loop %.0f beats at %u ms\n", beats, static_cast<unsigned>(start * 1000.0 / rate()));
         break;
     }
     case Type::LoopIn:
@@ -347,7 +349,7 @@ void apply(const deck::Event &e)
         break;
     case Type::ReloopExit:
         if (!e.pressed || !d.loaded) break;
-        if (d.looping) d.looping = false;
+        if (d.looping) { d.looping = false; if (d.slip) { seek(d.slipPos); con_printf("deck: slip release to %u ms\n", static_cast<unsigned>(d.slipPos * 1000.0 / rate())); } }   // slip: jump to where play ran on
         else if (d.loopEnd > d.loopStart) { seek(d.loopStart); setLoop(d.loopStart, d.loopEnd, d.loopBeats); }
         break;
     case Type::CueCall: {
@@ -390,7 +392,43 @@ void apply(const deck::Event &e)
         if (e.pressed) { d.keylock = !d.keylock; ws.reset(); }
         break;
     case Type::Reverse:                          // the DIRECTION lever: down = REV
-        if (d.loaded) { d.reverse = e.pressed; ws.reset(); }
+        if (d.loaded) {
+            const bool was = d.reverse;
+            d.reverse = e.pressed;
+            if (was && !d.reverse && d.slip) { seek(d.slipPos); con_printf("deck: slip release to %u ms\n", static_cast<unsigned>(d.slipPos * 1000.0 / rate())); }   // slip: resume where forward play would be
+            else ws.reset();
+        }
+        break;
+    case Type::Slip:                             // SLIP: shadow playhead runs on underneath
+        if (e.pressed && d.loaded) {
+            d.slip = !d.slip;
+            if (d.slip) d.slipPos = d.pos;
+            con_printf("deck: slip %s\n", d.slip ? "on" : "off");
+        }
+        break;
+    case Type::BeatJump:                         // delta = beats, signed; keeps beat phase
+        if (e.pressed && d.loaded && !grid.empty()) {
+            double nb = beatOf(d.pos) + e.delta;
+            if (nb < 0) nb = 0;
+            seek(frameOf(nb));
+            con_printf("deck: beat jump %+d -> beat %ld\n", static_cast<int>(e.delta), static_cast<long>(floor(beatOf(d.pos))) + 1);
+        }
+        break;
+    case Type::LoopHalve:
+        if (e.pressed && d.looping) {
+            const double len = (d.loopEnd - d.loopStart) * 0.5;
+            if (len > 0.02 * rate()) {           // not below ~20 ms
+                d.loopEnd = d.loopStart + len; d.loopBeats *= 0.5;
+                while (d.pos >= d.loopEnd) d.pos -= len;
+                con_printf("deck: loop halve -> %.2f beats\n", d.loopBeats);
+            }
+        }
+        break;
+    case Type::LoopDouble:
+        if (e.pressed && d.looping) {
+            d.loopEnd = d.loopStart + (d.loopEnd - d.loopStart) * 2.0; d.loopBeats *= 2.0;
+            con_printf("deck: loop double -> %.2f beats\n", d.loopBeats);
+        }
         break;
     case Type::Jog:
         if (d.playing) {
@@ -435,6 +473,11 @@ void service()
         if (!ok) break;                          // not decoded yet: wait for the stream
         stream.setPlayhead(static_cast<size_t>(d.pos));
         dsp::push(out, kBlock);
+        if (d.slip && d.playing) {               // the shadow playhead runs on at the forward rate
+            d.slipPos += kBlock * static_cast<double>(speed()) * rate() / kRate;
+            const double fr = static_cast<double>(stream.frames());
+            if (d.slipPos > fr) d.slipPos = fr;
+        }
         d.nudge *= kNudgeDecay;
         if (d.keylock) {
             const int held = 4096 - ws.inputCapacity() - wsola::Wsola::FRAME_N / 2;
@@ -458,6 +501,7 @@ View view()
     v.reverse = d.reverse;
     v.tempo_reset = d.tempoReset;
     v.sync = d.sync;
+    v.slip = d.slip;
     v.generation = generation;
     v.range_pct = static_cast<uint8_t>(kRanges[d.range] * 100.0f + 0.5f);
     v.tempo = d.tempo;
@@ -510,6 +554,7 @@ Lamps lamps()
     l.master_tempo = d.keylock;
     l.tempo_reset = d.tempoReset;
     l.sync = d.sync;
+    l.slip = d.slip;
     return l;
 }
 

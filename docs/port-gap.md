@@ -34,7 +34,7 @@ Deliberately not targeted for this port, by hardware reality or decision:
 | Master Tempo (key lock) | ✅ (3 engines) | **done** (WSOLA) | WSOLA is the Pi-Zero-grade engine; fine for the deck |
 | Varispeed pitch, jog bend, reverse | ✅ | **done** | — |
 | Jog: vinyl (scratch) + CDJ (nudge) modes | ✅ | **partial** (scratch + bend; no touch-plate vinyl brake) | Add vinyl-speed / touch&release brake |
-| **Slip mode** | ✅ | **missing** | Shadow playhead under loops/cues/scratch — port `engine`'s slip |
+| **Slip mode** | ✅ | **done** | Shadow playhead runs on under loops/reverse; snaps to it on exit (`tools/test_perform.py`) |
 | Quantize (cues & loops) | ✅ | **done** | — |
 
 ### Cues & loops
@@ -45,8 +45,8 @@ Deliberately not targeted for this port, by hardware reality or decision:
 | Memory cues (set / call ± / delete) | ✅ | **done** (session-only) | Persist; read rekordbox memory cues (already parsed) |
 | Manual loop IN/OUT, reloop/exit | ✅ | **done** | — |
 | Auto beat loop (1/32–64 bars) | ✅ 1/2–16 | **partial** (4-beat + beat loops) | Widen range; UI for loop size |
-| Active loop, loop cut/double, loop adjust | ✅ | **missing** | Port loop-move / halve-double / in-out adjust |
-| **Beat Jump / loop move** | ✅ | **missing** | Port beat-jump (±1/2/4/8) — grid math already present |
+| Active loop, loop cut/double, loop adjust | ✅ | **partial** — cut/double + reloop/exit done | Loop in/out live-adjust still to do (`LoopHalve`/`LoopDouble` + `ReloopExit` done) |
+| **Beat Jump / loop move** | ✅ | **done** | `engine` beat-jump ±N beats, keeps phase (`tools/test_perform.py`) |
 
 ### Sync & networking (Pro DJ Link)
 
@@ -105,8 +105,8 @@ silicon (the emulator doesn't require them):
 1. **Beat Sync + fader start — DONE** (`engine::syncUpdate()`, `tools/test_sync.py`);
    **master handoff** still to do (take/give master via `prolink::requestMaster()`).
    Beat Sync runs off the rekordbox grid and serves both board targets.
-2. **Slip mode + beat jump + loop cut/double/active loop** — core performance
-   features, and the grid math is already there.
+2. **Slip + beat jump + loop cut/double — DONE** (`engine`, `tools/test_perform.py`).
+   Remaining here: live loop in/out adjust.
 3. **Touchscreen input + browse UI + MENU** — the XDJ's defining interaction;
    largest single chunk of work.
 4. **Colour waveform + key display + phase meter** — cheap wins; data is already

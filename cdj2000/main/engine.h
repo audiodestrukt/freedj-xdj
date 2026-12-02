@@ -18,14 +18,14 @@ void apply(const deck::Event &e);
 // ring, then tell Link.
 void service();
 
-struct Lamps { bool play, cue, loop_in, loop_out, reloop, master_tempo, tempo_reset, sync; };
+struct Lamps { bool play, cue, loop_in, loop_out, reloop, master_tempo, tempo_reset, sync, slip; };
 bool playing();
 bool loaded();
 uint32_t position_ms();
 
 // What the screen shows (main/screen.cpp sends it to the display processor).
 struct View {
-    bool loaded, playing, keylock, looping, reverse, tempo_reset, sync;
+    bool loaded, playing, keylock, looping, reverse, tempo_reset, sync, slip;
     uint32_t pos_ms, cue_ms, loop_in_ms, loop_out_ms, length_ms, hot_ms[3];
     float speed, tempo, bpm;            // bpm with the tempo; 0 = no grid
     uint8_t beat_in_bar, range_pct;

@@ -68,7 +68,12 @@ constexpr KeyMap kKeys[] = {
     {0x10, 0x10, deck::Type::LoopIn, 0, 0},      {0x10, 0x20, deck::Type::HotCue, 1, 0},
     {0x10, 0x40, deck::Type::HotCue, 2, 0},      {0x10, 0x80, deck::Type::HotCue, 3, 0},
     {0x11, 0x01, deck::Type::Load, 0, 0},        {0x11, 0x02, deck::Type::BeatLoop, 0, 4.0f},
-    {0x11, 0x04, deck::Type::Sync, 0, 0},        // BEAT SYNC (⚠ bit tbc on a real panel)
+    {0x11, 0x04, deck::Type::Sync, 0, 0},        // BEAT SYNC    (⚠ bits tbc on a real panel)
+    {0x11, 0x08, deck::Type::Slip, 0, 0},        // SLIP
+    {0x11, 0x10, deck::Type::BeatJump, -4, 0},   // BEAT JUMP back 4
+    {0x11, 0x20, deck::Type::BeatJump, 4, 0},    // BEAT JUMP forward 4
+    {0x11, 0x40, deck::Type::LoopHalve, 0, 0},   // LOOP 1/2
+    {0x11, 0x80, deck::Type::LoopDouble, 0, 0},  // LOOP x2
     {0x12, 0x80, deck::Type::TempoRange, 0, 0},  {0x13, 0x40, deck::Type::KeyLock, 0, 0},
     {0x13, 0x80, deck::Type::TempoReset, 0, 0},  {0x14, 0x10, deck::Type::Back, 0, 0},
     {0x15, 0x01, deck::Type::CueCall, -1, 0},    {0x15, 0x02, deck::Type::CueCall, 1, 0},
