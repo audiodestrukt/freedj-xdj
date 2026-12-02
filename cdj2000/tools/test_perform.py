@@ -104,6 +104,10 @@ def main(image):
         key("0x11:0x40:120")                     # LOOP 1/2
         check("LOOP 1/2 halves back to 4 beats", bool(wait_for(r"deck: loop halve -> 4\.00 beats", 3)))
 
+        # Auto tempo master: playing alone (no master on the segment), the deck
+        # takes master for itself after ~2 s -- by now it has played several.
+        check("auto-takes tempo master when playing alone", bool(wait_for(r"we are tempo master", 3)))
+
         check("no fault", "fatal" not in out and "BL-masked" not in open("build/test_perform.qemu.log").read())
     finally:
         p.kill(); p.wait()

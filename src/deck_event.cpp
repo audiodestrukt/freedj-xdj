@@ -40,6 +40,7 @@ const char* typeName(Type t)
     case Type::Slip:         return "slip";
     case Type::Reverse:      return "reverse";
     case Type::MeterView:    return "meter view";
+    case Type::Master:       return "master";
     }
     return "?";
 }

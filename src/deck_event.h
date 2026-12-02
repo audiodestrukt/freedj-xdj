@@ -49,6 +49,7 @@ enum class Type : uint8_t {
     Slip,         // toggle slip mode
     Reverse,      // toggle reverse
     MeterView,    // toggle the beat meter between bar boxes and phase ticks (UI only)
+    Master,       // take (or hand over) the Pro DJ Link tempo master
 };
 
 enum : uint8_t { DeckA = 0, DeckB = 1, DeckAny = 0xFF };

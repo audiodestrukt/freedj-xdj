@@ -55,7 +55,7 @@ Deliberately not targeted for this port, by hardware reality or decision:
 | Link presence, status, beat broadcast | ✅ | **done** (byte-verified packets) | — |
 | Tempo master identification | ✅ | **done** (display only) | — |
 | **Beat Sync** (follow master tempo+phase) | ✅ | **done** — tempo + continuous phase | `engine::syncUpdate()` matches the master BPM and pulls onto its beat phase (`tools/test_sync.py`: 120→126.05 BPM, 11 ms RMS phase). Runs off the rekordbox grid; serves both board targets. |
-| Master handoff (take/give master) | ✅ | **missing** | Implement master takeover + handoff |
+| Master handoff (take/give master) | ✅ | **done** | `prolink` protocol + `engine`: MASTER request and auto-take-master when playing alone (`tools/test_perform.py`) |
 | Fader start (via DJM link) | ✅ parsed | **done** — actuated | `service()` plays-from-cue / back-to-cue on the mixer fader-start command |
 | Quantized sync nudge / phase | ✅ | **done** | Continuous phase correction in `syncUpdate()` |
 | dbserver (stock CDJs browse this deck) | ✅ | **missing** (TCP RST) | Add dbserver + TCP; needed for full link library interop |
@@ -102,9 +102,9 @@ silicon (the emulator doesn't require them):
 
 ## Suggested priority order
 
-1. **Beat Sync + fader start — DONE** (`engine::syncUpdate()`, `tools/test_sync.py`);
-   **master handoff** still to do (take/give master via `prolink::requestMaster()`).
-   Beat Sync runs off the rekordbox grid and serves both board targets.
+1. **Beat Sync + fader start + master handoff — DONE** (`engine::syncUpdate()`,
+   auto-master, `tools/test_sync.py` + `test_perform.py`). The sync/master story
+   is complete; runs off the rekordbox grid and serves both board targets.
 2. **Slip + beat jump + loop cut/double — DONE** (`engine`, `tools/test_perform.py`).
    Remaining here: live loop in/out adjust.
 3. **Touchscreen input + browse UI + MENU** — the XDJ's defining interaction;

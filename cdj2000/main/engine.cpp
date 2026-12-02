@@ -53,6 +53,7 @@ struct Deck {
     int range = 1;
     double scratchTarget = 0, pos = 0, cue = 0;
     int selected = 0;
+    int64_t aloneSince = 0;                     // playing with no tempo master since (us); 0 = n/a
 };
 Deck d;
 uint32_t generation;
@@ -399,6 +400,9 @@ void apply(const deck::Event &e)
             else ws.reset();
         }
         break;
+    case Type::Master:                           // take the Pro DJ Link tempo master
+        if (e.pressed && d.loaded) { prolink::requestMaster(); con_printf("deck: master requested\n"); }
+        break;
     case Type::Slip:                             // SLIP: shadow playhead runs on underneath
         if (e.pressed && d.loaded) {
             d.slip = !d.slip;
@@ -463,6 +467,19 @@ void service()
     }
     syncUpdate();                                // match the master's tempo + phase
 
+    // Auto tempo master: a CDJ playing with no master on the network takes it
+    // for itself after ~2 s (prolink then seizes, nobody having it).
+    if (d.playing && !prolink::isMaster()) {
+        prolink::Master m;
+        const bool hasMaster = prolink::master(m) && m.present;
+        const int64_t now = tmu_us64();
+        if (hasMaster) d.aloneSince = 0;
+        else if (!d.aloneSince) d.aloneSince = now;
+        else if (now - d.aloneSince > 2000000) { prolink::requestMaster(); d.aloneSince = 0; }
+    } else {
+        d.aloneSince = 0;
+    }
+
     // Feed the DSP first, a block at a time while its ring has room.
     static int16_t out[2 * kBlock];
     while (d.loaded && dsp::room() >= kBlock) {
@@ -502,6 +519,7 @@ View view()
     v.tempo_reset = d.tempoReset;
     v.sync = d.sync;
     v.slip = d.slip;
+    v.master = prolink::isMaster();
     v.generation = generation;
     v.range_pct = static_cast<uint8_t>(kRanges[d.range] * 100.0f + 0.5f);
     v.tempo = d.tempo;
@@ -555,6 +573,7 @@ Lamps lamps()
     l.tempo_reset = d.tempoReset;
     l.sync = d.sync;
     l.slip = d.slip;
+    l.master = prolink::isMaster();
     return l;
 }
 

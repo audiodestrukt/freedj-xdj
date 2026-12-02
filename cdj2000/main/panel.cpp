@@ -74,6 +74,7 @@ constexpr KeyMap kKeys[] = {
     {0x11, 0x20, deck::Type::BeatJump, 4, 0},    // BEAT JUMP forward 4
     {0x11, 0x40, deck::Type::LoopHalve, 0, 0},   // LOOP 1/2
     {0x11, 0x80, deck::Type::LoopDouble, 0, 0},  // LOOP x2
+    {0x12, 0x01, deck::Type::Master, 0, 0},      // MASTER
     {0x12, 0x80, deck::Type::TempoRange, 0, 0},  {0x13, 0x40, deck::Type::KeyLock, 0, 0},
     {0x13, 0x80, deck::Type::TempoReset, 0, 0},  {0x14, 0x10, deck::Type::Back, 0, 0},
     {0x15, 0x01, deck::Type::CueCall, -1, 0},    {0x15, 0x02, deck::Type::CueCall, 1, 0},
