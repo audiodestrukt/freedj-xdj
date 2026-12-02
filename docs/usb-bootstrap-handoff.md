@@ -1,0 +1,205 @@
+# XDJ USB bootstrap handoff
+
+Updated 2026-12-02. Workspace: `/home/dan/sandbox/audiodestrukt/freedj-xdj`.
+
+## Where we stopped
+
+The physical XDJ-1000MK2 runs stock firmware **1.45**. Redirected execution
+of an existing handler was shown earlier (`GD` pointer -> stock `?V`).
+
+**Uploaded code now runs on the deck (2026-12-02).** Both a 24-byte
+hand-assembled probe and a 60-byte payload compiled with the FreeDJ SH-4A
+toolchain were uploaded into RAM, entered via the `GD` pointer redirect,
+and returned cleanly to the stock parser, each confirmed by a mailbox marker
+(`0x4A444631`). The compiled payload filled the deck's two live framebuffers
+and a **solid red screen was observed on the panel**. The GD pointer and the
+staging bytes were restored and verified after every run. Nothing writes flash.
+
+Established in the process:
+
+- **Staging:** `0x08080a00`, inside a 2164-byte `0xFF` filler gap
+  (`0x0808097c`..`0x080811f0`). Static image is filler there; live RAM matched
+  it byte-for-byte before writing; it took the writes and was restored after.
+  Still "survived use", not "provably unowned" -- keep the save/restore.
+- **Cache:** everything is addressed through the P2 uncached alias
+  (`0xA0000000 | addr`) -- upload, readback, the GD pointer value, framebuffer
+  stores, and the mailbox. Uploaded code fetched and ran from P2 with no cache
+  maintenance, and framebuffer writes reached DRAM where the LCDC DMA scans.
+- **Screen:** the stock LCDC (`0xFE940000`) is live; `LDSA1R`/`LDSA1R_2`
+  read `0x14600000` / `0x146BB800` (P2 `0xB4600000` / `0xB46BB800`), stride
+  `LDMLSR=0x640`, 800x480 RGB565 -- the same geometry FreeDJ's driver expects.
+  A single fill flashes for ~1 frame; holding the CPU over a repeated fill
+  keeps the image up with no watchdog reset seen at a few seconds.
+
+Tools: `host/xdj_run.py` uploads an arbitrary blob, hooks `GD`, runs it,
+checks the mailbox and restores, on top of `host/xdj_shell.py` (shared
+transport; replies return early on CRLF). `host/payloads/screen_poke.c` is
+the screen-fill payload. Remaining: a resident loader for fast bulk upload,
+then takeover.
+
+The longer-term goal is loading FreeDJ into RAM to test its USB support on
+the physical deck. Rear-USB diagnostic loading and FreeDJ's USB-stick host
+driver are separate pieces: the latter cannot currently provide repeated
+rear-USB firmware uploads after takeover.
+
+## Live verification in this session
+
+Device discovery found `/dev/hidraw5`, VID/PID `2b73:0011`. The sandbox
+reported it inaccessible, but running the existing probe with approved
+execution outside the sandbox succeeded. Device access is therefore working
+through that route; the earlier statement that this session could not
+access the deck is superseded.
+
+Command run from the repository root:
+
+```sh
+python3 host/xdj_probe.py --verify-145 --log /tmp/xdj-resume-probe.jsonl
+```
+
+Observed output:
+
+```text
+$CDJ b'E04\r\n'
+?V b'1.45\r\n'
+8088be0,7BR b'44 47 00 00 76 93 24 09 \r\n'
+9249376,3BR b'0b 00 09 00 \r\n'
+9249a36,5BR b'a1 52 0b 42 09 00 \r\n'
+80897a4,fBR b'43 6f 6d 6d 75 6e 69 63 61 74 69 6f 6e 20 65 72 \r\n'
+PASS: v1.45 shell table, empty GD handler, dispatch and reference string match. No memory writes performed.
+```
+
+The initial `$CDJ` response was `E04`; subsequent version and memory reads
+worked. Its cause was not investigated. The raw exchange is preserved in
+[usb-probe-2026-12-02.jsonl](usb-probe-2026-12-02.jsonl).
+No device memory writes, hook changes, uploads, or flash operations were
+performed in this resumed session.
+
+## Existing tools and addresses
+
+- `host/xdj_probe.py`: discovery, diagnostic handshake, version query, and
+  optional known-byte checks. Uses Python's standard library and Linux hidraw.
+- `host/xdj_hook_test.py`: temporarily routes `GD` to the stock version
+  handler, verifies the response, then restores and checks the pointer in
+  `finally`. It writes RAM only when invoked with `--run`.
+- `host/xdj_analyze.py`: static command-table extraction from a local image.
+- `research/shell-table-145.json`: extracted command table.
+- `research/loader-findings.txt`: earlier static research; its claims that
+  no live version or RAM writes have occurred are historical and superseded.
+
+Addresses below are specific to the investigated 1.45 image:
+
+| Item | Address / value |
+| --- | --- |
+| Command table | `0x08088af0`, parsed through `0xa8088af0` |
+| GD handler pointer slot | `0x08088be4`, written through `0xa8088be4` |
+| Original GD handler | `0x09249376` (`rts; nop`) |
+| Stock version handler | `0x09248212` |
+| Version table entry checked by hook test | `0xa8088b98`: `56 3f 00 00 12 82 24 09` |
+| Parser dispatch | `0x09249a36` |
+| LW handler | `0x09247a5c` |
+| BW handler | `0x09247a3c` |
+| Parsed arguments | `0x0b0001a8` |
+
+The table has eight-byte entries: u16 command, u8 argument count, u8 radix,
+u32 handler. `LW` stores its second argument to the first argument rounded
+down to four-byte alignment. These details come from the earlier static
+analysis; today's checks cover only the bytes shown above.
+
+Transport: ASCII command followed by CR and NUL, padded/chunked into
+64-byte HID reports, with a leading zero report selector for Linux writes.
+Replies can arrive fragmented across many reports. `BR` uses an address and
+a count-minus-one argument, e.g. `8088be0,7BR` reads eight bytes.
+
+## Resume procedure
+
+1. Work in this repository. Avoid simultaneous DJ/HID clients. Discover the
+   device again; its hidraw number may change:
+   `python3 host/xdj_probe.py --list`.
+2. Run `--verify-145` with a fresh log filename (the tool opens logs with
+   exclusive creation). If sandbox access fails, use the approved elevated
+   execution route. Do not change firmware-specific pointers unless the
+   live version and expected bytes match.
+3. Treat the existing redirect test as an achieved milestone. If a repeat
+   is needed, `python3 host/xdj_hook_test.py --run` performs a temporary RAM
+   write and restores it. A failed restore requires a power cycle before
+   further use, as reported by the tool.
+4. Investigate stock allocation/boot code to establish a reserved region
+   for a tiny payload and mailbox. Zero-filled RAM alone is not evidence
+   that it is unused. Establish MMU/cache state and appropriate code/data
+   aliases or cache maintenance before executing uploaded bytes.
+5. Implement a bounded, returning probe: save affected bytes, upload and
+   read back the payload, redirect GD last, invoke it, verify a mailbox
+   marker, and restore/verify the original pointer and any temporary data.
+   Preserve the stock calling convention and return path. This step is
+   planned, not implemented or validated.
+6. Once uploaded execution is proven, develop a small resident loader with
+   bounded block upload, checksum, cache maintenance, and returning CALL.
+   Keep stock USB/RTOS services alive for repeated development uploads.
+7. Implement full takeover separately: reserve staging RAM, quiesce DMA
+   and interrupts, relocate/copy the image, establish CPU state, and enter
+   FreeDJ. Plan how to regain upload access after stock USB stops running.
+
+The current FreeDJ image links at `0xa8000000` and enters at `0xa8000800`.
+Uploading directly to that destination while stock firmware runs would
+overwrite the running system. There is no validated takeover path yet.
+
+## Build and source context
+
+`make` selects the imported `cdj2000` target with `BOARD=xdj1000mk2`;
+`make test` selects its emulator tests. Implementation is under `cdj2000/`,
+with shared code under `src/` and `p4/`. See `cdj2000/README.md` for the
+Docker toolchain and historical emulator results. Those results do not
+establish real-board initialization or USB operation. No build or emulator
+test ran during this resumed session. The prior task reported compilation
+blocked by Docker Snap confinement; this has not been rechecked here.
+
+Local stock image used for earlier static analysis (not included in repo):
+
+```text
+/home/dan/sandbox/cdj-nxs2/extract/xdj1000mk2/main_unpacked.bin
+Recorded SHA256: 16928d8c34df9b22e51eb284eb003303690546f37ea3615e6b601b1e96b77571
+Base: 0x08000000; little-endian SH-4A
+```
+
+The file's presence was confirmed in this session; its hash was not
+recomputed. Earlier notes use `tools/xdj_*.py` paths; in this extracted
+repository those scripts live under `host/`.
+
+At handoff, repository contents were untracked in Git; no commit was made.
+Previous task: `01a23511-82be-72d1-9e93-23afea1d8d9f`
+(“Reverse-engineer XDJ-1000 USB”).
+
+## 2026-12-02 session: rendering on the panel + upload speed
+
+Confirmed on the live deck this session:
+
+- **FreeDJ's waveform renderer ran on the panel.** `host/payloads/screen_wave.c`
+  (a faithful standalone of deck_draw's draw_wave/draw_overview, colours and
+  dd_xdj1000mk2 geometry, runtime-synth peaks, no font) was compiled with the
+  SH-4A toolchain, uploaded, run via the GD redirect, and drew the waveform +
+  overview on the 800x480 panel, then returned. ~1.1 KB, staged in the gap.
+- **Framebuffers:** stock LCDC live at `0xFE940000`; `LDSA1R`/`LDSA1R_2` =
+  `0x14600000` / `0x146BB800` (P2 `0xB4600000` / `0xB46BB800`), stride `0x640`.
+- **Fast upload:** `Shell.blast_write` pipelines `LW` reports without waiting
+  per reply (drain IN every 64), ~870 words/s = 3.4 KiB/s, vs ~10 words/s
+  word-by-word. Integrity by on-deck checksum (`host/payloads/checksum.c`),
+  not a 265 KB readback. Tools: `host/xdj_run.py` (blob runner, --entry),
+  `host/xdj_bigscreen.py` (blast + checksum + run), `host/xdj_speedtest.py`.
+
+Open issues / next:
+
+- **The full real screen (dd_draw + 257 KB font = 265 KB) is NOT yet shown.**
+  It builds (`host/payloads/screen_full.c`, entry via -lgcc at link addr) and
+  the upload/verify path works, but it needs a large free staging region and
+  the one tried (`0x0A900000`) was not actually free this boot -- the precheck
+  (sample the span for 0xAA) correctly aborted before writing. Coarse 0xAA
+  scans give false positives; a used byte anywhere in the span would crash.
+- **A long CPU hold wedged the stock shell once** (REP=10 full-screen redraws);
+  recovered by power cycle. Keep holds short; work promptly after power-on.
+- **Resident fast-loader (step 6) findings:** shell has no block-write and
+  executes only one command per HID report, so blast already saturates the
+  ~1 ms USB frame. More speed needs a resident handler reading the raw report
+  buffer (dense hex/report, ~10x ceiling). The parser (`0x09249a36` dispatch)
+  receives the line buffer as an argument; the raw USB report buffer lives in
+  the USB read loop (not yet located). Working RAM is around `0x0b00xxxx`
+  (parsed args `0x0b0001a8`, state byte `0x0b0017f8`).

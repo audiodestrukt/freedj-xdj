@@ -1,0 +1,274 @@
+{
+  "main_sha256": "16928d8c34df9b22e51eb284eb003303690546f37ea3615e6b601b1e96b77571",
+  "status": "static analysis; no live-device validation",
+  "gd_handler_bytes": "0b000900",
+  "dispatch_bytes": "a1520b420900",
+  "commands": [
+    {
+      "command": "MC",
+      "argc": 1,
+      "radix": 10,
+      "pointer_address": "0x8088af4",
+      "handler": "0x92478d4"
+    },
+    {
+      "command": "DC",
+      "argc": 0,
+      "radix": 0,
+      "pointer_address": "0x8088afc",
+      "handler": "0x9247a34"
+    },
+    {
+      "command": "BW",
+      "argc": 2,
+      "radix": 16,
+      "pointer_address": "0x8088b04",
+      "handler": "0x9247a3c"
+    },
+    {
+      "command": "WW",
+      "argc": 2,
+      "radix": 16,
+      "pointer_address": "0x8088b0c",
+      "handler": "0x9247a4a"
+    },
+    {
+      "command": "LW",
+      "argc": 2,
+      "radix": 16,
+      "pointer_address": "0x8088b14",
+      "handler": "0x9247a5c"
+    },
+    {
+      "command": "BR",
+      "argc": 2,
+      "radix": 16,
+      "pointer_address": "0x8088b1c",
+      "handler": "0x9247a6e"
+    },
+    {
+      "command": "WR",
+      "argc": 2,
+      "radix": 16,
+      "pointer_address": "0x8088b24",
+      "handler": "0x9247bde"
+    },
+    {
+      "command": "LR",
+      "argc": 2,
+      "radix": 16,
+      "pointer_address": "0x8088b2c",
+      "handler": "0x9247cce"
+    },
+    {
+      "command": "RR",
+      "argc": 1,
+      "radix": 16,
+      "pointer_address": "0x8088b34",
+      "handler": "0x9247db8"
+    },
+    {
+      "command": "RW",
+      "argc": 2,
+      "radix": 16,
+      "pointer_address": "0x8088b3c",
+      "handler": "0x9247df0"
+    },
+    {
+      "command": "?T",
+      "argc": 0,
+      "radix": 0,
+      "pointer_address": "0x8088b44",
+      "handler": "0x9247f28"
+    },
+    {
+      "command": "!T",
+      "argc": 2,
+      "radix": 16,
+      "pointer_address": "0x8088b4c",
+      "handler": "0x9247f7e"
+    },
+    {
+      "command": "BP",
+      "argc": 0,
+      "radix": 16,
+      "pointer_address": "0x8088b54",
+      "handler": "0x9247f96"
+    },
+    {
+      "command": "GU",
+      "argc": 2,
+      "radix": 10,
+      "pointer_address": "0x8088b5c",
+      "handler": "0x92480e4"
+    },
+    {
+      "command": "TT",
+      "argc": 2,
+      "radix": 10,
+      "pointer_address": "0x8088b64",
+      "handler": "0x9248176"
+    },
+    {
+      "command": "DJ",
+      "argc": 2,
+      "radix": 16,
+      "pointer_address": "0x8088b6c",
+      "handler": "0x9248192"
+    },
+    {
+      "command": "YR",
+      "argc": 0,
+      "radix": 0,
+      "pointer_address": "0x8088b74",
+      "handler": "0x9248254"
+    },
+    {
+      "command": "YE",
+      "argc": 0,
+      "radix": 0,
+      "pointer_address": "0x8088b7c",
+      "handler": "0x924825a"
+    },
+    {
+      "command": "YI",
+      "argc": 2,
+      "radix": 10,
+      "pointer_address": "0x8088b84",
+      "handler": "0x9248260"
+    },
+    {
+      "command": "ER",
+      "argc": 0,
+      "radix": 0,
+      "pointer_address": "0x8088b8c",
+      "handler": "0x92482ba"
+    },
+    {
+      "command": "?X",
+      "argc": 0,
+      "radix": 0,
+      "pointer_address": "0x8088b94",
+      "handler": "0x92481d0"
+    },
+    {
+      "command": "?V",
+      "argc": 0,
+      "radix": 0,
+      "pointer_address": "0x8088b9c",
+      "handler": "0x9248212"
+    },
+    {
+      "command": "KL",
+      "argc": 0,
+      "radix": 0,
+      "pointer_address": "0x8088ba4",
+      "handler": "0x9248382"
+    },
+    {
+      "command": "KY",
+      "argc": 1,
+      "radix": 16,
+      "pointer_address": "0x8088bac",
+      "handler": "0x9248410"
+    },
+    {
+      "command": "KI",
+      "argc": 1,
+      "radix": 16,
+      "pointer_address": "0x8088bb4",
+      "handler": "0x924864c"
+    },
+    {
+      "command": "KO",
+      "argc": 1,
+      "radix": 16,
+      "pointer_address": "0x8088bbc",
+      "handler": "0x92488ac"
+    },
+    {
+      "command": "DD",
+      "argc": 1,
+      "radix": 16,
+      "pointer_address": "0x8088bc4",
+      "handler": "0x9248a7e"
+    },
+    {
+      "command": "HP",
+      "argc": 1,
+      "radix": 10,
+      "pointer_address": "0x8088bcc",
+      "handler": "0x9248aa4"
+    },
+    {
+      "command": "MO",
+      "argc": 1,
+      "radix": 10,
+      "pointer_address": "0x8088bd4",
+      "handler": "0x9248332"
+    },
+    {
+      "command": "TE",
+      "argc": 1,
+      "radix": 10,
+      "pointer_address": "0x8088bdc",
+      "handler": "0x9249356"
+    },
+    {
+      "command": "GD",
+      "argc": 0,
+      "radix": 0,
+      "pointer_address": "0x8088be4",
+      "handler": "0x9249376"
+    },
+    {
+      "command": "GL",
+      "argc": 1,
+      "radix": 10,
+      "pointer_address": "0x8088bec",
+      "handler": "0x924937a"
+    },
+    {
+      "command": "GS",
+      "argc": 0,
+      "radix": 0,
+      "pointer_address": "0x8088bf4",
+      "handler": "0x924937e"
+    },
+    {
+      "command": "EL",
+      "argc": 0,
+      "radix": 0,
+      "pointer_address": "0x8088bfc",
+      "handler": "0x9249382"
+    },
+    {
+      "command": "UI",
+      "argc": 2,
+      "radix": 10,
+      "pointer_address": "0x8088c04",
+      "handler": "0x924819a"
+    },
+    {
+      "command": "IM",
+      "argc": 1,
+      "radix": 10,
+      "pointer_address": "0x8088c0c",
+      "handler": "0x92481b6"
+    },
+    {
+      "command": "CB",
+      "argc": 1,
+      "radix": 10,
+      "pointer_address": "0x8088c14",
+      "handler": "0x9249398"
+    },
+    {
+      "command": "ZZ",
+      "argc": 0,
+      "radix": 0,
+      "pointer_address": "0x8088c1c",
+      "handler": "0x9247f20"
+    }
+  ]
+}

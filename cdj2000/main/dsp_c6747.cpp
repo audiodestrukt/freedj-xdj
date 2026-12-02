@@ -1,0 +1,79 @@
+// The XDJ-1000MK2's DSP (a TI C6747) from the main board: boot our program
+// (dsp/audio_c6747.s) through its host port (UHPI) and feed it PCM.  See
+// docs/audio.md.
+//
+// The host port sits on the SH7724's area 6 (CS6, 0x18000000; 0xB8000000
+// uncached), four 32-bit registers 256 KB apart: HPIC, HPIA (the DSP address
+// of the next data access), HPID with HPIA moving on by 4 after each access,
+// HPID with HPIA left alone.  The bus is 16 bits wide, so a write to HPIC
+// carries its half-word twice.  To start the DSP: our program into L2, its
+// entry in the boot word (0x11800000), then DSPINT.  As cdj-nxs2-qemu's
+// board model and TI's UHPI guide (SPRUFL8) have it.
+#include "dsp.h"
+#include "tmu.h"
+#include <string.h>
+
+extern "C" const uint8_t dsp_image[], dsp_image_end[];   // build/dsp_c6747.bin (main/dsp_blob.S)
+
+namespace dsp {
+namespace {
+constexpr uint32_t kHpi = 0xB8000000u;          // area 6, P2
+volatile uint32_t &hpic() { return *reinterpret_cast<volatile uint32_t *>(kHpi); }
+volatile uint32_t &hpia() { return *reinterpret_cast<volatile uint32_t *>(kHpi + 0x40000); }
+volatile uint32_t &hpid_inc() { return *reinterpret_cast<volatile uint32_t *>(kHpi + 0x80000); }
+volatile uint32_t &hpid() { return *reinterpret_cast<volatile uint32_t *>(kHpi + 0xC0000); }
+constexpr uint32_t kHwob = 0x00010001u, kDspint = 0x00020002u;
+
+constexpr uint32_t kBoot = 0x11800000u, kLoad = 0x11802000u, kCtl = 0x11807F00u, kRing = 0x11808000u;
+constexpr uint32_t kMagic = 0x314A4446u, kMask = 8191;
+
+uint32_t rd(uint32_t a) { hpia() = a; return hpid(); }
+void wr(uint32_t a, uint32_t v) { hpia() = a; hpid() = v; }
+} // namespace
+
+bool boot()
+{
+    hpic() = kHwob;                             // half-words in order, as the firmware sets it
+    const uint32_t n = static_cast<uint32_t>(dsp_image_end - dsp_image);
+    hpia() = kLoad;
+    for (uint32_t i = 0; i < n; i += 4) {
+        uint32_t w = 0;
+        memcpy(&w, dsp_image + i, n - i < 4 ? n - i : 4);
+        hpid_inc() = w;
+    }
+    wr(kCtl, 0);                                // no stale magic from before a reset
+    wr(kBoot, kLoad);
+    hpic() = kHwob | kDspint;
+    const int64_t until = tmu_us64() + 500000;
+    while (tmu_us64() < until) if (rd(kCtl) == kMagic) return true;
+    return false;
+}
+
+int room()
+{
+    const uint32_t w = rd(kCtl + 4), r = rd(kCtl + 8);
+    return static_cast<int>(((r - w - 1) & kMask) / 2);
+}
+
+int queued()
+{
+    const uint32_t w = rd(kCtl + 4), r = rd(kCtl + 8);
+    return static_cast<int>(((w - r) & kMask) / 2);
+}
+
+void push(const int16_t *lr, int frames)
+{
+    uint32_t w = rd(kCtl + 4);
+    hpia() = kRing + 4 * w;
+    for (int i = 0; i < 2 * frames; i++) {
+        hpid_inc() = static_cast<uint32_t>(static_cast<uint16_t>(lr[i])) << 16;
+        w = (w + 1) & kMask;
+        if (w == 0) hpia() = kRing;             // the ring wraps: the host port's address doesn't
+    }
+    wr(kCtl + 4, w);                            // after the samples: the DSP sees them whole
+}
+
+void flush() { wr(kCtl + 4, rd(kCtl + 8)); }
+
+uint32_t halves() { return rd(kCtl + 12); }
+} // namespace dsp

@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+cdj2000/build/
+cdj2000/build-*/
+*.jsonl
+
+# compiled payload blobs/elf (keep the .c)
+host/payloads/*.bin
+host/payloads/*.elf

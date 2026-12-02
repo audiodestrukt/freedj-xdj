@@ -1,0 +1,63 @@
+XDJ-1000MK2 rear-USB RAM loader investigation
+
+HISTORICAL NOTES: live firmware 1.45 and a temporary GD -> version-handler
+redirect have since been verified. See ../docs/usb-bootstrap-handoff.md for
+current status. Statements below about no live version/no RAM writes refer
+to the earlier investigation, not the present project state.
+
+Status: execution path identified statically; upload and execution NOT tested.
+
+Local MAIN v1.45:
+/home/dan/sandbox/cdj-nxs2/extract/xdj1000mk2/main_unpacked.bin
+SHA256 16928d8c34df9b22e51eb284eb003303690546f37ea3615e6b601b1e96b77571
+Base 0x08000000. Little-endian SH-4A.
+Attached device previously advertised bcdDevice 0x0144. This may indicate
+1.44; query ?V before using any 1.45 addresses. No live version obtained.
+
+Verified from local disassembly:
+232C table: 0x08088af0, eight-byte entries (u16 command, u8 argc,
+u8 radix, u32 handler). Parser reads the table via 0xa8088af0.
+GD entry pointer: 0x08088be4, stock value 0x09249376.
+GD handler consists of rts; nop. Takes zero arguments.
+Parser 0x09249a36 loads the selected handler and calls it with jsr.
+LW handler 0x09247a5c stores arg1 to arg0 rounded down to four-byte alignment.
+Arguments are in RAM at 0x0b0001a8. BW handler 0x09247a3c stores a byte.
+
+Proposed bootstrap:
+1. Confirm ?V and live expected bytes against the matching MAIN image.
+2. Identify reserved RAM for loader, stack and mailbox from memory allocation
+   and boot code. A zero-filled region alone is NOT evidence it is unused.
+3. Upload a tiny returning payload and read it back byte-for-byte.
+4. Resolve cache coherence: parser uses an uncached table alias, so a cached
+   store is insufficient evidence the new pointer is visible. Determine the
+   boot-time MMU/cache configuration and use consistent aliases/cache flush.
+5. Change GD's handler pointer last; invoke GD; payload writes a mailbox magic
+   and returns. Verify magic and restore GD pointer. This proves execution.
+6. Install a resident command handler providing bounded block upload, checksum,
+   cache maintenance and CALL. Preserve the stock USB/RTOS tasks for repeated
+   fast development cycles. Long calls must not block the monitor indefinitely.
+7. For complete firmware takeover add a separate GO path: quiesce DMA and
+   interrupts, establish stack/vector/cache state and enter the user image.
+   Taking over the stock USB task requires a USB driver in the new firmware
+   or a preserved loader service; otherwise subsequent USB loads require reboot.
+
+No free RAM address or cache procedure is validated yet. No executable loader
+is claimed. No device memory has been changed.
+
+Host-side first check (Linux, from this workspace):
+  python3 tools/xdj_probe.py --log /tmp/xdj-probe-1.jsonl
+The probe finds the exact VID/PID through sysfs, sends only handshake/version,
+logs raw input/output, and needs no third-party Python packages. It uses Linux
+hidraw framing: leading zero report selector plus 64 report bytes.
+Current session cannot access /dev/hidraw5, although sysfs sees it. Run on a host
+terminal with device access; if permissions require it, sudo the same command.
+Do not run simultaneous DJ/HID clients during this probe.
+
+Reproduce static extraction:
+  python3 tools/xdj_analyze.py /home/dan/sandbox/cdj-nxs2/extract/xdj1000mk2/main_unpacked.bin
+
+References:
+https://github.com/Thomas-Geraghty/pioneer-dj-usb-shell/blob/main/docs/protocol.md
+https://github.com/inter55/xdj-mod-studio/blob/master/tools/usbloader_hot.py
+The XDJ-700 loader demonstrates a related RAM hook approach; its addresses
+and 26-byte transport must not be copied into the MK2 implementation.
