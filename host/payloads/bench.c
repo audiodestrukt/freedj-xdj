@@ -22,6 +22,9 @@
 #define TCOR2 (*(volatile uint32_t *)(TMU + 0x20))
 #define TCNT2 (*(volatile uint32_t *)(TMU + 0x24))
 #define TCR2  (*(volatile uint16_t *)(TMU + 0x28))
+#define QACR0 (*(volatile uint32_t *)0xFF000038u)
+#define QACR1 (*(volatile uint32_t *)0xFF00003Cu)
+#define FB_PHYS 0x14600000u
 
 #define MBOX ((volatile uint32_t *)0xA8080F00u)
 #define MAGIC 0x4A444631u
@@ -60,6 +63,19 @@ static void fill32(uint16_t c)
     uint32_t cc = ((uint32_t)c << 16) | c;
     for (int i = 0; i < W * H / 2; i++) FB32[i] = cc;
 }
+static void sq_fill(uint16_t c)
+{
+    uint32_t cc = ((uint32_t)c << 16) | c;
+    uint32_t end = FB_PHYS + (uint32_t)W * H * 2;
+    QACR0 = ((FB_PHYS >> 26) & 7u) << 2;     /* route both queues to the FB region */
+    QACR1 = QACR0;
+    for (uint32_t a = FB_PHYS; a < end; a += 32) {
+        uint32_t sq = 0xE0000000u | (a & 0x03FFFFE0u);
+        volatile uint32_t *q = (volatile uint32_t *)sq;
+        q[0]=cc; q[1]=cc; q[2]=cc; q[3]=cc; q[4]=cc; q[5]=cc; q[6]=cc; q[7]=cc;
+        __asm__ volatile("pref @%0" :: "r"(sq) : "memory");
+    }
+}
 
 static void draw_wave(void)
 {
@@ -95,6 +111,8 @@ void _start(void)
     uint32_t t3 = TCNT2;
     for (int i = 0; i < FILLN; i++) fill32(i & 1 ? C_BG : C_WAVE);
     uint32_t t4 = TCNT2;
+    for (int i = 0; i < FILLN; i++) sq_fill(i & 1 ? C_BG : C_WAVE);
+    uint32_t t5 = TCNT2;
 
     TSTR &= (uint8_t)~0x4u;        /* restore: stop TMU2 */
 
@@ -106,5 +124,7 @@ void _start(void)
     MBOX[6] = FILLN;
     MBOX[7] = t3 - t4;             /* 32-bit-store fill ticks */
     MBOX[8] = FILLN;
+    MBOX[9] = t4 - t5;             /* store-queue burst fill ticks */
+    MBOX[10] = FILLN;
     MBOX[0] = MAGIC;               /* written last: results ready when seen */
 }

@@ -14,7 +14,7 @@ GD_ORIGINAL = 0x09249376
 STAGING = 0x08080A00
 ENTRY = 0x08080A00
 MBOX = 0x08080F00
-GAP_LO, GAP_HI = 0x08080A00, 0x08080F28
+GAP_LO, GAP_HI = 0x08080A00, 0x08080F30
 SENTINEL = 0xB5BBB9CE
 MAGIC = 0x4A444631
 TICKS_PER_US = 41666667 / 4 / 1e6     # 10.4167
@@ -37,7 +37,7 @@ def main():
             raise RuntimeError('upload readback mismatch')
         s.write_long(gd, uncached(ENTRY))
         s.exchange('GD')
-        w = [s.read_long(uncached(MBOX) + 4 * i) for i in range(9)]
+        w = [s.read_long(uncached(MBOX) + 4 * i) for i in range(11)]
         if w[0] != MAGIC:
             raise RuntimeError(f'mailbox[0]={w[0]:#x}, expected MAGIC; run did not complete')
         fill_ticks, filln, wave_ticks, waven = w[1], w[2], w[3], w[4]
@@ -55,6 +55,10 @@ def main():
         print(f'full-screen 800x480 32-bit  fill  : {f32_us:8.0f} us/frame  '
               f'({1e6/f32_us:5.1f} fps, {w[8]} samples)')
         print(f'  -> 32-bit vs 16-bit speedup: {fill_us/f32_us:.1f}x')
+        sq_us = w[9] / TICKS_PER_US / w[10]
+        print(f'full-screen 800x480 STORE-QUEUE    : {sq_us:8.0f} us/frame  '
+              f'({1e6/sq_us:5.1f} fps, {w[10]} samples)')
+        print(f'  -> store-queue vs 16-bit speedup: {fill_us/sq_us:.1f}x')
         print(f'30 fps budget = 33333 us/frame; 60 fps = 16667 us')
     finally:
         try:
