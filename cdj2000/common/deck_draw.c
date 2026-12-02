@@ -61,6 +61,8 @@ static const sl_state *dd_st;
 static const sl_track *dd_tr;
 static const uint8_t *dd_peaks;
 static uint32_t dd_peaks_max;
+static const uint16_t *dd_color;
+static uint32_t dd_color_max, dd_color_per_sec;
 
 static void fill(int x0, int y0, int x1, int y1, uint16_t c)      /* [x0, x1) x [y0, y1) */
 {
@@ -214,11 +216,22 @@ static void draw_wave(uint32_t pos)
         const uint32_t a = peak_of_ms((uint32_t)t), b = peak_of_ms((uint32_t)t + MS);
         unsigned v = 0;
         for (uint32_t i = a; i <= b && i < dd_peaks_max; i++) if (dd_peaks[i] > v) v = dd_peaks[i];
-        const int h = (int)(v * half / 255);
+        int h = (int)(v * half / 255);
+        uint16_t c = x < HX ? C_PLAYED : C_WAVE, hi = C_WAVEHI;
+        if (dd_color && dd_color_per_sec) {               /* PWV5 colour detail: colour and height from rekordbox */
+            const uint32_t ci = (uint32_t)((uint64_t)(uint32_t)t * dd_color_per_sec / 1000u);
+            if (ci < dd_color_max) {
+                const uint16_t w = dd_color[ci];
+                int r = (w >> 13) & 7, g = (w >> 10) & 7, bl = (w >> 7) & 7, ph = (w >> 2) & 31;
+                h = ph * half / 31;
+                const int sh = x < HX ? 3 : 0;            /* the played part, dimmed */
+                c = RGB((r * 255 / 7) >> sh, (g * 255 / 7) >> sh, (bl * 255 / 7) >> sh);
+                hi = x < HX ? c : RGB((r * 255 / 7 + 510) / 3, (g * 255 / 7 + 510) / 3, (bl * 255 / 7 + 510) / 3);
+            }
+        }
         if (!h) continue;
-        const uint16_t c = x < HX ? C_PLAYED : C_WAVE;
         uint16_t *p = dd_fb + (mid - h) * W + x;
-        for (int y = -h; y <= h; y++, p += W) *p = (y > -h / 3 && y < h / 3 && x >= HX) ? C_WAVEHI : c;
+        for (int y = -h; y <= h; y++, p += W) *p = (y > -h / 3 && y < h / 3 && x >= HX) ? hi : c;
     }
     /* The grid: a tick at each beat, the bar's first beat brighter and longer. */
     if (dd_tr->beat_us) {
@@ -311,6 +324,7 @@ static void draw_top(int have_track)
 void dd_draw(const dd_frame *f, uint32_t pos)
 {
     dd_fb = f->fb; dd_L = f->l; dd_st = f->st; dd_tr = f->tr; dd_peaks = f->peaks; dd_peaks_max = f->peaks_max;
+    dd_color = f->colors; dd_color_max = f->colors_max; dd_color_per_sec = f->color_per_sec;
     draw_top(f->have_track);
     draw_wave(pos);
     fill(0, dd_L->wave_y1, dd_L->w, dd_L->ov_y0, C_BG);

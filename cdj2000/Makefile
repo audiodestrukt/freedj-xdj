@@ -164,6 +164,7 @@ test: $(B)/main.bin build/gui.flash
 	python3 tools/test_deck_link.py $(B)/main.bin
 	python3 tools/test_sync.py $(B)/main.bin
 	python3 tools/test_perform.py $(B)/main.bin
+	python3 tools/test_color.py $(B)/main.bin
 	python3 tools/test_screen.py $(B)/main.bin
 	python3 tools/test_nfs.py $(B)/main.bin
 	python3 tools/test_nfs_freedj.py $(B)/main.bin
@@ -176,6 +177,7 @@ test: $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_deck_link.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_sync.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_perform.py $(B)/main.bin
+	BOARD=$(BOARD) python3 tools/test_color.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_nfs.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_nfs_freedj.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_screen.py $(B)/main.bin

@@ -31,12 +31,15 @@ struct View {
     uint8_t beat_in_bar, range_pct;
     uint32_t first_beat_ms, beat_us;    // the grid, as a constant tempo from its first beat
     uint32_t rate, peak_frames, peaks;  // the waveform: a peak per peak_frames frames
+    uint32_t colors, color_per_sec;     // the colour-detail waveform (PWV5); 0 = none
     const char *title;
     uint32_t generation;                // goes up with every track loaded
 };
 View view();
 uint8_t peak(uint32_t i);
 uint32_t peaks_decoded();               // peaks below this have been decoded
+const uint16_t *colors_data();          // the loaded track's PWV5 columns (NULL if none)
+uint32_t colors_count();                // how many colour columns
 Lamps lamps();
 // One line for the console: track, position, tempo, beat.
 void summary(char *out, int n);

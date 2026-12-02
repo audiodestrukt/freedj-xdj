@@ -52,6 +52,8 @@ static uint32_t cycles(void) { uint32_t c; __asm__ volatile("%0 = CYCLES;" : "=d
 // ── what the main board has told us ──
 static sl_state st;
 static sl_track tr;
+#define COLORS_MAX  0x20000u            // ~14.5 min of PWV5 at 150/s
+static uint16_t colors[COLORS_MAX];
 static uint32_t st_at;                  // cycles when `st` came
 static int have_track, have_state;
 
@@ -72,6 +74,14 @@ static void take(const uint8_t *pkt)
         memset(peaks, 0, tr.peaks < PEAKS_MAX ? tr.peaks : PEAKS_MAX);
         have_track = 1;
         break;
+    case SL_COLOR: {
+        const sl_color *cl = (const sl_color *)body;
+        uint32_t n = cl->count > SL_COLOR_MAX ? SL_COLOR_MAX : cl->count;
+        if (cl->first >= COLORS_MAX) break;
+        if (cl->first + n > COLORS_MAX) n = COLORS_MAX - cl->first;
+        memcpy(colors + cl->first, cl->v, n * 2);
+        break;
+    }
     case SL_PEAKS: {
         const sl_peaks *pk = (const sl_peaks *)body;
         uint32_t n = pk->count > SL_PEAKS_MAX ? SL_PEAKS_MAX : pk->count;
@@ -116,7 +126,9 @@ static uint16_t *fb;                    // the one being drawn
 
 static void draw(void)
 {
-    const dd_frame f = {fb, &dd_cdj2000, &st, &tr, peaks, PEAKS_MAX, have_track};
+    const uint32_t cmax = tr.colors < COLORS_MAX ? tr.colors : COLORS_MAX;
+    const dd_frame f = {fb, &dd_cdj2000, &st, &tr, peaks, PEAKS_MAX,
+                        tr.color_per_sec ? colors : 0, cmax, tr.color_per_sec, have_track};
     dd_draw(&f, now_ms());
 }
 

@@ -16,6 +16,7 @@ enum {
     SL_STATE = 1,                       /* the deck now (~30 a second) */
     SL_TRACK = 2,                       /* a track loaded: its title, length, grid */
     SL_PEAKS = 3,                       /* waveform peaks, a run of them */
+    SL_COLOR = 4,                       /* colour-detail waveform columns, a run of them */
 };
 
 typedef struct {
@@ -51,6 +52,8 @@ typedef struct {
     uint32_t peak_frames;               /* audio frames per peak */
     uint32_t rate;                      /* the track's sample rate */
     uint32_t peaks;                     /* how many peaks the whole track has */
+    uint32_t colors;                    /* colour-detail columns (PWV5), 0 = none */
+    uint32_t color_per_sec;             /* colour columns per second (rekordbox: 150) */
     char     title[64];                 /* NUL-terminated, ASCII */
 } sl_track;
 
@@ -61,3 +64,11 @@ typedef struct {
     uint8_t  v[SL_PAYLOAD - 8];         /* 0-255: the louder channel's peak */
 } sl_peaks;
 #define SL_PEAKS_MAX (SL_PAYLOAD - 8)
+
+typedef struct {
+    uint32_t first;                     /* the index of the first colour column here */
+    uint16_t count;                     /* up to SL_COLOR_MAX */
+    uint16_t pad;
+    uint16_t v[(SL_PAYLOAD - 8) / 2];   /* PWV5 columns, big-endian u16 unpacked to host order */
+} sl_color;
+#define SL_COLOR_MAX ((SL_PAYLOAD - 8) / 2)

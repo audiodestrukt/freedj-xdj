@@ -144,3 +144,18 @@ def anlz(audio_path, bpm, beats=400, first_ms=0):
     pqtz = b"PQTZ" + struct.pack(">IIIII", 24, 24 + len(entries), 0, 0x80000, beats) + entries
     body = ppth + pqtz
     return b"PMAI" + struct.pack(">II", 28, 28 + len(body)) + b"\0" * 16 + body
+
+
+def pwv5(seconds, per_sec=150, band_s=0.30, height=22):
+    """A minimal rekordbox colour-detail .EXT (PWV5): RGB bands cycling R→G→B,
+    one big-endian u16 per column (R 15-13, G 12-10, B 9-7, height 6-2)."""
+    n = int(seconds * per_sec)
+    band = max(1, int(band_s * per_sec))
+    rgb = [(7, 0, 0), (0, 7, 0), (0, 0, 7)]
+    cols = bytearray()
+    for i in range(n):
+        r, g, b = rgb[(i // band) % 3]
+        cols += struct.pack(">H", (r << 13) | (g << 10) | (b << 7) | ((height & 31) << 2))
+    hdr = 0x18
+    pwv = b"PWV5" + struct.pack(">II", hdr, hdr + len(cols)) + struct.pack(">III", 2, n, 0) + bytes(cols)
+    return b"PMAI" + struct.pack(">II", 28, 28 + len(pwv)) + b"\0" * 16 + pwv

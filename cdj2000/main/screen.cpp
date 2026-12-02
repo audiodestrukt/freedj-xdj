@@ -19,7 +19,7 @@ constexpr uint32_t ADDR = 0x1008, LEN = 0x1010, CTRL = 0x1028, STATUS = 0x1188;
 
 alignas(32) uint8_t pkt[SL_PACKET];
 uint16_t seq;
-uint32_t generation, peaks_sent;
+uint32_t generation, peaks_sent, colors_sent;
 int64_t next_state;
 int64_t quiet_until;                    // the link didn't answer: leave it until then
 bool said_quiet;
@@ -59,6 +59,7 @@ void service()
         if (!send(SL_TRACK, &t, sizeof t)) return;
         generation = v.generation;
         peaks_sent = 0;
+        colors_sent = 0;
         next_state = 0;
     }
     const int64_t now = tmu_us64();
@@ -78,6 +79,17 @@ void service()
         for (uint32_t i = 0; i < p.count; i++) p.v[i] = engine::peak(peaks_sent + i);
         if (!send(SL_PEAKS, &p, static_cast<uint16_t>(8 + p.count))) break;
         peaks_sent += p.count;
+    }
+    // Colour-detail columns: static from analysis, so stream them straight through.
+    const uint32_t cn = v.color_per_sec ? engine::colors_count() : 0;
+    for (int k = 0; k < 2 && colors_sent < cn; k++) {
+        static sl_color cc;
+        cc.first = colors_sent;
+        cc.count = static_cast<uint16_t>(cn - colors_sent > SL_COLOR_MAX ? SL_COLOR_MAX : cn - colors_sent);
+        const uint16_t *src = engine::colors_data();
+        for (uint32_t i = 0; i < cc.count; i++) cc.v[i] = src[colors_sent + i];
+        if (!send(SL_COLOR, &cc, static_cast<uint16_t>(8 + cc.count * 2))) break;
+        colors_sent += cc.count;
     }
 }
 } // namespace screen

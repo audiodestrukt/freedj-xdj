@@ -16,6 +16,8 @@ inline sl_track track_of(const engine::View &v)
     t.peak_frames = v.peak_frames;
     t.rate = v.rate;
     t.peaks = v.peaks;
+    t.colors = v.colors;
+    t.color_per_sec = v.color_per_sec;
     strncpy(t.title, v.title ? v.title : "", sizeof t.title - 1);
     return t;
 }

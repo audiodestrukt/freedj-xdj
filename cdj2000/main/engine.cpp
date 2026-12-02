@@ -100,6 +100,7 @@ bool load(int i)
     grid = rekordbox::Grid{};
     rekordbox::readAnlz(t.anlz.c_str(), nullptr, &grid.beats, &grid.preview);
     grid.cues = rekordbox::readCues(t.anlz.c_str());
+    grid.color = rekordbox::readColorWave(t.anlz.c_str());
     for (auto &h : d.hot) h = HotCue{};
     d.mem.clear();
     const double r = rate();
@@ -544,11 +545,16 @@ View view()
     v.rate = stream.sampleRate();
     v.peak_frames = TrackStream::kPeakFrames;
     v.peaks = static_cast<uint32_t>(stream.peakBins());
+    v.colors = static_cast<uint32_t>(grid.color.size());
+    v.color_per_sec = grid.color.empty() ? 0u : static_cast<uint32_t>(rekordbox::kColorWavePerSec);
     v.title = stream.name();
     return v;
 }
 
 uint8_t peak(uint32_t i) { return stream.peak(i); }
+
+const uint16_t *colors_data() { return grid.color.empty() ? nullptr : grid.color.data(); }
+uint32_t colors_count() { return static_cast<uint32_t>(grid.color.size()); }
 
 uint32_t peaks_decoded()
 {

@@ -40,6 +40,9 @@ typedef struct {
     const sl_track *tr;
     const uint8_t *peaks;                   /* the track's peaks, 0-255, tr->peaks of them */
     uint32_t peaks_max;                     /* how many the buffer holds */
+    const uint16_t *colors;                 /* PWV5 colour columns, tr->colors of them (may be NULL) */
+    uint32_t colors_max;                    /* how many the buffer holds */
+    uint32_t color_per_sec;                 /* colour columns per second (0 = no colour) */
     int have_track;
 } dd_frame;
 

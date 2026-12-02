@@ -77,7 +77,7 @@ Deliberately not targeted for this port, by hardware reality or decision:
 | Factory XDJ feature | Reference | Firmware today | Gap / plan |
 | --- | --- | --- | --- |
 | 800×480 waveform + overview, playhead, 30 fps | ✅ | **done** (LCDC; SQ blitter → 58 fps headroom) | — |
-| **RGB / 3-band colour waveform** | ✅ (PWV5/6/7) | **missing** — PWV5 parsed, renderer uses mono peaks | Feed parsed colour waveform to `deck_draw` |
+| **RGB / 3-band colour waveform** | ✅ (PWV5/6/7) | **done** (PWV5) | `engine` reads PWV5 → screen link (`SL_COLOR`) / LCDC → `deck_draw` tints the wave by colour + height; flat blue when a track has no colour (`tools/test_color.py`, both boards) |
 | Phase meter, beat countdown, beat-in-bar | ✅ | **partial** (beat-in-bar boxes) | Add phase meter + beat countdown |
 | **Key display** | ✅ | **missing** (not parsed or shown) | Read rekordbox key, display it (no detection needed) |
 | **Touchscreen** (needle search, touch browse, zoom) | ✅ | **missing** — panel/knob input only | Biggest UI gap: add touch input + needle search + browse |
