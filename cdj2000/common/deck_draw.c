@@ -63,9 +63,17 @@ static void fill(int x0, int y0, int x1, int y1, uint16_t c)      /* [x0, x1) x 
     if (y0 < 0) y0 = 0;
     if (x1 > dd_L->w) x1 = dd_L->w;
     if (y1 > dd_L->h) y1 = dd_L->h;
+    /* 32-bit stores (two pixels) for the aligned run: ~1.5x the fill rate on
+     * the XDJ's uncached framebuffer (see docs/performance.md). Identical
+     * pixels, so every screen is byte-for-byte what the per-pixel loop drew. */
+    const uint32_t cc = ((uint32_t)c << 16) | c;
     for (int y = y0; y < y1; y++) {
-        uint16_t *p = dd_fb + y * dd_L->w;
-        for (int x = x0; x < x1; x++) p[x] = c;
+        uint16_t *p = dd_fb + y * dd_L->w + x0;
+        int n = x1 - x0;
+        if (n > 0 && ((uintptr_t)p & 2u)) { *p++ = c; n--; }   /* reach 4-byte alignment */
+        uint32_t *q = (uint32_t *)p;
+        for (int i = 0; i < n / 2; i++) q[i] = cc;
+        if (n & 1) p[n - 1] = c;
     }
 }
 
