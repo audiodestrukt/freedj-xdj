@@ -58,3 +58,17 @@ Can the SH7724 sustain 30 fps for the full deck UI? Based on these numbers:
 - **Yes, with store queues.** A full-screen SQ fill is 58 fps on its own; the
   write path is no longer the limiter. Remaining frame cost is the draw *compute*
   (waveform columns, glyph blits), addressable with partial/dirty-region redraw.
+
+
+## Firmware integration
+
+`deck_draw.c`'s `fill()` has the store-queue fast path for wide spans, built in
+with `make BOARD=xdj1000mk2 SQ=1` (the deployable XDJ image). It is **off by
+default** so the emulator suite runs the proven plain pixel path: QEMU's SQ
+model does not order writeback against the normal stores drawn *on top* of a
+fill in the same frame (overview marker, beat boxes), so it cannot faithfully
+validate SQ. That ordering is a real hardware concern too -- SQ writeback is
+asynchronous -- so `fill()` issues a drain read of the filled row after the
+bursts, before any overlay store. The SQ burst sequence itself is validated on
+real hardware by `host/xdj_bench.py` (8.1x). Validating the *integrated*
+`fill()` on the panel is pending a full-screen-on-hardware path.

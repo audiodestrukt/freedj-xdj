@@ -22,6 +22,15 @@ CXXFLAGS := $(ARCH) -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics
 # BOARD=cdj2000 (the default, into build/) or xdj1000mk2 (build-xdj1000mk2/):
 # main/board.h holds what differs.
 BOARD   ?= cdj2000
+# SQ=1 builds the deck's software blitter to use SH-4 store queues (8x faster
+# fills, ~58 fps; see docs/performance.md).  Off by default: the store-queue
+# write path is validated on real hardware, not in QEMU (whose SQ model does
+# not order writeback against the overlay stores drawn on top), so the emulator
+# tests run the plain pixel path.  The deployable XDJ image is built with SQ=1.
+SQ      ?= 0
+ifeq ($(SQ),1)
+SQFLAG  := -DDD_SQ
+endif
 ifeq ($(BOARD),cdj2000)
 B       := build
 BOARD_OBJS := $(B)/dsp.o $(B)/dsp_blob.o $(B)/screen.o
@@ -95,8 +104,13 @@ build/splash.rgb555: tools/splash.py | build
 # with the fonts baked 1.7 times the size.
 $(B)/font.h: tools/font.py | $(B)
 	python3 tools/font.py $@ 1.7
-$(B)/deck_draw.o: common/deck_draw.c common/deck_draw.h common/screen_link.h $(B)/font.h | $(B)
-	$(DOCKER) $(CROSS)gcc $(CFLAGS) -DDD_RGB565 -I$(B) -c $< -o $@
+.PHONY: FORCE
+FORCE:
+# Rebuild deck_draw.o whenever SQ flips (the two variants share one object path).
+$(B)/sq.stamp: FORCE | $(B)
+	@printf '%s' '$(SQ)' | cmp -s - $@ 2>/dev/null || printf '%s' '$(SQ)' > $@
+$(B)/deck_draw.o: common/deck_draw.c common/deck_draw.h common/screen_link.h $(B)/font.h $(B)/sq.stamp | $(B)
+	$(DOCKER) $(CROSS)gcc $(CFLAGS) -DDD_RGB565 $(SQFLAG) -I$(B) -c $< -o $@
 build/gui.flash: build/gui.elf build/splash.rgb555 tools/mkflash.py
 	python3 tools/mkflash.py build/gui.elf build/splash.rgb555 build/gui.flash
 $(B)/deck_event.o: ../src/deck_event.cpp ../src/deck_event.h | $(B)

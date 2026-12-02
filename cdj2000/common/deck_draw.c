@@ -5,6 +5,11 @@
 #include "font.h"
 
 /* ── colours ── */
+#if defined(__SH4__) && defined(DD_SQ)
+#define DD_QACR0 (*(volatile unsigned *)0xFF000038u)   /* SH-4 store-queue area control */
+#define DD_QACR1 (*(volatile unsigned *)0xFF00003Cu)
+#endif
+
 #ifdef DD_RGB565
 #define RGB(r, g, b) ((uint16_t)(((r) >> 3) << 11 | ((g) >> 2) << 5 | ((b) >> 3)))
 #else
@@ -63,14 +68,37 @@ static void fill(int x0, int y0, int x1, int y1, uint16_t c)      /* [x0, x1) x 
     if (y0 < 0) y0 = 0;
     if (x1 > dd_L->w) x1 = dd_L->w;
     if (y1 > dd_L->h) y1 = dd_L->h;
-    /* 32-bit stores (two pixels) for the aligned run: ~1.5x the fill rate on
-     * the XDJ's uncached framebuffer (see docs/performance.md). Identical
-     * pixels, so every screen is byte-for-byte what the per-pixel loop drew. */
+    /* Wide spans are the bulk of a frame (the solid background bands). On the
+     * XDJ (SH-4A) they go out through the store queues: 16 pixels burst to DRAM
+     * per `pref`, ~8x the naive rate -- enough for 30 fps (docs/performance.md).
+     * The caches are off and the MMU is disabled (MMUCR.AT=0), so the SQ target
+     * is {QACR[4:2], sqaddr[25:5], 0}; bit 5 selects SQ0/SQ1, hence QACR0==QACR1.
+     * Leading/trailing pixels and any non-SH4 build use the 32-bit-pair loop;
+     * every path writes identical pixels, so emulator screens are unchanged. */
     const uint32_t cc = ((uint32_t)c << 16) | c;
     for (int y = y0; y < y1; y++) {
         uint16_t *p = dd_fb + y * dd_L->w + x0;
         int n = x1 - x0;
-        if (n > 0 && ((uintptr_t)p & 2u)) { *p++ = c; n--; }   /* reach 4-byte alignment */
+#if defined(__SH4__) && defined(DD_SQ)
+        while (n > 0 && ((uintptr_t)p & 31u)) { *p++ = c; n--; }   /* to a 32-byte boundary */
+        int blocks = n >> 4;                                       /* 16 px = one 32-byte burst */
+        if (blocks) {
+            unsigned phys = (unsigned)((uintptr_t)p & 0x1FFFFFFFu);
+            DD_QACR0 = ((phys >> 26) & 7u) << 2;                   /* route both queues to this 64 MB region */
+            DD_QACR1 = ((phys >> 26) & 7u) << 2;
+            for (int b = 0; b < blocks; b++) {
+                unsigned a = (unsigned)((uintptr_t)p & 0x1FFFFFFFu);
+                unsigned sq = 0xE0000000u | (a & 0x03FFFFE0u);
+                volatile uint32_t *qq = (volatile uint32_t *)(uintptr_t)sq;
+                qq[0]=cc; qq[1]=cc; qq[2]=cc; qq[3]=cc; qq[4]=cc; qq[5]=cc; qq[6]=cc; qq[7]=cc;
+                __asm__ volatile("pref @%0" :: "r"(sq) : "memory");
+                p += 16;
+            }
+            n -= blocks << 4;
+            (void)*(volatile uint16_t *)(dd_fb + y * dd_L->w + x0);   /* drain SQ before any overlay store */
+        }
+#endif
+        if (n > 0 && ((uintptr_t)p & 2u)) { *p++ = c; n--; }       /* reach 4-byte alignment */
         uint32_t *q = (uint32_t *)p;
         for (int i = 0; i < n / 2; i++) q[i] = cc;
         if (n & 1) p[n - 1] = c;
