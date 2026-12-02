@@ -82,3 +82,7 @@ time counts down, one beat box is lit.
 (the emulator doesn't need it; the stock firmware's settings for it are not
 known to us yet), and the display doesn't answer (no flow control: the
 main board paces itself).
+
+⚠ On a real deck the one-packet-at-a-time receive loses packets while
+the display draws, and the framebuffer swap isn't confirmed: see
+[blackfin-dma.md](blackfin-dma.md).
