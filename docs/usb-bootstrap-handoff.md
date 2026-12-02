@@ -203,3 +203,41 @@ Open issues / next:
   receives the line buffer as an argument; the raw USB report buffer lives in
   the USB read loop (not yet located). Working RAM is around `0x0b00xxxx`
   (parsed args `0x0b0001a8`, state byte `0x0b0017f8`).
+
+## Next on-deck run: the full screen, timed (prepared 2026-12-02)
+
+The blocker above (no known-free 300 KB staging region) is now handled on
+the deck instead of guessed:
+
+- `host/payloads/scan.c` finds the longest run of `0xAA` words on the deck,
+  dense (every word), in 2 MB chunks so no CPU hold is long; runs are joined
+  across chunks.
+- `host/payloads/Makefile` builds the payloads reproducibly (the port's
+  Docker toolchain) and links `screen_full` at the base the scan picked.
+- `host/payloads/screen_full.c` was rebuilt against today's `dd_frame` (the
+  old positional initialiser would now put `1` in the colour pointer and
+  crash), clears its own `.bss` (staging RAM reads `0xAA`), uses the
+  store-queue blitter, scrolls the waveform, and times every `dd_draw` with
+  TMU2 under a frame count and a tick budget.
+- `host/xdj_bigscreen.py --run`: preflight -> scan -> build at that base ->
+  re-check span -> upload (~80 s) -> re-check `.bss` still free -> on-deck
+  checksum -> run -> print avg/min/max ms per frame and fps -> restore GD
+  and the scratch gap. Any failed check aborts before the payload runs.
+- `host/test_payload_emu.py` runs the same payload in the XDJ emulator under
+  a stand-in for stock (`emu_stub.S`): passes (9 frames, mailbox, the deck
+  screen on the panel). Not shown there: store-queue timing, real frame cost.
+
+Procedure at the deck (power-cycle first, run promptly after boot):
+
+```sh
+python3 host/xdj_probe.py --list                 # find the hidraw node
+python3 host/xdj_probe.py --verify-145 --log /tmp/xdj-$(date +%s).jsonl
+python3 host/xdj_bigscreen.py                    # dry run: builds, prints the plan
+python3 host/xdj_bigscreen.py --run --frames 30 --budget-ms 1000
+```
+
+Watch the panel: the FreeDJ deck screen should scroll for about a second,
+then stock redraws over it. The printed ms/frame is the first real measure of
+the whole UI's draw cost on the SH7724 (docs/performance.md predicted the
+write path is solved by SQ and compute is what's left). If it passes, raise
+`--frames` a little at a time; if the shell wedges, power-cycle.

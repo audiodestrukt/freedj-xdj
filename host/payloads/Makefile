@@ -1,0 +1,40 @@
+# On-deck payloads for the USB bootstrap (docs/usb-bootstrap-handoff.md),
+# built with the port's toolchain image. screen_full links at STAGING, which
+# host/xdj_bigscreen.py picks on the deck (scan.bin) and passes in.
+#   make -C host/payloads screen_full.bin STAGING=0x0A900000
+#   make -C host/payloads scan.bin checksum.bin
+#   make -C host/payloads screen_emu.bin     # emulator harness (no SQ), tools: test_payload_screen.py
+ROOT    := $(abspath $(CURDIR)/../..)
+IMG     ?= freedj-sh4-gcc
+DOCKER  := docker run --rm -u $(shell id -u):$(shell id -g) -v $(ROOT):/w -w /w/host/payloads $(IMG)
+CC      := $(DOCKER) sh4-linux-gnu-gcc
+OBJCOPY := $(DOCKER) sh4-linux-gnu-objcopy
+DD      := ../../cdj2000/common/deck_draw.c
+FONT    := ../../cdj2000/build-xdj1000mk2/font.h
+STAGING ?= 0x0A900000
+P2      := $(shell python3 -c 'print(hex(int("$(STAGING)", 0) | 0xA0000000))')
+CFLAGS  := -m4a -ml -O2 -ffreestanding -fno-builtin -nostdlib -fno-pic -fno-stack-protector -std=c11 -Wall
+DDFLAGS := -DDD_RGB565 -I../../cdj2000/common -I../../cdj2000/build-xdj1000mk2
+LDFLAGS := -Wl,-N -Wl,--build-id=none
+
+.PHONY: FORCE all
+all: scan.bin checksum.bin screen_full.bin
+FORCE:
+
+# STAGING is a make variable, not a file: relink every time.
+screen_full.elf: screen_full.c $(DD) $(FONT) FORCE
+	$(CC) $(CFLAGS) $(DDFLAGS) -DDD_SQ $(LDFLAGS) -Wl,-Ttext=$(P2) -Wl,-e,_start \
+	  screen_full.c $(DD) -lgcc -o $@
+
+screen_emu.elf: emu_stub.S screen_full.c $(DD) $(FONT)
+	$(CC) $(CFLAGS) $(DDFLAGS) $(LDFLAGS) -Wl,-Ttext=0xA8000000 -Wl,-e,_stub \
+	  emu_stub.S screen_full.c $(DD) -lgcc -o $@
+
+scan.elf checksum.elf: %.elf: %.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,-Ttext=0xA8080B00 -Wl,-e,_start $< -o $@
+
+%.bin: %.elf
+	$(OBJCOPY) -O binary -R .bss -R .comment $< $@
+
+$(FONT):
+	$(MAKE) -C ../../cdj2000 BOARD=xdj1000mk2 build-xdj1000mk2/font.h

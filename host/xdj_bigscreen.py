@@ -1,32 +1,49 @@
 #!/usr/bin/env python3
-"""Load the REAL firmware deck screen (dd_draw + font) into the deck's free
-DRAM, verify it with an on-deck checksum, then run it via the GD redirect.
+"""Run FreeDJ's real deck screen (common/deck_draw.c + font, ~300 KB) on the
+physical XDJ-1000MK2 panel over the USB bootstrap, and time it.
 
-Steps: precheck the staging span is unused (0xAA); blast-upload the blob
-(~870 words/s); upload a tiny checksum payload into the scratch gap and run it
-over the staged region, comparing its sum to the host's (so we never read back
-265 KB); then hook GD to the screen entry and run it. The screen payload holds
-the CPU over REP redraws -- the stock firmware is frozen meanwhile -- then
-returns (rts). GD and the scratch gap are restored; the staging region is left
-as-is (verified-unused DRAM, cleared by a power cycle).
+Steps, each one able to abort before anything runs:
+  1. preflight: shell version 1.45, GD pointer and handler stock.
+  2. find staging RAM ON THE DECK: payloads/scan.bin scans for the longest
+     run of 0xAA words (dense, every word) in short chunks, so no single CPU
+     hold is long. Or pass --staging HEX to use a fixed base.
+  3. build payloads/screen_full.bin linked at that base (make, Docker image),
+     check its entry is the base and its whole span (code + .bss) fits.
+  4. blast-upload (~80 s); re-scan the .bss span is still 0xAA; on-deck
+     checksum of the blob must match the host's.
+  5. run it via the GD redirect: N frames of dd_draw into both live
+     framebuffers, bounded by a tick budget; read back frames drawn and
+     per-frame times (TMU2), then restore GD and the scratch gap.
 
-Everything is addressed through the P2 uncached alias.
+The stock firmware is frozen while a payload holds the CPU; keep --frames /
+--budget-ms modest (a multi-second hold once wedged the stock shell).
+Everything is addressed through the P2 uncached alias. Nothing writes flash.
+
+  python3 host/xdj_bigscreen.py                 # dry run: build + plan only
+  python3 host/xdj_bigscreen.py --run           # on the deck
+  python3 host/test_payload_emu.py              # the same payload in the emulator
 """
-import argparse, struct, sys
+import argparse, os, struct, subprocess, sys, time
 from xdj_shell import Shell, uncached
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PAYLOADS = os.path.join(HERE, 'payloads')
 
 GD_SLOT = 0x08088be4
 GD_ORIGINAL = 0x09249376
 GD_HANDLER = bytes.fromhex('0b000900')
 SENTINEL = 0xB5BBB9CE
 MAGIC = 0x4A444631
+FREE = 0xAAAAAAAA               # what stock leaves in unused DRAM
 
-STAGING = 0x0A900000            # inside the verified 7.4 MB 0xAA free region
-SCREEN_MBOX = 0x08080F00        # baked into screen_full.c
-PARAMS = 0x08080A00            # checksum arg area: [base, nwords, result]
-CKSUM_CODE = 0x08080B00        # checksum payload load/entry
+PARAMS = 0x08080A00             # shared arg area: checksum P[0..2], scan P[0..4], screen A[0..1]
+CODE = 0x08080B00               # small helper payloads (scan, checksum) load/entry here
 CKSUM_RESULT = 0x08080F80
-GAP_LO, GAP_HI = 0x08080A00, 0x08080F84   # scratch span to save/restore
+SCREEN_MBOX = 0x08080F00        # screen_full.c MBOX
+SCREEN_RES = 0x08080F40         # screen_full.c R[0..4]
+GAP_LO, GAP_HI = 0x08080A00, 0x08080F84   # scratch span saved/restored around the session
+TICKS_PER_MS = 10416.7          # TMU2 at Pphi/4
+MARGIN = 0x10000                # keep clear of the run's edges
 
 
 def host_sum(blob):
@@ -34,6 +51,38 @@ def host_sum(blob):
     for i in range(0, len(blob), 4):
         s = (s + struct.unpack_from('<I', blob, i)[0]) & 0xFFFFFFFF
     return s
+
+
+def padded(data):
+    return data + b'\x00' * (-len(data) % 4)
+
+
+def make(*targets, staging=None):
+    cmd = ['make', '-s', '-C', PAYLOADS, *targets]
+    if staging is not None:
+        cmd.append(f'STAGING={staging:#x}')
+    subprocess.run(cmd, check=True)
+
+
+def symbols(elf):
+    out = subprocess.run(['docker', 'run', '--rm', '-v', f'{PAYLOADS}:/w', '-w', '/w', 'freedj-sh4-gcc',
+                          'sh4-linux-gnu-nm', elf], check=True, capture_output=True, text=True).stdout
+    syms = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 3:
+            syms[parts[2]] = int(parts[0], 16)
+    return syms
+
+
+def build_screen(staging):
+    make('screen_full.bin', staging=staging)
+    syms = symbols('screen_full.elf')
+    blob = padded(open(os.path.join(PAYLOADS, 'screen_full.bin'), 'rb').read())
+    base = uncached(staging)
+    if syms['_start'] != base:
+        raise RuntimeError(f'_start {syms["_start"]:#x} is not the staging base {base:#x}')
+    return blob, syms
 
 
 def hook_run(shell, entry, timeout):
@@ -52,34 +101,75 @@ def hook_run(shell, entry, timeout):
         raise RuntimeError('GD restore failed -- power-cycle the deck')
 
 
+def scan(shell, scan_code, lo, hi, chunk):
+    """Longest run of FREE words in [lo, hi), scanned on the deck chunk by
+    chunk (one short CPU hold each); runs are joined across chunk edges."""
+    shell.write_bytes(uncached(CODE), scan_code)
+    best_at = best_len = 0
+    run_at = run_len = 0
+    for a in range(lo, hi, chunk):
+        b = min(a + chunk, hi)
+        shell.write_long(uncached(PARAMS + 0), uncached(a))
+        shell.write_long(uncached(PARAMS + 4), uncached(b))
+        shell.write_long(uncached(PARAMS + 8), FREE)
+        shell.write_long(uncached(PARAMS + 12), SENTINEL)
+        hook_run(shell, uncached(CODE), timeout=10)
+        at = shell.read_long(uncached(PARAMS + 12)) & 0x1FFFFFFF
+        n = shell.read_long(uncached(PARAMS + 16))
+        if at == SENTINEL & 0x1FFFFFFF:
+            raise RuntimeError('scan payload did not report')
+        # A run touching this chunk's start may continue the previous one.
+        if n and at == a and run_len and run_at + run_len == a:
+            n_join = run_len + n
+            at_join = run_at
+        else:
+            n_join, at_join = n, at
+        if n and at + n == b:
+            run_at, run_len = at_join, n_join       # still open at the chunk's end
+        else:
+            run_at = run_len = 0
+        if n_join > best_len:
+            best_at, best_len = at_join, n_join
+        print(f'   {a:#010x}..{b:#010x}: longest free {n:#x} at {at:#010x}')
+    return best_at, best_len
+
+
+def span_free(shell, scan_code, lo, hi):
+    shell.write_bytes(uncached(CODE), scan_code)
+    shell.write_long(uncached(PARAMS + 0), uncached(lo))
+    shell.write_long(uncached(PARAMS + 4), uncached(hi))
+    shell.write_long(uncached(PARAMS + 8), FREE)
+    hook_run(shell, uncached(CODE), timeout=10)
+    at = shell.read_long(uncached(PARAMS + 12)) & 0x1FFFFFFF
+    n = shell.read_long(uncached(PARAMS + 16))
+    return at == lo and n == hi - lo
+
+
 def main():
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--blob', default='payloads/screen_full.bin')
-    ap.add_argument('--entry', default='aa90164c', help='screen _start (P2 hex)')
-    ap.add_argument('--cksum', default='payloads/checksum.bin')
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--run', action='store_true', help='talk to the deck (default: dry run)')
     ap.add_argument('--device')
-    ap.add_argument('--run', action='store_true')
+    ap.add_argument('--staging', help='fixed staging base (hex, physical); default: scan the deck')
+    ap.add_argument('--scan-lo', default='0x0A000000')
+    ap.add_argument('--scan-hi', default='0x0B000000')
+    ap.add_argument('--scan-chunk', default='0x200000', help='bytes per on-deck scan (one CPU hold each)')
+    ap.add_argument('--frames', type=int, default=60)
+    ap.add_argument('--budget-ms', type=int, default=1500, help='cap on the screen hold')
     a = ap.parse_args()
 
-    blob = open(a.blob, 'rb').read()
-    if len(blob) % 4:
-        blob += b'\x00' * (4 - len(blob) % 4)
-    cksum_code = open(a.cksum, 'rb').read()
-    if len(cksum_code) % 4:
-        cksum_code += b'\x00' * (4 - len(cksum_code) % 4)
-    nwords = len(blob) // 4
-    staging = uncached(STAGING)
-    entry = int(a.entry, 16)
-    want = host_sum(blob)
+    make('scan.bin', 'checksum.bin')
+    scan_code = padded(open(os.path.join(PAYLOADS, 'scan.bin'), 'rb').read())
+    cksum_code = padded(open(os.path.join(PAYLOADS, 'checksum.bin'), 'rb').read())
+    if CODE + max(len(scan_code), len(cksum_code)) > SCREEN_MBOX:
+        raise RuntimeError('helper payload overlaps the mailbox')
 
-    print(f'blob           {a.blob}  {len(blob)} bytes ({nwords} words)')
-    print(f'staging/run    {staging:#010x}..{staging + len(blob) - 1:#010x} (P2, verified-free DRAM)')
-    print(f'entry          {entry:#010x}')
-    print(f'host checksum  {want:#010x}')
-    print(f'screen mailbox {uncached(SCREEN_MBOX):#010x}')
+    # Size the span with a provisional link; the base doesn't change the size.
+    blob, syms = build_screen(int(a.staging, 16) if a.staging else 0x0A900000)
+    span = (syms['_end'] - syms['_start'] + 0xFFF) & ~0xFFF
+    print(f'screen payload {len(blob)} bytes, span with .bss {span:#x}')
+    print(f'run            {a.frames} frames, hold capped at {a.budget_ms} ms')
     if not a.run:
-        print('\nDry run. Pass --run to upload + verify + execute.')
+        print('\nDry run. Pass --run to scan, upload, verify and execute on the deck.')
         return 0
 
     shell = Shell(a.device, verbose=False)
@@ -91,47 +181,68 @@ def main():
             raise RuntimeError('GD pointer not stock; abort')
         if shell.read(uncached(GD_ORIGINAL), 4) != GD_HANDLER:
             raise RuntimeError('GD handler bytes differ; wrong image?')
-
-        print('-- precheck staging region is unused (0xAA) --')
-        bad = 0
-        for off in range(0, len(blob), 4096):
-            if shell.read(staging + off, 16) != b'\xaa' * 16:
-                bad += 1
-        if bad:
-            raise RuntimeError(f'{bad} sampled points in the staging span are not 0xAA; abort')
-        print(f'   {len(blob)//4096 + 1} samples across {len(blob)} bytes all 0xAA')
-
-        print('-- save scratch gap --')
         gap_orig = shell.read(uncached(GAP_LO), GAP_HI - GAP_LO)
+        if gap_orig[:0x100] != b'\xff' * 0x100:
+            raise RuntimeError('scratch gap is not 0xFF filler this boot; abort')
 
-        print('-- blast-upload blob --')
-        import time
+        if a.staging:
+            staging = int(a.staging, 16)
+            print(f'-- fixed staging {staging:#010x}: checking the span is free --')
+            if not span_free(shell, scan_code, staging, staging + span):
+                raise RuntimeError('staging span is not all 0xAA; abort')
+        else:
+            print('-- finding free RAM on the deck --')
+            at, n = scan(shell, scan_code, int(a.scan_lo, 16), int(a.scan_hi, 16), int(a.scan_chunk, 16))
+            print(f'   longest free run {n:#x} bytes at {at:#010x}')
+            staging = (at + MARGIN + 0xFFFF) & ~0xFFFF
+            if staging + span + MARGIN > at + n:
+                raise RuntimeError(f'no free run big enough for {span:#x} + margins; abort')
+            print(f'   staging at {staging:#010x}')
+            blob, syms = build_screen(staging)
+            print('-- re-checking the span just before upload --')
+            if not span_free(shell, scan_code, staging, staging + span):
+                raise RuntimeError('span changed since the scan; abort')
+
+        print(f'-- blast-upload {len(blob)} bytes --')
         t0 = time.monotonic()
-        shell.blast_write(staging, blob)
-        print(f'   {nwords} words in {time.monotonic()-t0:.1f}s')
+        shell.blast_write(uncached(staging), blob)
+        print(f'   {len(blob) // 4} words in {time.monotonic() - t0:.1f}s')
 
-        print('-- verify by on-deck checksum --')
-        shell.write_long(uncached(PARAMS + 0), staging)
-        shell.write_long(uncached(PARAMS + 4), nwords)
+        bss_lo = (syms['__bss_start'] & 0x1FFFFFFF) & ~3
+        bss_hi = ((syms['_end'] & 0x1FFFFFFF) + 3) & ~3
+        print(f'-- .bss {bss_lo:#010x}..{bss_hi:#010x} still free? --')
+        if not span_free(shell, scan_code, bss_lo, bss_hi):
+            raise RuntimeError('.bss span was claimed during the upload; abort')
+
+        print('-- on-deck checksum --')
+        want = host_sum(blob)
+        shell.write_bytes(uncached(CODE), cksum_code)
+        shell.write_long(uncached(PARAMS + 0), uncached(staging))
+        shell.write_long(uncached(PARAMS + 4), len(blob) // 4)
         shell.write_long(uncached(PARAMS + 8), uncached(CKSUM_RESULT))
-        shell.write_bytes(uncached(CKSUM_CODE), cksum_code)
         shell.write_long(uncached(CKSUM_RESULT), SENTINEL)
-        hook_run(shell, uncached(CKSUM_CODE), timeout=20)
+        hook_run(shell, uncached(CODE), timeout=20)
         got = shell.read_long(uncached(CKSUM_RESULT))
-        print(f'   deck sum {got:#010x}  host sum {want:#010x}  {"MATCH" if got == want else "MISMATCH"}')
+        print(f'   deck {got:#010x}  host {want:#010x}  {"MATCH" if got == want else "MISMATCH"}')
         if got != want:
             raise RuntimeError('checksum mismatch: upload corrupted; not running')
 
         print('-- run the screen (watch the panel) --')
+        shell.write_long(uncached(PARAMS + 0), a.frames)
+        shell.write_long(uncached(PARAMS + 4), int(a.budget_ms * TICKS_PER_MS))
         shell.write_long(uncached(SCREEN_MBOX), SENTINEL)
-        hook_run(shell, entry, timeout=40)
+        hook_run(shell, uncached(staging), timeout=10 + a.budget_ms / 1000)
         done = shell.read_long(uncached(SCREEN_MBOX))
-        if done == MAGIC:
-            print(f'\nSUCCESS: screen payload ran and returned (mailbox {done:#010x}).')
-        elif done == SENTINEL:
-            raise RuntimeError('mailbox still sentinel: screen payload did not complete')
-        else:
-            raise RuntimeError(f'mailbox {done:#010x}, expected {MAGIC:#010x}')
+        if done != MAGIC:
+            raise RuntimeError(f'mailbox {done:#010x}: the screen payload did not complete')
+        n, total, lo, hi, hold = (shell.read_long(uncached(SCREEN_RES + 4 * i)) for i in range(5))
+        ms = lambda t: t / TICKS_PER_MS
+        print(f'\nSUCCESS: {n} frames drawn on the panel.')
+        if n:
+            avg = ms(total) / n
+            print(f'   dd_draw per frame: avg {avg:.1f} ms  min {ms(lo):.1f}  max {ms(hi):.1f}'
+                  f'  -> {1000 / avg:.1f} fps')
+        print(f'   CPU held {ms(hold):.0f} ms')
         return 0
     finally:
         print('\n-- restore scratch gap + GD --')
@@ -146,7 +257,7 @@ def main():
             print(f'   restore error: {exc} -- power-cycle the deck')
         finally:
             shell.close()
-        print('   staging region left as-is (unused DRAM); power-cycle to clear')
+        print('   staging RAM left as-is (power-cycle to clear)')
 
 
 if __name__ == '__main__':
