@@ -52,6 +52,7 @@ typedef struct {
     int browse_rows;                        /* rows in the window */
     int browse_sel;                         /* window index highlighted, -1 none */
     int browse_total, browse_base;          /* total tracks; the window's first index */
+    int wave_ms_per_px;                     /* detailed-waveform zoom (0 = layout default) */
 } dd_frame;
 
 /* The CDJ-2000's 480x234 and the XDJ-1000MK2's 800x480. */

@@ -45,6 +45,7 @@ const uint16_t *colors_data();          // the loaded track's PWV5 columns (NULL
 uint32_t colors_count();                // how many colour columns
 // Touch browse list (XDJ): the knob opens it, a tap loads a row.
 bool browsing();
+int wave_zoom();
 int browse_count();
 int browse_sel();
 int browse_top();

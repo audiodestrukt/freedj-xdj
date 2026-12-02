@@ -42,6 +42,8 @@ constexpr float kSyncPhaseGain = 0.2f, kSyncNudgeMax = 0.1f;
 constexpr int kNeedleY0 = 282, kNeedleY1 = 330, kScreenW = 800;
 // The touch browse list (dd_xdj1000mk2 browse_y0 / row_h / rows_max).
 constexpr int kBrowseY0 = 48, kBrowseRowH = 34, kBrowseRowsMax = 12;
+// The detailed-waveform band (dd_xdj1000mk2 wave_y0/y1); a tap there cycles zoom.
+constexpr int kWaveY0 = 48, kWaveY1 = 268, kZoomLevels = 3;
 
 struct Track { std::string audio, anlz, key; float bpm; uint32_t id; };   // id: rekordbox's (export.pdb), 0 = none; key: musical key
 std::vector<Track> list;
@@ -73,6 +75,7 @@ struct Deck {
     bool browseTree = false;      // Tree view (folders/playlists) vs Tracks view
     uint32_t browseNode = 0;      // current folder (Tree) or playlist (Tracks); 0 = root/all
     int browseTop = 0;             // first visible row of the browse list
+    int waveZoom = 0;             // detailed-waveform zoom level (0 = default)
     int64_t aloneSince = 0;                     // playing with no tempo master since (us); 0 = n/a
 };
 Deck d;
@@ -518,6 +521,11 @@ void apply(const deck::Event &e)
             break;
         }
         if (!d.loaded) break;
+        if (ty >= kWaveY0 && ty < kWaveY1) {         // tap the detailed waveform: cycle zoom
+            d.waveZoom = (d.waveZoom + 1) % kZoomLevels;
+            con_printf("deck: wave zoom %d\n", d.waveZoom);
+            break;
+        }
         if (ty >= kNeedleY0 && ty <= kNeedleY1 && stream.frames() > 0) {
             double frac = static_cast<double>(e.delta) / kScreenW;
             frac = frac < 0 ? 0 : frac > 1 ? 1 : frac;
@@ -680,6 +688,7 @@ const uint16_t *colors_data() { return grid.color.empty() ? nullptr : grid.color
 uint32_t colors_count() { return static_cast<uint32_t>(grid.color.size()); }
 
 bool browsing() { return d.browsing; }
+int wave_zoom() { return d.waveZoom; }
 int browse_count() { return static_cast<int>(browseRows.size()); }
 int browse_sel() { return d.selected; }
 int browse_top() { return d.browseTop; }

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Needle search on the emulated XDJ-1000MK2: the panel multiplexes the touch
 screen into the report (raw X/Y at 0x16-0x19); touching the overview band
-jumps the playhead there.  Verifies panel touch decode -> engine needle seek.
+jumps the playhead there.  Verifies panel touch decode -> engine needle seek, and that tapping the
+detailed waveform cycles its zoom.
 
 Touch is an XDJ-1000MK2 feature (the CDJ-2000 has no touch screen and its
 24-byte panel frame can't carry 0x16-0x19), so this is a no-op pass there.
@@ -16,6 +17,8 @@ from test_link import QEMU, MACHINE, IMAGE, dsp_idle_env
 SECONDS = 60
 OV_Y = 306          # mid XDJ overview band (dd_xdj1000mk2 ov_y0 282 .. ov_y1 330)
 SCREEN_W = 800
+WAVE_Y = 150        # mid XDJ detailed-waveform band (wave_y0 48 .. wave_y1 268)
+W, H = 800, 480
 
 
 def sine():
@@ -37,7 +40,8 @@ def main(image):
                        "/PIONEER/USBANLZ/P001/00000001/ANLZ0000.DAT": anlz("/Contents/Touch.wav", 120.0, beats=120)})
     keys = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); keys.bind(("127.0.0.1", 0)); kport = keys.getsockname()[1]; keys.close()
     env = dict(os.environ, CDJ_DSP_AUDIO="1", CDJ_PANEL_KEYSOCK=str(kport), CDJ_TOUCH="1", **dsp_idle_env())
-    p = subprocess.Popen([QEMU, "-M", MACHINE, "-kernel", image, "-display", "none", "-monitor", "none",
+    mon = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), f"xdj-touch-{os.getpid()}.mon")
+    p = subprocess.Popen([QEMU, "-M", MACHINE, "-kernel", image, "-display", "none", "-monitor", f"unix:{mon},server,nowait",
                           "-serial", "stdio", "-serial", "null", "-audio", "none",
                           "-drive", f"if=none,id=usbstk,file={stick},format=raw,snapshot=on",
                           "-device", "usb-storage,drive=usbstk,port=1"],
@@ -58,6 +62,21 @@ def main(image):
         return None
     def touch(x, y, ms):
         socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(f"{x}:{y}:{ms}:tap".encode(), ("127.0.0.1", kport))
+    mons = socket.socket(socket.AF_UNIX)
+    for _ in range(50):
+        try: mons.connect(mon); break
+        except OSError: time.sleep(0.1)
+    mons.setblocking(False)
+    def dump(name):
+        path = os.path.abspath(f"build/test_touch_{name}.ppm")
+        if os.path.exists(path): os.unlink(path)
+        mons.send(f"screendump {path}\n".encode())
+        for _ in range(60):
+            if os.path.exists(path) and os.path.getsize(path) >= W * H * 3: break
+            time.sleep(0.05)
+        time.sleep(0.2)
+        try: mons.recv(65536)
+        except BlockingIOError: pass
 
     fails = []
     def check(name, ok, detail=""):
@@ -74,15 +93,23 @@ def main(image):
         want = 600 * SECONDS * 1000 // SCREEN_W     # 45000 ms
         check("touching the overview needle-seeks there", m is not None and abs(ms - want) < 2500,
               f"seek {ms} ms, wanted ~{want} ms")
-        # A touch OUTSIDE the overview band (on the big waveform) does not seek.
+        # A touch in the inert info row (below the overview) does nothing.
         before = len(re.findall(r"needle seek", out[0]))
-        touch(400, 120, 400); pump(0.8)
+        touch(400, 420, 400); pump(0.8)
         after = len(re.findall(r"needle seek", out[0]))
         check("a touch off the overview does not seek", after == before, f"{before}->{after}")
+
+        # Tapping the detailed waveform cycles its zoom: 0 -> 1 -> 2 -> 0.
+        touch(400, WAVE_Y, 300); check("waveform tap zooms in (level 1)", bool(wait_for(r"deck: wave zoom 1", 3)))
+        dump("zoom")
+        touch(400, WAVE_Y, 300); check("another tap zooms further (level 2)", bool(wait_for(r"deck: wave zoom 2", 3)))
+        touch(400, WAVE_Y, 300); check("a third tap wraps back to default (level 0)", bool(wait_for(r"deck: wave zoom 0", 3)))
         check("no fault", "fatal" not in out[0])
     finally:
         p.kill(); p.wait()
-    print("\n".join(l for l in out[0].splitlines() if "needle" in l or "loaded" in l))
+        try: os.unlink(mon)
+        except OSError: pass
+    print("\n".join(l for l in out[0].splitlines() if "needle" in l or "loaded" in l or "wave zoom" in l))
     print(f"\n{'all passed' if not fails else str(len(fails)) + ' failed'}")
     return 1 if fails else 0
 

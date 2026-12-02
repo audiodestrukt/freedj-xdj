@@ -68,6 +68,7 @@ static uint32_t dd_peaks_max;
 static const uint16_t *dd_color;
 static uint32_t dd_color_max, dd_color_per_sec;
 static int dd_browsing, dd_browse_rows, dd_browse_sel, dd_browse_total, dd_browse_base;
+static int dd_mspp;   /* effective ms per pixel for the detailed waveform (zoom) */
 static const char *const *dd_browse_titles;
 static const char *const *dd_browse_keys;
 
@@ -207,12 +208,12 @@ static uint32_t peak_of_ms(uint32_t ms)
 
 static int x_of(uint32_t ms, uint32_t pos)
 {
-    return dd_L->head_x + ((int32_t)(ms - pos)) / dd_L->ms_per_px;
+    return dd_L->head_x + ((int32_t)(ms - pos)) / dd_mspp;
 }
 
 static void draw_wave(uint32_t pos)
 {
-    const int W = dd_L->w, Y0 = dd_L->wave_y0, Y1 = dd_L->wave_y1, HX = dd_L->head_x, MS = dd_L->ms_per_px;
+    const int W = dd_L->w, Y0 = dd_L->wave_y0, Y1 = dd_L->wave_y1, HX = dd_L->head_x, MS = dd_mspp;
     const int mid = (Y0 + Y1) / 2, half = (Y1 - Y0) / 2 - 2;
     fill(0, Y0, W, Y1, C_BG);
     if ((dd_st->flags & SL_LOOPING) && dd_st->loop_out_ms > dd_st->loop_in_ms)
@@ -264,6 +265,10 @@ static void draw_wave(uint32_t pos)
             char l[2] = {(char)('A' + k), 0};
             text(&font_label, hx + dd_L->hot_dx, Y1 + dd_L->hot_dy, l, C_LIME, C_BG);
         }
+    if (dd_mspp < dd_L->ms_per_px) {                       /* the zoom factor, when zoomed in */
+        char z[8]; z[0] = 'x'; put_u(z + 1, (uint32_t)(dd_L->ms_per_px / dd_mspp), 1);
+        text(&font_label, dd_L->margin + 4, Y0 + 4, z, C_DIM, C_BG);
+    }
     fill(HX - 1, Y0, HX + 1, Y1, C_HEAD);                  /* the playhead */
 }
 
@@ -361,6 +366,7 @@ void dd_draw(const dd_frame *f, uint32_t pos)
     dd_browsing = f->browsing; dd_browse_titles = f->browse_titles; dd_browse_keys = f->browse_keys;
     dd_browse_rows = f->browse_rows; dd_browse_sel = f->browse_sel;
     dd_browse_total = f->browse_total; dd_browse_base = f->browse_base;
+    dd_mspp = f->wave_ms_per_px ? f->wave_ms_per_px : f->l->ms_per_px;
     if (dd_browsing) { draw_browse(); return; }
     draw_top(f->have_track);
     draw_wave(pos);
