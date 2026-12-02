@@ -38,6 +38,8 @@ private:
     Frame last_{};
     bool have_last_ = false;
     float tempo_ = -1.0f;
+    bool touch_down_ = false;
+    uint16_t touch_x_ = 0, touch_y_ = 0;   // last reported touch pixel
 };
 
 } // namespace cdj

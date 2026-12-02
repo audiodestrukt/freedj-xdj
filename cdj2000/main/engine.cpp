@@ -36,6 +36,9 @@ constexpr int64_t kDecodeBudgetUs = 4000;       // per pass, after the DSP is fe
 // so a half-beat error pulls at the clamp and shrinks to nothing as it aligns
 // -- a continuous pull onto the master's beat, not a hard snap.
 constexpr float kSyncPhaseGain = 0.2f, kSyncNudgeMax = 0.1f;
+// Needle search: the XDJ overview band (dd_xdj1000mk2 ov_y0..ov_y1) across the
+// 800 px screen. Touch there jumps the playhead. Touch is an XDJ-only input.
+constexpr int kNeedleY0 = 282, kNeedleY1 = 330, kScreenW = 800;
 
 struct Track { std::string audio, anlz, key; float bpm; uint32_t id; };   // id: rekordbox's (export.pdb), 0 = none; key: musical key
 std::vector<Track> list;
@@ -407,6 +410,17 @@ void apply(const deck::Event &e)
     case Type::Master:                           // take the Pro DJ Link tempo master
         if (e.pressed && d.loaded) { prolink::requestMaster(); con_printf("deck: master requested\n"); }
         break;
+    case Type::Touch: {                          // needle search: touch the overview to jump there
+        if (!e.pressed || !d.loaded) break;
+        const int ty = static_cast<int>(e.position);
+        if (ty >= kNeedleY0 && ty <= kNeedleY1 && stream.frames() > 0) {
+            double frac = static_cast<double>(e.delta) / kScreenW;
+            frac = frac < 0 ? 0 : frac > 1 ? 1 : frac;
+            seek(frac * stream.frames());
+            con_printf("deck: needle seek to %u ms\n", static_cast<unsigned>(d.pos * 1000.0 / rate()));
+        }
+        break;
+    }
     case Type::Slip:                             // SLIP: shadow playhead runs on underneath
         if (e.pressed && d.loaded) {
             d.slip = !d.slip;

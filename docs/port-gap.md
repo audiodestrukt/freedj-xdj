@@ -80,7 +80,7 @@ Deliberately not targeted for this port, by hardware reality or decision:
 | **RGB / 3-band colour waveform** | ✅ (PWV5/6/7) | **done** (PWV5) | `engine` reads PWV5 → screen link (`SL_COLOR`) / LCDC → `deck_draw` tints the wave by colour + height; flat blue when a track has no colour (`tools/test_color.py`, both boards) |
 | Phase meter, beat countdown, beat-in-bar | ✅ | **partial** (beat-in-bar boxes) | Add phase meter + beat countdown |
 | **Key display** | ✅ | **done** | `pdb` reads the export keys table (key_id → name), `engine` → screen → `deck_draw` shows the KEY readout (`tools/test_color.py`, both boards) |
-| **Touchscreen** (needle search, touch browse, zoom) | ✅ | **missing** — panel/knob input only | Biggest UI gap: add touch input + needle search + browse |
+| **Touchscreen** (needle search, touch browse, zoom) | ✅ | **partial** — touch input + needle search done | `panel` decodes touch (report 0x16-0x19, XDJ-only) → `Touch` events; `engine` needle-seeks on the overview (`tools/test_touch.py`). Touch browser + zoom still to build on this input. |
 | MENU / UTILITY / INFO screens | ✅ | **missing** | Build menu system |
 | Tempo/BPM/REMAIN/title readouts | ✅ | **done** | — |
 
@@ -107,7 +107,7 @@ silicon (the emulator doesn't require them):
    is complete; runs off the rekordbox grid and serves both board targets.
 2. **Slip + beat jump + loop cut/double — DONE** (`engine`, `tools/test_perform.py`).
    Remaining here: live loop in/out adjust.
-3. **Touchscreen input + browse UI + MENU** — the XDJ's defining interaction;
+3. **Touchscreen: input + needle search DONE** (`tools/test_touch.py`); browse UI + MENU + zoom still to build on the new touch input. The XDJ's defining interaction;
    largest single chunk of work.
 4. **Colour waveform + key display — DONE** (`tools/test_color.py`). Phase meter (a
    CDJ-3000 flourish, not on the XDJ-1000MK2) left out of scope. Cheap wins; data was already

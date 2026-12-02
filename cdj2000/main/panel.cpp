@@ -115,6 +115,33 @@ int PanelDecoder::feed(const Frame &r, Out *out, int max)
     if (const int8_t d = static_cast<int8_t>(r.b[0x0E] - last_.b[0x0E])) {
         Out o; o.ev.type = deck::Type::Browse; o.ev.delta = d; push(o);
     }
+    // The touch screen: the panel MCU digitises the resistive panel (it reads
+    // the touch ADC over its own SPI) and forwards the raw 10-bit X/Y to us in
+    // the panel report -- BE16 at 0x16 and 0x18, < 32 meaning pen-up.  So MAIN
+    // reads touch here, from the panel link, not over SPI itself.  Calibrate to
+    // pixels the way the stock firmware's default (NXS2) constants do, then emit
+    // press / move / release edges.  Only the XDJ's 32-byte frame carries these.
+    if (kPayload >= 0x1a) {
+        const uint16_t rx = be16(r, 0x16), ry = be16(r, 0x18);
+        const bool down = rx >= 32 && ry >= 32;
+        if (down) {
+            int px = 794 - (790 * rx - 23700) / 961;
+            int py = (469 * ry - 18760) / 921 + 5;
+            px = px < 0 ? 0 : px > 799 ? 799 : px;
+            py = py < 0 ? 0 : py > 479 ? 479 : py;
+            if (!touch_down_ || px != touch_x_ || py != touch_y_) {
+                Out o; o.ev.type = deck::Type::Touch; o.ev.pressed = true;
+                o.ev.delta = static_cast<int16_t>(px); o.ev.position = static_cast<float>(py);
+                push(o);
+            }
+            touch_down_ = true; touch_x_ = static_cast<uint16_t>(px); touch_y_ = static_cast<uint16_t>(py);
+        } else if (touch_down_) {
+            touch_down_ = false;
+            Out o; o.ev.type = deck::Type::Touch; o.ev.pressed = false;
+            o.ev.delta = static_cast<int16_t>(touch_x_); o.ev.position = static_cast<float>(touch_y_);
+            push(o);
+        }
+    }
     const uint16_t pos = be16(r, 0x04), centre = BOARD_TEMPO_CENTRE_REF ? be16(r, 0x06) : 0x8000;
     if (centre) {                                       // no centre reference, no tempo
         float t = 0.5f + (static_cast<float>(pos) - static_cast<float>(centre)) / 65536.0f;

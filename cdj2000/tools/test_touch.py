@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Needle search on the emulated XDJ-1000MK2: the panel multiplexes the touch
+screen into the report (raw X/Y at 0x16-0x19); touching the overview band
+jumps the playhead there.  Verifies panel touch decode -> engine needle seek.
+
+Touch is an XDJ-1000MK2 feature (the CDJ-2000 has no touch screen and its
+24-byte panel frame can't carry 0x16-0x19), so this is a no-op pass there.
+
+  python3 tools/test_touch.py build-xdj1000mk2/main.bin
+"""
+import math, os, re, select, socket, struct, subprocess, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from fatimage import make_image, anlz
+from test_link import QEMU, MACHINE, IMAGE, dsp_idle_env
+
+SECONDS = 60
+OV_Y = 306          # mid XDJ overview band (dd_xdj1000mk2 ov_y0 282 .. ov_y1 330)
+SCREEN_W = 800
+
+
+def sine():
+    pcm = bytearray()
+    for i in range(44100 * SECONDS):
+        v = int(14000 * math.sin(2 * math.pi * 220 * i / 44100))
+        pcm += struct.pack("<hh", v, v)
+    fmt = struct.pack("<HHIIHH", 1, 2, 44100, 44100 * 4, 4, 16)
+    return b"RIFF" + struct.pack("<I", 36 + len(pcm)) + b"WAVEfmt " + struct.pack("<I", 16) + fmt + b"data" + struct.pack("<I", len(pcm)) + bytes(pcm)
+
+
+def main(image):
+    if MACHINE == "cdj2000":
+        print("ok   no touch screen on the CDJ-2000 (skipped)\n\nall passed")
+        return 0
+    os.makedirs("build", exist_ok=True)
+    stick = "build/test_touch_stick.img"
+    make_image(stick, {"/Contents/Touch.wav": sine(),
+                       "/PIONEER/USBANLZ/P001/00000001/ANLZ0000.DAT": anlz("/Contents/Touch.wav", 120.0, beats=120)})
+    keys = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); keys.bind(("127.0.0.1", 0)); kport = keys.getsockname()[1]; keys.close()
+    env = dict(os.environ, CDJ_DSP_AUDIO="1", CDJ_PANEL_KEYSOCK=str(kport), CDJ_TOUCH="1", **dsp_idle_env())
+    p = subprocess.Popen([QEMU, "-M", MACHINE, "-kernel", image, "-display", "none", "-monitor", "none",
+                          "-serial", "stdio", "-serial", "null", "-audio", "none",
+                          "-drive", f"if=none,id=usbstk,file={stick},format=raw,snapshot=on",
+                          "-device", "usb-storage,drive=usbstk,port=1"],
+                         stdout=subprocess.PIPE, stderr=open("build/test_touch.qemu.log", "w"), stdin=subprocess.DEVNULL, env=env)
+    os.set_blocking(p.stdout.fileno(), False)
+    out = [""]
+    def pump(secs):
+        end = time.time() + secs
+        while time.time() < end:
+            r, _, _ = select.select([p.stdout], [], [], 0.02)
+            if r: out[0] += (p.stdout.read() or b"").decode(errors="replace")
+    def wait_for(pat, secs):
+        end = time.time() + secs
+        while time.time() < end:
+            m = re.search(pat, out[0])
+            if m: return m
+            pump(0.1)
+        return None
+    def touch(x, y, ms):
+        socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(f"{x}:{y}:{ms}:tap".encode(), ("127.0.0.1", kport))
+
+    fails = []
+    def check(name, ok, detail=""):
+        print(("ok   " if ok else "FAIL ") + name + (f"  ({detail})" if detail else ""))
+        if not ok: fails.append(name)
+    try:
+        check("the track loads", bool(wait_for(r"deck: loaded Touch\.wav", 25)))
+        # Touch the overview at x=600 (0.75 across) -> ~45 s into a 60 s track.
+        for _ in range(3):                      # the panel filter wants a few down frames
+            touch(600, OV_Y, 400); pump(0.5)
+            if re.search(r"deck: needle seek to (\d+) ms", out[0]): break
+        m = wait_for(r"deck: needle seek to (\d+) ms", 3)
+        ms = int(m.group(1)) if m else -1
+        want = 600 * SECONDS * 1000 // SCREEN_W     # 45000 ms
+        check("touching the overview needle-seeks there", m is not None and abs(ms - want) < 2500,
+              f"seek {ms} ms, wanted ~{want} ms")
+        # A touch OUTSIDE the overview band (on the big waveform) does not seek.
+        before = len(re.findall(r"needle seek", out[0]))
+        touch(400, 120, 400); pump(0.8)
+        after = len(re.findall(r"needle seek", out[0]))
+        check("a touch off the overview does not seek", after == before, f"{before}->{after}")
+        check("no fault", "fatal" not in out[0])
+    finally:
+        p.kill(); p.wait()
+    print("\n".join(l for l in out[0].splitlines() if "needle" in l or "loaded" in l))
+    print(f"\n{'all passed' if not fails else str(len(fails)) + ' failed'}")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else IMAGE))

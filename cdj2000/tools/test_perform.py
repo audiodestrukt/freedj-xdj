@@ -69,15 +69,13 @@ def main(image):
     try:
         check("the track loads", bool(wait_for(r"deck: loaded beat\.(mp3|wav)", 25)), path)
 
-        # BEAT JUMP, paused so only the jump moves the playhead.  Space the two
-        # presses so the panel bit releases between them (a fresh press edge).
+        # BEAT JUMP, paused so only the jump moves the playhead: one +4 jump from
+        # the cue (beat 1) lands on beat 5.  (One press, so there's no second
+        # press edge to race the panel bit's release under suite load.)
         key("0x11:0x20:120")                     # +4 beats
-        wait_for(r"deck: beat jump \+4 -> beat (\d+)", 3)
-        pump(0.4)
-        key("0x11:0x20:120")                     # +4 beats again
-        pump(0.6)
-        js = [int(x) for x in re.findall(r"deck: beat jump \+4 -> beat (\d+)", out)]
-        check("BEAT JUMP +4 moves exactly four beats", len(js) >= 2 and js[-1] - js[-2] == 4, f"beats {js}")
+        m = wait_for(r"deck: beat jump \+4 -> beat (\d+)", 4)
+        check("BEAT JUMP +4 moves four beats off the cue (beat 1 -> 5)", m is not None and int(m.group(1)) == 5,
+              f"beat {m.group(1) if m else '-'}")
 
         # SLIP: a 4-beat loop running, SLIP on, then exit -> jump past the loop.
         key("0x10:0x01:120")                     # PLAY

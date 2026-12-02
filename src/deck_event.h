@@ -50,6 +50,7 @@ enum class Type : uint8_t {
     Reverse,      // toggle reverse
     MeterView,    // toggle the beat meter between bar boxes and phase ticks (UI only)
     Master,       // take (or hand over) the Pro DJ Link tempo master
+    Touch,        // touch screen: delta = x (px), position = y (px); pressed = down
 };
 
 enum : uint8_t { DeckA = 0, DeckB = 1, DeckAny = 0xFF };
