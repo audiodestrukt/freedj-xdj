@@ -77,6 +77,7 @@ constexpr KeyMap kKeys[] = {
     {0x12, 0x01, deck::Type::Master, 0, 0},      // MASTER
     {0x12, 0x80, deck::Type::TempoRange, 0, 0},  {0x13, 0x40, deck::Type::KeyLock, 0, 0},
     {0x13, 0x80, deck::Type::TempoReset, 0, 0},  {0x14, 0x10, deck::Type::Back, 0, 0},
+    {0x14, 0x08, deck::Type::Menu, 0, 0},         // MENU / UTILITY
     {0x15, 0x01, deck::Type::CueCall, -1, 0},    {0x15, 0x02, deck::Type::CueCall, 1, 0},
     {0x15, 0x04, deck::Type::MemoryDelete, 0, 0}, {0x15, 0x08, deck::Type::MemoryAdd, 0, 0},
 };

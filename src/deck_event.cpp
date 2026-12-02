@@ -42,6 +42,7 @@ const char* typeName(Type t)
     case Type::MeterView:    return "meter view";
     case Type::Master:       return "master";
     case Type::Touch:        return "touch";
+    case Type::Menu:         return "menu";
     }
     return "?";
 }

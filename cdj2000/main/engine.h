@@ -46,6 +46,12 @@ uint32_t colors_count();                // how many colour columns
 // Touch browse list (XDJ): the knob opens it, a tap loads a row.
 bool browsing();
 int wave_zoom();
+bool menu_open();
+bool time_elapsed();
+int menu_count();
+int menu_sel();
+const char *menu_label(int i);
+const char *menu_value(int i);
 int browse_count();
 int browse_sel();
 int browse_top();

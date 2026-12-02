@@ -69,6 +69,7 @@ static const uint16_t *dd_color;
 static uint32_t dd_color_max, dd_color_per_sec;
 static int dd_browsing, dd_browse_rows, dd_browse_sel, dd_browse_total, dd_browse_base;
 static int dd_mspp;   /* effective ms per pixel for the detailed waveform (zoom) */
+static const char *dd_list_title; static int dd_time_elapsed;
 static const char *const *dd_browse_titles;
 static const char *const *dd_browse_keys;
 
@@ -297,8 +298,9 @@ static void draw_info(uint32_t pos)
     const int W = dd_L->w, Y = dd_L->info_y;
     char s[24];
     fill(0, Y, W, dd_L->h, C_BG);
-    text(&font_label, dd_L->remain_x, Y, "REMAIN", C_DIM, C_BG);
-    fmt_time(s, dd_tr->length_ms > pos ? dd_tr->length_ms - pos : 0, 1);
+    text(&font_label, dd_L->remain_x, Y, dd_time_elapsed ? "TIME" : "REMAIN", C_DIM, C_BG);
+    if (dd_time_elapsed) fmt_time(s, pos, 0);
+    else fmt_time(s, dd_tr->length_ms > pos ? dd_tr->length_ms - pos : 0, 1);
     text(&font_big, dd_L->remain_x - 2, Y + dd_L->big_dy, s, C_TEXT, C_BG);
     /* The beat in the bar: four boxes, the current one lit (the first red). */
     for (int i = 0; i < 4; i++) {
@@ -342,7 +344,7 @@ static void draw_browse(void)
     const int W = dd_L->w, y0 = dd_L->browse_y0, rh = dd_L->browse_row_h, m = dd_L->margin;
     fill(0, 0, W, dd_L->top_h, C_PANEL);
     fill(0, 0, 3, dd_L->top_h, C_LIME);
-    text(&font_small, dd_L->title_x, dd_L->title_y, "BROWSE", C_TEXT, C_PANEL);
+    text(&font_small, dd_L->title_x, dd_L->title_y, dd_list_title ? dd_list_title : "BROWSE", C_TEXT, C_PANEL);
     if (dd_browse_total > 0) {
         char c[24]; char *p = put_u(c, (uint32_t)(dd_browse_base + (dd_browse_sel < 0 ? 0 : dd_browse_sel) + 1), 1);
         *p++ = '/'; put_u(p, (uint32_t)dd_browse_total, 1);
@@ -367,6 +369,7 @@ void dd_draw(const dd_frame *f, uint32_t pos)
     dd_browse_rows = f->browse_rows; dd_browse_sel = f->browse_sel;
     dd_browse_total = f->browse_total; dd_browse_base = f->browse_base;
     dd_mspp = f->wave_ms_per_px ? f->wave_ms_per_px : f->l->ms_per_px;
+    dd_list_title = f->list_title; dd_time_elapsed = f->time_elapsed;
     if (dd_browsing) { draw_browse(); return; }
     draw_top(f->have_track);
     draw_wave(pos);

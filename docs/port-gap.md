@@ -80,7 +80,7 @@ Deliberately not targeted for this port, by hardware reality or decision:
 | **RGB / 3-band colour waveform** | ✅ (PWV5/6/7) | **done** (PWV5) | `engine` reads PWV5 → screen link (`SL_COLOR`) / LCDC → `deck_draw` tints the wave by colour + height; flat blue when a track has no colour (`tools/test_color.py`, both boards) |
 | Phase meter, beat countdown, beat-in-bar | ✅ | **partial** (beat-in-bar boxes) | Add phase meter + beat countdown |
 | **Key display** | ✅ | **done** | `pdb` reads the export keys table (key_id → name), `engine` → screen → `deck_draw` shows the KEY readout (`tools/test_color.py`, both boards) |
-| **Touchscreen** (needle search, touch browse, zoom) | ✅ | **partial** — touch input, needle search, touch track list done | `panel` → `Touch` events; needle search (`test_touch.py`) and a touch track browser (`test_browse.py`). Categories / playlist / search / zoom still to build. |
+| **Touchscreen** (needle search, touch browse, zoom) | ✅ | **done (core)** | `panel` → `Touch` events: needle search, a touch browser (track list + playlist tree), waveform zoom, and a MENU/Utility settings overlay (`test_touch/browse/playlist/menu.py`). Category browse + a search keyboard remain. |
 | MENU / UTILITY / INFO screens | ✅ | **missing** | Build menu system |
 | Tempo/BPM/REMAIN/title readouts | ✅ | **done** | — |
 

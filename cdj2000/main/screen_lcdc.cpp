@@ -43,7 +43,7 @@ int64_t next_frame;
 void start()
 {
     dd_frame f{fbs[0], &dd_xdj1000mk2, nullptr, nullptr, peaks, kPeaksMax, nullptr, 0, 0, 0,
-               0, nullptr, nullptr, 0, 0, 0, 0, 0};
+               0, nullptr, nullptr, 0, 0, 0, 0, 0, nullptr, 0};
     static const sl_state idle{};
     f.st = &idle; f.tr = &tr;
     dd_draw(&f, 0);                          // "no track", until one loads
@@ -81,11 +81,17 @@ void service()
     const int next = shown ^ 1;
     dd_frame f{fbs[next], &dd_xdj1000mk2, &st, &tr, peaks, peaks_have,
                engine::colors_data(), engine::colors_count(), tr.color_per_sec, have_track,
-               0, nullptr, nullptr, 0, 0, 0, 0, 0};
+               0, nullptr, nullptr, 0, 0, 0, 0, 0, nullptr, 0};
     static const int zf[] = {1, 2, 6};              // zoom factor: ms/px = base / zf
     f.wave_ms_per_px = dd_xdj1000mk2.ms_per_px / zf[engine::wave_zoom() % static_cast<int>(sizeof zf / sizeof *zf)];
+    f.time_elapsed = engine::time_elapsed();
     static const char *titles[16], *keys[16];
-    if (engine::browsing()) {                       // the browse list replaces the deck view
+    if (engine::menu_open()) {                      // the Utility settings overlay
+        const int n = engine::menu_count() < 16 ? engine::menu_count() : 16;
+        for (int i = 0; i < n; i++) { titles[i] = engine::menu_label(i); keys[i] = engine::menu_value(i); }
+        f.browsing = 1; f.browse_titles = titles; f.browse_keys = keys; f.browse_rows = n;
+        f.browse_sel = engine::menu_sel(); f.browse_total = n; f.browse_base = 0; f.list_title = "UTILITY";
+    } else if (engine::browsing()) {                // the browse list replaces the deck view
         const int total = engine::browse_count(), base = engine::browse_top();
         int cap = dd_xdj1000mk2.browse_rows_max; if (cap > 16) cap = 16;
         int rows = 0;

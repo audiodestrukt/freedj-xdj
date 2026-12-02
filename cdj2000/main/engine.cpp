@@ -76,6 +76,11 @@ struct Deck {
     uint32_t browseNode = 0;      // current folder (Tree) or playlist (Tracks); 0 = root/all
     int browseTop = 0;             // first visible row of the browse list
     int waveZoom = 0;             // detailed-waveform zoom level (0 = default)
+    bool menuOpen = false;        // the Utility (settings) overlay
+    int menuSel = 0;              // selected setting row
+    bool autoCue = true;          // cue at the first beat on load (Utility)
+    bool timeElapsed = false;     // big readout shows elapsed, not remaining (Utility)
+    bool jogBright = true;        // jog-ring brightness (Utility; display only)
     int64_t aloneSince = 0;                     // playing with no tempo master since (us); 0 = n/a
 };
 Deck d;
@@ -138,7 +143,7 @@ bool load(int i)
         }
     }
     // The cue: the first memory cue, else the first beat, as a CDJ loads.
-    d.cue = !d.mem.empty() ? d.mem.front() : !grid.empty() ? grid.beats.front().ms * r / 1000.0 : 0;
+    d.cue = !d.mem.empty() ? d.mem.front() : (!grid.empty() && d.autoCue) ? grid.beats.front().ms * r / 1000.0 : 0;
     seek(d.cue);
     d.loaded = true;
     loaded_id = t.id;
@@ -357,6 +362,15 @@ void browseActivate(int row)
     d.selected = 0; browseRebuild();
     con_printf("deck: browse %d rows\n", static_cast<int>(browseRows.size()));
 }
+void menuCycle(int i)                             // cycle the selected Utility setting
+{
+    switch (i) {
+    case 0: d.quantize = !d.quantize; con_printf("menu: quantize %s\n", d.quantize ? "on" : "off"); break;
+    case 1: d.autoCue = !d.autoCue; con_printf("menu: auto cue %s\n", d.autoCue ? "on" : "off"); break;
+    case 2: d.timeElapsed = !d.timeElapsed; con_printf("menu: time %s\n", d.timeElapsed ? "elapsed" : "remain"); break;
+    case 3: d.jogBright = !d.jogBright; con_printf("menu: jog %s\n", d.jogBright ? "bright" : "dark"); break;
+    }
+}
 void browseBack()
 {
     if (!d.browseTree) {
@@ -394,7 +408,17 @@ void apply(const deck::Event &e)
 {
     using deck::Type;
     switch (e.type) {
+    case Type::Menu:
+        if (e.pressed) { d.menuOpen = !d.menuOpen; if (d.menuOpen) d.browsing = false;
+                         con_printf("menu: %s\n", d.menuOpen ? "open" : "closed"); }
+        break;
     case Type::Browse: {
+        if (d.menuOpen) {                        // the knob moves the setting selection
+            const int n = menu_count();
+            d.menuSel = ((d.menuSel + e.delta) % n + n) % n;
+            con_printf("menu: sel %d %s=%s\n", d.menuSel, menu_label(d.menuSel), menu_value(d.menuSel));
+            break;
+        }
         if (!d.browsing) browseOpen();           // the knob opens the touch browser
         const int n = static_cast<int>(browseRows.size());
         if (!n) break;
@@ -404,10 +428,14 @@ void apply(const deck::Event &e)
         break;
     }
     case Type::Back:
-        if (e.pressed && d.browsing) browseBack();   // up a level, or close at the root
+        if (!e.pressed) break;
+        if (d.menuOpen) { d.menuOpen = false; con_printf("menu: closed\n"); }
+        else if (d.browsing) browseBack();           // up a level, or close at the root
         break;
     case Type::Load:
-        if (e.pressed && d.browsing) browseActivate(d.selected);
+        if (!e.pressed) break;
+        if (d.menuOpen) menuCycle(d.menuSel);
+        else if (d.browsing) browseActivate(d.selected);
         break;
     case Type::PlayPause:
         if (e.pressed && d.loaded) {
@@ -515,6 +543,11 @@ void apply(const deck::Event &e)
     case Type::Touch: {                          // browse tap, else needle search
         if (!e.pressed) break;
         const int ty = static_cast<int>(e.position);
+        if (d.menuOpen) {                        // tap a setting row to cycle its value
+            const int row = (ty - kBrowseY0) / kBrowseRowH;
+            if (ty >= kBrowseY0 && row >= 0 && row < menu_count()) { d.menuSel = row; menuCycle(row); }
+            break;
+        }
         if (d.browsing) {                        // tap a row: load a track, or drill into a folder/playlist
             const int row = d.browseTop + (ty - kBrowseY0) / kBrowseRowH;
             if (ty >= kBrowseY0 && row >= 0 && row < static_cast<int>(browseRows.size())) { d.selected = row; browseActivate(row); }
@@ -689,6 +722,23 @@ uint32_t colors_count() { return static_cast<uint32_t>(grid.color.size()); }
 
 bool browsing() { return d.browsing; }
 int wave_zoom() { return d.waveZoom; }
+bool menu_open() { return d.menuOpen; }
+bool time_elapsed() { return d.timeElapsed; }
+int menu_count() { return 4; }
+int menu_sel() { return d.menuSel; }
+const char *menu_label(int i) {
+    static const char *const L[] = {"QUANTIZE", "AUTO CUE", "TIME", "JOG LIGHT"};
+    return (i >= 0 && i < 4) ? L[i] : "";
+}
+const char *menu_value(int i) {
+    switch (i) {
+    case 0: return d.quantize ? "ON" : "OFF";
+    case 1: return d.autoCue ? "ON" : "OFF";
+    case 2: return d.timeElapsed ? "ELAPSED" : "REMAIN";
+    case 3: return d.jogBright ? "BRIGHT" : "DARK";
+    }
+    return "";
+}
 int browse_count() { return static_cast<int>(browseRows.size()); }
 int browse_sel() { return d.selected; }
 int browse_top() { return d.browseTop; }
