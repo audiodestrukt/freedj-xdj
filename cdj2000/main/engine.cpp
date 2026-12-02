@@ -37,7 +37,7 @@ constexpr int64_t kDecodeBudgetUs = 4000;       // per pass, after the DSP is fe
 // -- a continuous pull onto the master's beat, not a hard snap.
 constexpr float kSyncPhaseGain = 0.2f, kSyncNudgeMax = 0.1f;
 
-struct Track { std::string audio, anlz; float bpm; uint32_t id; };   // id: rekordbox's (export.pdb), 0 = none
+struct Track { std::string audio, anlz, key; float bpm; uint32_t id; };   // id: rekordbox's (export.pdb), 0 = none; key: musical key
 std::vector<Track> list;
 
 struct HotCue { bool set = false, loop = false; double start = 0, end = 0; };
@@ -87,12 +87,14 @@ void tempoFromFader()
 }
 
 uint32_t loaded_id;      // the loaded track's rekordbox ID, for Link
+char loaded_key[12];     // the loaded track's musical key ("" if none)
 
 bool load(int i)
 {
     if (i < 0 || i >= static_cast<int>(list.size())) return false;
     const Track &t = list[i];
     loaded_id = 0;
+    loaded_key[0] = 0;
     d.playing = d.previewing = d.looping = d.loopInSet = d.scratching = false;
     d.loaded = false;
     dsp::flush();
@@ -117,6 +119,7 @@ bool load(int i)
     seek(d.cue);
     d.loaded = true;
     loaded_id = t.id;
+    { int j = 0; for (; j < (int)sizeof loaded_key - 1 && t.key[j]; j++) loaded_key[j] = t.key[j]; loaded_key[j] = 0; }
     generation++;
     con_printf("deck: loaded %s (%.1f s, %u Hz, %u beats, %u cues)\n", stream.name(), static_cast<double>(stream.seconds()),
                static_cast<unsigned>(stream.sampleRate()), static_cast<unsigned>(grid.beats.size()),
@@ -279,9 +282,9 @@ void begin()
     ws.begin(2);
 }
 
-void add_track(const char *audio, const char *anlz, float bpm, uint32_t id)
+void add_track(const char *audio, const char *anlz, float bpm, uint32_t id, const char *key)
 {
-    list.push_back(Track{audio, anlz, bpm, id});
+    list.push_back(Track{audio, anlz, key ? key : "", bpm, id});
     if (list.size() == 1) load(0);
 }
 
@@ -548,6 +551,7 @@ View view()
     v.colors = static_cast<uint32_t>(grid.color.size());
     v.color_per_sec = grid.color.empty() ? 0u : static_cast<uint32_t>(rekordbox::kColorWavePerSec);
     v.title = stream.name();
+    v.key = loaded_key;
     return v;
 }
 

@@ -10,6 +10,7 @@ the screen link / LCDC -> deck_draw's PWV5 tinting.
 import os, re, socket, struct, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fatimage import make_image, anlz, pwv5
+from pdbimage import export_pdb
 from test_link import QEMU, MACHINE, IMAGE, dsp_idle_env
 
 if MACHINE == "cdj2000":
@@ -47,7 +48,9 @@ def main(image):
     d = "/PIONEER/USBANLZ/P001/00000001/"
     make_image(stick, {"/Contents/Color.wav": sine(),
                        d + "ANLZ0000.DAT": anlz("/Contents/Color.wav", 120.0, beats=120),
-                       d + "ANLZ0000.EXT": pwv5(SECONDS)})
+                       d + "ANLZ0000.EXT": pwv5(SECONDS),
+                       "/PIONEER/rekordbox/export.pdb": export_pdb(
+                           [(1, "/Contents/Color.wav", d + "ANLZ0000.DAT", "Color", 7)], keys=[(7, "8A")])})
     keys = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); keys.bind(("127.0.0.1", 0)); kport = keys.getsockname()[1]; keys.close()
     mon = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), f"cdj2000-color-{os.getpid()}.mon")
     env = dict(os.environ, CDJ_PANEL_KEYSOCK=str(kport))
@@ -101,6 +104,12 @@ def main(image):
                      if at(a, x, y)[1] > 150 and at(a, x, y)[0] < 120 and at(a, x, y)[2] < 120)
         blues = sum(1 for x in range(HEAD_X + 2, W) for y in range(WAVE_Y0, WAVE_Y1)
                     if at(a, x, y)[2] > 180 and at(a, x, y)[0] < 120 and at(a, x, y)[1] < 120)
+        # The musical key, read from export.pdb's keys table, shown on screen.
+        check("the track's key is read from export.pdb (key 8A)", "key 8A" in out[0], "console")
+        KX, KY = (184, 164) if MACHINE == "cdj2000" else (300, 346)
+        keypx = sum(1 for x in range(KX, KX + 120) for y in range(KY - 4, KY + 22)
+                    if at(a, x, y)[1] > 180 and at(a, x, y)[2] < 110 and at(a, x, y)[0] > 120)
+        check("and the KEY readout is drawn", keypx > 15, f"{keypx} lime px at KEY")
         check("the waveform is drawn in the analysis colours: red bands", reds > 60, f"{reds} red px")
         check("green bands", greens > 60, f"{greens} green px")
         check("blue bands", blues > 60, f"{blues} blue px")

@@ -54,6 +54,7 @@ typedef struct {
     uint32_t peaks;                     /* how many peaks the whole track has */
     uint32_t colors;                    /* colour-detail columns (PWV5), 0 = none */
     uint32_t color_per_sec;             /* colour columns per second (rekordbox: 150) */
+    char     key[8];                    /* musical key, "" if none */
     char     title[64];                 /* NUL-terminated, ASCII */
 } sl_track;
 

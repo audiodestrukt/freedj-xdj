@@ -10,8 +10,9 @@
 #include <functional>
 
 namespace pdb {
-// Every track row: its ID and the analysis path as stored ("/PIONEER/USBANLZ/...DAT").
+// Every track row: its ID, the analysis path as stored ("/PIONEER/USBANLZ/...DAT")
+// and its musical key ("" if none), looked up in the export's keys table.
 // False when there is no export or it can't be read.
-using TrackFn = std::function<void(uint32_t id, const char *anlz)>;
+using TrackFn = std::function<void(uint32_t id, const char *anlz, const char *key)>;
 bool tracks(const char *path, const TrackFn &fn);
 } // namespace pdb

@@ -79,7 +79,7 @@ Deliberately not targeted for this port, by hardware reality or decision:
 | 800×480 waveform + overview, playhead, 30 fps | ✅ | **done** (LCDC; SQ blitter → 58 fps headroom) | — |
 | **RGB / 3-band colour waveform** | ✅ (PWV5/6/7) | **done** (PWV5) | `engine` reads PWV5 → screen link (`SL_COLOR`) / LCDC → `deck_draw` tints the wave by colour + height; flat blue when a track has no colour (`tools/test_color.py`, both boards) |
 | Phase meter, beat countdown, beat-in-bar | ✅ | **partial** (beat-in-bar boxes) | Add phase meter + beat countdown |
-| **Key display** | ✅ | **missing** (not parsed or shown) | Read rekordbox key, display it (no detection needed) |
+| **Key display** | ✅ | **done** | `pdb` reads the export keys table (key_id → name), `engine` → screen → `deck_draw` shows the KEY readout (`tools/test_color.py`, both boards) |
 | **Touchscreen** (needle search, touch browse, zoom) | ✅ | **missing** — panel/knob input only | Biggest UI gap: add touch input + needle search + browse |
 | MENU / UTILITY / INFO screens | ✅ | **missing** | Build menu system |
 | Tempo/BPM/REMAIN/title readouts | ✅ | **done** | — |
@@ -109,7 +109,8 @@ silicon (the emulator doesn't require them):
    Remaining here: live loop in/out adjust.
 3. **Touchscreen input + browse UI + MENU** — the XDJ's defining interaction;
    largest single chunk of work.
-4. **Colour waveform + key display + phase meter** — cheap wins; data is already
+4. **Colour waveform + key display — DONE** (`tools/test_color.py`). Phase meter (a
+   CDJ-3000 flourish, not on the XDJ-1000MK2) left out of scope. Cheap wins; data was already
    parsed, just not rendered.
 5. **More decoders (FLAC/AAC/ALAC/AIFF)** and **load-from-linked-player**
    (NFS/dbserver client) + **dbserver** so stock CDJs can browse this deck.

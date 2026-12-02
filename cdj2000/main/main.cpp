@@ -66,17 +66,18 @@ extern "C" int main()
         } else {
             // The export's IDs by analysis path: our status names the loaded
             // track by the ID a peer finds in the same export.pdb over NFS.
-            struct Id { std::string anlz; uint32_t id; };
+            struct Id { std::string anlz; uint32_t id; std::string key; };
             std::vector<Id> ids;
-            const bool pdb = pdb::tracks("/usb/PIONEER/rekordbox/export.pdb", [&](uint32_t id, const char *anlz) { ids.push_back(Id{anlz, id}); });
+            const bool pdb = pdb::tracks("/usb/PIONEER/rekordbox/export.pdb", [&](uint32_t id, const char *anlz, const char *key) { ids.push_back(Id{anlz, id, key}); });
             con_printf(pdb ? "usb: export.pdb, %d track%s\n" : "usb: no export.pdb\n", static_cast<int>(ids.size()), ids.size() == 1 ? "" : "s");
             int n = 0;
             rekordbox::scan("/usb", [&](const char *audio, const char *anlz, float bpm) {
                 uint32_t id = 0;
+                const char *key = "";
                 const char *rel = anlz + 4;    // past "/usb"
-                for (const auto &i : ids) if (!strcasecmp(i.anlz.c_str(), rel)) { id = i.id; break; }
-                con_printf("track %d: %s  (%.2f BPM; analysis %s; id %u)\n", ++n, audio, static_cast<double>(bpm), anlz, static_cast<unsigned>(id));
-                engine::add_track(audio, anlz, bpm, id);   // the first one is loaded
+                for (const auto &i : ids) if (!strcasecmp(i.anlz.c_str(), rel)) { id = i.id; key = i.key.c_str(); break; }
+                con_printf("track %d: %s  (%.2f BPM; analysis %s; id %u%s%s)\n", ++n, audio, static_cast<double>(bpm), anlz, static_cast<unsigned>(id), key[0] ? "; key " : "", key);
+                engine::add_track(audio, anlz, bpm, id, key);   // the first one is loaded
                 return true;
             });
             con_printf("usb: %d analysed track%s on the stick\n", n, n == 1 ? "" : "s");

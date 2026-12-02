@@ -44,6 +44,7 @@ const dd_layout dd_cdj2000 = {
     .info_y = 164, .remain_x = 8, .big_dy = 14,
     .beat_x = 184, .beat_step = 18, .beat_box = 14, .beat_dy = 24,
     .tempo_x = 272, .tempo_dy = 16, .mt_dy = 36, .reset_dy = 50, .margin = 8,
+    .key_x = 184, .key_y = 164,
 };
 const dd_layout dd_xdj1000mk2 = {
     .w = 800, .h = 480, .top_h = 40, .title_x = 14, .title_y = 6, .flag_y = 10,
@@ -53,6 +54,7 @@ const dd_layout dd_xdj1000mk2 = {
     .info_y = 346, .remain_x = 14, .big_dy = 24,
     .beat_x = 300, .beat_step = 32, .beat_box = 26, .beat_dy = 42,
     .tempo_x = 450, .tempo_dy = 28, .mt_dy = 64, .reset_dy = 88, .margin = 14,
+    .key_x = 300, .key_y = 346,
 };
 
 static uint16_t *dd_fb;
@@ -307,6 +309,10 @@ static void draw_info(uint32_t pos)
     if (dd_st->flags & SL_RESET) text(&font_label, dd_L->tempo_x, Y + dd_L->reset_dy, "TEMPO RESET", C_CUE, C_BG);
     text_right(&font_label, W - dd_L->margin, Y, "BPM", C_DIM, C_BG);
     if (dd_st->bpm_c) { fmt_c(s, dd_st->bpm_c); text_right(&font_big, W - dd_L->margin + 2, Y + dd_L->big_dy, s, C_TEXT, C_BG); }
+    if (dd_tr->key[0]) {                                       /* the musical key (rekordbox) */
+        text(&font_label, dd_L->key_x, dd_L->key_y, "KEY", C_DIM, C_BG);
+        text(&font_label, dd_L->key_x + text_width(&font_label, "KEY "), dd_L->key_y, dd_tr->key, C_LIME, C_BG);
+    }
 }
 
 static void draw_top(int have_track)

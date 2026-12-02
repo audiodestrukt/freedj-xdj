@@ -30,6 +30,7 @@ typedef struct {
     int remain_x, big_dy;                   /* REMAIN's x, the big numbers below their labels */
     int beat_x, beat_step, beat_box, beat_dy;   /* the four beat boxes */
     int tempo_x, tempo_dy, mt_dy, reset_dy; /* TEMPO and what goes under it */
+    int key_x, key_y;                       /* the musical-key readout */
     int margin;                             /* from the screen's sides */
 } dd_layout;
 

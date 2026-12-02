@@ -11,7 +11,7 @@ void begin();
 // The stick's analysed tracks (from rekordbox::scan); the first is selected.
 // `id`: its rekordbox ID from the stick's export.pdb (main/pdb.h), 0 = none;
 // our status names it, so a peer can find the track on our stick over NFS.
-void add_track(const char *audio, const char *anlz, float bpm, uint32_t id);
+void add_track(const char *audio, const char *anlz, float bpm, uint32_t id, const char *key = "");
 int  tracks();
 void apply(const deck::Event &e);
 // Call every pass: decode ahead (within a time budget), then fill the DSP's
@@ -33,6 +33,7 @@ struct View {
     uint32_t rate, peak_frames, peaks;  // the waveform: a peak per peak_frames frames
     uint32_t colors, color_per_sec;     // the colour-detail waveform (PWV5); 0 = none
     const char *title;
+    const char *key;                    // musical key, "" if none
     uint32_t generation;                // goes up with every track loaded
 };
 View view();
