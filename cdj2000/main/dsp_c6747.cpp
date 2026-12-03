@@ -31,6 +31,32 @@ uint32_t rd(uint32_t a) { hpia() = a; return hpid(); }
 void wr(uint32_t a, uint32_t v) { hpia() = a; hpid() = v; }
 } // namespace
 
+// Without our program on the DSP (a deck after a takeover: see boot()),
+// nothing on the host port is ours: the words at the control block are
+// stock's, changing under us, and the playhead (engine heardMs, from
+// queued()) jumped about with them. Then a silent sink stands in: it takes
+// 44.1 kHz of frames by the clock, so a deck still plays, scrolls and keeps
+// time, just without sound.
+namespace {
+bool running;
+struct Sink {
+    int q = 0;                                  // frames queued
+    uint64_t played = 0;                        // frames taken
+    int64_t at = 0;
+    void tick()
+    {
+        const int64_t now = tmu_us64();
+        if (!at) at = now;
+        const int64_t n = (now - at) * 44100 / 1000000;
+        if (n <= 0) return;
+        at += n * 1000000 / 44100;
+        played += static_cast<uint64_t>(n);
+        q = n >= q ? 0 : q - static_cast<int>(n);
+    }
+} sink;
+constexpr int kSinkFrames = (kMask + 1) / 2 - 1;
+} // namespace
+
 bool boot()
 {
     hpic() = kHwob;                             // half-words in order, as the firmware sets it
@@ -69,24 +95,27 @@ bool boot()
 #endif
     hpic() = kHwob | kDspint;
     const int64_t until = tmu_us64() + 500000;
-    while (tmu_us64() < until) if (rd(kCtl) == kMagic) return true;
-    return false;
+    while (tmu_us64() < until) if (rd(kCtl) == kMagic) return running = true;
+    return running = false;
 }
 
 int room()
 {
+    if (!running) { sink.tick(); return kSinkFrames - sink.q; }
     const uint32_t w = rd(kCtl + 4), r = rd(kCtl + 8);
     return static_cast<int>(((r - w - 1) & kMask) / 2);
 }
 
 int queued()
 {
+    if (!running) { sink.tick(); return sink.q; }
     const uint32_t w = rd(kCtl + 4), r = rd(kCtl + 8);
     return static_cast<int>(((w - r) & kMask) / 2);
 }
 
 void push(const int16_t *lr, int frames)
 {
+    if (!running) { sink.tick(); sink.q += frames; return; }
     uint32_t w = rd(kCtl + 4);
     hpia() = kRing + 4 * w;
     for (int i = 0; i < 2 * frames; i++) {
@@ -97,7 +126,7 @@ void push(const int16_t *lr, int frames)
     wr(kCtl + 4, w);                            // after the samples: the DSP sees them whole
 }
 
-void flush() { wr(kCtl + 4, rd(kCtl + 8)); }
+void flush() { if (!running) { sink.q = 0; return; } wr(kCtl + 4, rd(kCtl + 8)); }
 
-uint32_t halves() { return rd(kCtl + 12); }
+uint32_t halves() { if (!running) { sink.tick(); return static_cast<uint32_t>(sink.played / 16); } return rd(kCtl + 12); }
 } // namespace dsp
