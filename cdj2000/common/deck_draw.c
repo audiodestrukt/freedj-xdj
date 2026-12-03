@@ -445,7 +445,7 @@ static void draw_browse(void)
 #define X_GOLD   RGB(0xf0, 0xb0, 0x20)
 #define X_BLACK  RGB(0, 0, 0)
 
-enum { RG_BAND, RG_LEFT, RG_KEYS, RG_TITLE, RG_RIGHT, RG_PHASE, RG_INFO, RG_BOTTOM, RG_OVERVIEW, RG_N };
+enum { RG_MODE, RG_BAND, RG_LEFT, RG_KEYS, RG_TITLE, RG_RIGHT, RG_PHASE, RG_INFO, RG_BOTTOM, RG_OVERVIEW, RG_N };
 static uint16_t *xd_bufs[2];
 static uint32_t xd_sig[2][RG_N];
 static int xd_b;                                     /* the buffer being drawn: 0 or 1 */
@@ -663,7 +663,7 @@ static void xd_info(const dd_xdj *x, uint32_t pos, int have_track)
     h = mix(mix(mix(h, x->track_no), dd_st->flags & SL_KEYLOCK), (uint32_t)have_track);
     if (!changed(RG_INFO, h)) return;
     const int y0 = xdj_track.y0, y1 = xdj_track.y1, base = y1 - 4;
-    fill(xdj_keys.x0, y0 - 6, xdj_sync.x0 - 2, y1 + 4, X_BG);
+    fill(xdj_keys.x0, y0 - 6, xdj_sync.x0 - 2, y1 + 2, X_BG);   /* (to 400: the overview's own starts at 401) */
     /* TRACK */
     text(&xf_cap, xdj_track.x0, y0 + 3, "TRACK", X_TEXT, X_BG);
     char tn[6]; if (x->track_no) put_u(tn, x->track_no % 1000, 2); else { tn[0] = '-'; tn[1] = '-'; tn[2] = 0; }
@@ -693,20 +693,25 @@ static void xd_overview(const dd_xdj *x, uint32_t pos, int have_track)
     const xdj_rect o = xdj_overview;
     const int W = o.x1 - o.x0;
     const int here = have_track && dd_tr->length_ms ? (int)((uint64_t)pos * W / dd_tr->length_ms) : -1;
-    uint32_t h = mix(mix(mix(29, (uint32_t)here), dd_tr->peaks ? (uint32_t)(dd_peaks_max ? dd_tr->peaks : 0) : 0), dd_st->cue_ms / 500);
+    /* the columns whose peaks are in: it fills in as the track decodes */
+    const uint32_t cols = dd_tr->peaks ? (uint32_t)((uint64_t)(dd_peaks_max < dd_tr->peaks ? dd_peaks_max : dd_tr->peaks) * W / dd_tr->peaks) : 0;
+    uint32_t h = mix(mix(mix(29, (uint32_t)here), cols), dd_st->cue_ms);
     for (int i = 0; i < x->mem_n; i++) h = mix(h, x->mem_ms[i]);
     for (int i = 0; i < 3; i++) h = mix(h, dd_st->hot_ms[i]);
-    h = mix(h, (uint32_t)have_track);
+    h = mix(mix(h, (uint32_t)have_track), dd_tr->length_ms);
     if (!changed(RG_OVERVIEW, h)) return;
-    fill(o.x0 - 6, o.y0 - 12, o.x1 + 6, o.y1 + 10, X_BG);
-    if (!have_track) { rfill(o, X_BG); return; }
+    /* Its strip only, y 401..454: the info row ends at 400 and NEEDLE SEARCH
+     * starts at 455. (Clearing into them made the two buffers differ there,
+     * and the screen flicker as they alternated.) */
+    fill(o.x0 - 6, o.y0 - 5, o.x1 + 6, o.y1 + 7, X_BG);
+    if (!have_track) return;
     overview_in(pos, o.x0, o.x1, o.y0, o.y1, X_BG, X_RED, 3);
-    /* memory cues: orange triangles under it; hot cues: green, hanging over it */
+    /* memory cues: orange triangles under it; hot cues: green, over it */
     for (int i = 0; i < x->mem_n; i++)
-        if (dd_tr->length_ms) tri(o.x0 + (int)((uint64_t)x->mem_ms[i] * W / dd_tr->length_ms), o.y1 + 5, 6, 2, X_ORANGE);
+        if (dd_tr->length_ms) tri(o.x0 + (int)((uint64_t)x->mem_ms[i] * W / dd_tr->length_ms), o.y1 + 4, 4, 2, X_ORANGE);
     for (int i = 0; i < 3; i++)
         if (dd_st->hot_ms[i] != 0xFFFFFFFFu && dd_tr->length_ms)
-            tri(o.x0 + (int)((uint64_t)dd_st->hot_ms[i] * W / dd_tr->length_ms), o.y0 - 6, 6, -2, X_GREEN);
+            tri(o.x0 + (int)((uint64_t)dd_st->hot_ms[i] * W / dd_tr->length_ms), o.y0 - 3, 4, -2, X_GREEN);
 }
 
 static void xd_bottom(const dd_xdj *x)
@@ -754,7 +759,7 @@ static void xd_list(void)
     h = mix(h, (uint32_t)dd_browse_base);
     if (!changed(RG_BAND, h)) return;
     const xdj_rect b = xdj_band;
-    fill(b.x0, b.y0, b.x1 + 8, xdj_track.y0 - 8, X_BG);
+    fill(b.x0, b.y0, b.x1 + 6, xdj_track.y0 - 8, X_BG);
     for (int i = 0; i < dd_browse_rows && i < XDJ_LIST_ROWS; i++) {
         const int y = b.y0 + XDJ_LIST_HEAD + i * XDJ_LIST_ROW, on = i == dd_browse_sel;
         const uint16_t bg = on ? X_TEXT : X_BG, fg = on ? X_BAR : X_TEXT;
@@ -793,10 +798,10 @@ static void draw_xdj(const dd_xdj *x, uint32_t pos)
     const int have = dd_st->flags & SL_LOADED, listing = dd_browsing;
     /* The middle band changes hands between the list and the deck view:
      * clear it, and what sits in it is drawn again. */
-    if (changed(RG_BAND, listing ? 0 : 0x5A5A)) {
+    if (changed(RG_MODE, listing ? 2 : 4)) {
         fill(xdj_keys.x0, xdj_title.y1, xdj_cueloop.x0 - 4, xdj_track.y0 - 8, X_BG);
         xd_sig[xd_b][RG_PHASE] = 0;
-        if (listing) xd_sig[xd_b][RG_BAND] = 0;      /* and the list draws itself next */
+        xd_sig[xd_b][RG_BAND] = 0;                   /* and the list draws itself next */
     }
     xd_left(x);
     xd_keys(x);
