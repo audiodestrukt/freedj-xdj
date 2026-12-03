@@ -397,6 +397,12 @@ static void draw_browse(void)
     }
 }
 
+void dd_overlay(const char *s)
+{
+    if (!dd_fb || !dd_L) return;
+    text_right(&font_label, dd_L->w - 4, dd_L->h - font_label.h - 2, s, C_DIM, C_BG);
+}
+
 void dd_draw(const dd_frame *f, uint32_t pos)
 {
     dd_fb = f->fb; dd_L = f->l; dd_st = f->st; dd_tr = f->tr; dd_peaks = f->peaks; dd_peaks_max = f->peaks_max;

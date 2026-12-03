@@ -23,6 +23,16 @@
 
 namespace hidshell {
 namespace {
+// Writing an OC address-array entry (32 KB: 4 ways of 256 32-byte lines,
+// 0xF4000000 | way << 13 | line << 5) with V = 0 writes the line back first
+// if it is dirty.
+__attribute__((noinline)) void oc_flush()
+{
+    for (uint32_t w = 0; w < 4; w++)
+        for (uint32_t l = 0; l < 256; l++)
+            *reinterpret_cast<volatile uint32_t *>(0xF4000000u | w << 13 | l << 5) = 0;
+}
+
 constexpr uint32_t kUsb = 0xA4D80000u;
 inline volatile uint16_t &r16(uint32_t o) { return *reinterpret_cast<volatile uint16_t *>(kUsb + o); }
 inline volatile uint32_t &d1fifo() { return *reinterpret_cast<volatile uint32_t *>(kUsb + 0x120); }
@@ -159,6 +169,10 @@ void command(const char *s, int len)
     } else if (c0 == 'G' && c1 == 'O' && na >= 1) {
         reply("GO");
         for (volatile int i = 0; i < 200000; i++) {}      // let the reply leave
+        // We run with a copy-back operand cache: write every dirty line back
+        // and drop it, or one could land later over what the jump target
+        // copies into DRAM. Run from P2, as cache-array access wants.
+        reinterpret_cast<void (*)()>(reinterpret_cast<uint32_t>(&oc_flush) | 0xA0000000u)();
         reinterpret_cast<void (*)()>(v[0])();
     } else {
         reply("?");

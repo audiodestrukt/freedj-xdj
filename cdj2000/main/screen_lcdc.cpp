@@ -108,6 +108,19 @@ void service()
         f.browse_sel = engine::browse_sel() - base; f.browse_total = total; f.browse_base = base;
     }
     dd_draw(&f, v.pos_ms);
+    {   // the frame rate, counted over each second, bottom right
+        static uint32_t t0, frames;
+        static char fps[12] = "-- fps";
+        frames++;
+        const uint32_t now_us = tmu_us();
+        if (now_us - t0 >= 1000000u) {
+            const uint32_t n = frames * 1000000u / (now_us - t0);
+            fps[0] = n >= 10 ? static_cast<char>('0' + n / 10 % 10) : ' ';
+            fps[1] = static_cast<char>('0' + n % 10);
+            t0 = now_us; frames = 0;
+        }
+        dd_overlay(fps);
+    }
     reg(next ? LDSA1R_2 : LDSA1R) = bus(fbs[next]);
     reg(LDRCNTR) = next ? 2u : 0u;                  // scan out the one just drawn
     shown = next;

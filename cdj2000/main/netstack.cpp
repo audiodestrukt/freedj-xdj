@@ -4,8 +4,8 @@
 // rings of 16-byte descriptors in memory: word 0 is status (TACT/RACT = the
 // controller owns it, TDLE/RDLE = last in the ring, TFP/RFP = frame
 // position), word 1 the buffer length (high half; RD1's low half is the
-// received length), word 2 the buffer's physical address.  We run from the
-// uncached P2 alias, so the rings and buffers need no cache maintenance.
+// received length), word 2 the buffer's physical address.  The rings and
+// buffers are used through the uncached P2 alias: no cache maintenance.
 #include "net_hw.h"
 #include "board.h"
 #include "net.h"            // freedj-esp's net:: interface (p4/deck/main)
@@ -20,8 +20,15 @@ constexpr uint32_t EDMR = 0x000, EDTRR = 0x008, EDRRR = 0x010, TDLAR = 0x018, RD
 constexpr uint32_t ACT = 0x80000000u, DLE = 0x40000000u, FP1 = 0x20000000u, FP0 = 0x10000000u;
 constexpr int kTx = 8, kRx = 16, kBuf = 1536;
 struct alignas(16) Desc { volatile uint32_t d0, d1, d2, pad; };
-alignas(16) Desc txd[kTx], rxd[kRx];
-alignas(32) uint8_t txb[kTx][kBuf], rxb[kRx][kBuf];
+alignas(32) Desc txd_[kTx], rxd_[kRx];
+alignas(32) uint8_t txb_[kTx][kBuf], rxb_[kRx][kBuf];
+// The DMA's memory through the uncached P2 alias: coherent with the E-DMAC
+// whether or not the image runs cached (the XDJ runs at cached P1).
+template <class T> T &uncached(T &x) { return *reinterpret_cast<T *>(reinterpret_cast<uint32_t>(&x) | 0xA0000000u); }
+Desc (&txd)[kTx] = uncached(txd_);
+Desc (&rxd)[kRx] = uncached(rxd_);
+uint8_t (&txb)[kTx][kBuf] = uncached(txb_);
+uint8_t (&rxb)[kRx][kBuf] = uncached(rxb_);
 int tx_i, rx_i;
 uint8_t our_mac[6];
 inline uint32_t phys(const void *p) { return reinterpret_cast<uint32_t>(p) & 0x1FFFFFFFu; }

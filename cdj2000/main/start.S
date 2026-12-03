@@ -10,13 +10,26 @@
     .global _start
 _start:
 #if BOARD_XDJ1000MK2
-    /* Entered at P2 (0xA8000800), linked at P1 (0x88000800). From P2, as
-     * the SH-4A wants for a CCR change: the instruction cache on and
-     * invalidated (ICE | ICI), the operand cache left off (DMA buffers, the
-     * framebuffers and the host port stay coherent without any flushing).
-     * Then on at the cached alias. Uncached, every instruction came from
-     * DRAM: about 25x slower (docs/xdj-display.md). */
-    mov.l   ccr_reg, r1
+    /* Entered at P2 (0xA8000800), linked at P1 (0x88000800). Still at P2:
+     * zero .bss through P2 (so no line of it sits dirty in the operand
+     * cache over the Ethernet's DMA rings), then the caches on, as stock
+     * runs them: CCR = ICI | ICE | OCI | CB | OCE (copy-back). Then on at
+     * the cached alias. Device memory (the framebuffers, the DMA rings,
+     * the host port) is reached through P2. With the operand cache off,
+     * every stack access was a DRAM cycle: busy loops starved the LCDC and
+     * the picture shifted sideways. */
+    mov.l   p2bit, r3
+    mov.l   bss_start, r1
+    or      r3, r1
+    mov.l   bss_end, r2
+    or      r3, r2
+    mov     #0, r0
+4:  cmp/hs  r2, r1
+    bt      5f
+    mov.l   r0, @r1
+    bra     4b
+    add     #4, r1
+5:  mov.l   ccr_reg, r1
     mov.l   ccr_on, r0
     mov.l   r0, @r1
     nop
@@ -32,13 +45,15 @@ _start:
     nop
     .align 2
 ccr_reg:    .long 0xFF00001C
-ccr_on:     .long 0x00000900
+ccr_on:     .long 0x0000090D
+p2bit:      .long 0x20000000
 cached:     .long 1f
 1:
 #endif
     mov.l   stack_top, r15
     mov.l   fpscr_init, r0      /* the FPU as GCC's SH-4 code expects it at entry: */
     lds     r0, fpscr           /* double precision (PR), round to nearest, no traps */
+#if !BOARD_XDJ1000MK2                   /* (the XDJ zeroed it at P2, above) */
     mov.l   bss_start, r1
     mov.l   bss_end, r2
     mov     #0, r0
@@ -47,7 +62,9 @@ cached:     .long 1f
     mov.l   r0, @r1
     bra     1b
     add     #4, r1
-2:  mov.l   ctors_addr, r0  /* static constructors */
+2:
+#endif
+    mov.l   ctors_addr, r0  /* static constructors */
     jsr     @r0
     nop
     mov.l   main_addr, r0

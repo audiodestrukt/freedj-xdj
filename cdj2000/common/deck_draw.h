@@ -62,6 +62,8 @@ extern const dd_layout dd_cdj2000, dd_xdj1000mk2;
 
 /* One frame at playhead `pos_ms` (the caller runs it on between updates). */
 void dd_draw(const dd_frame *f, uint32_t pos_ms);
+/* A small debug line (the frame rate), bottom right of the frame dd_draw just drew. */
+void dd_overlay(const char *s);
 
 #ifdef __cplusplus
 }
