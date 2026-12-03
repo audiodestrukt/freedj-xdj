@@ -12,6 +12,12 @@ from fatimage import make_image, anlz
 
 from test_link import QEMU, MACHINE, IMAGE
 
+# Lamp (byte, mask) in the main board's frame, per deck (main/panel.h).
+if MACHINE == "cdj2000":
+    PLAY, CUE, MT = (0x01, 0x20), (0x01, 0x10), (0x02, 0x20)
+else:   # XDJ-1000MK2, as freedj-3000's panel-bus notes drove them
+    PLAY, CUE, MT = (0x00, 0x01), (0x00, 0x30), (0x01, 0x04)
+
 
 def free_port():
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", 0))
@@ -85,14 +91,14 @@ def main(image):
     try:
         check("boots and the panel link comes up", rig.expect(r"panel: link up", 15))
         check("a track is loaded", rig.expect(r"deck: loaded a.wav", 5))
-        check("idle: CUE lit, PLAY dark", rig.lamp(0x01, 0x10, True) and rig.lamp(0x01, 0x20, False))
+        check("idle: CUE lit, PLAY dark", rig.lamp(*CUE, True) and rig.lamp(*PLAY, False))
         rig.send("0x10:0x01:200")
         check("PLAY press is a play/pause event", rig.expect(r"panel: play/pause down") and rig.expect(r"panel: play/pause up"))
-        check("and lights PLAY, CUE goes dark", rig.lamp(0x01, 0x20, True) and rig.lamp(0x01, 0x10, False))
+        check("and lights PLAY, CUE goes dark", rig.lamp(*PLAY, True) and rig.lamp(*CUE, False))
         rig.send("0x10:0x02:200")
-        check("CUE press is a cue event and stops it", rig.expect(r"panel: cue down") and rig.lamp(0x01, 0x20, False))
+        check("CUE press is a cue event and stops it", rig.expect(r"panel: cue down") and rig.lamp(*PLAY, False))
         rig.send("0x13:0x40:200")
-        check("MASTER TEMPO toggles its lamp", rig.expect(r"panel: key lock down") and rig.lamp(0x02, 0x20, True))
+        check("MASTER TEMPO toggles its lamp", rig.expect(r"panel: key lock down") and rig.lamp(*MT, True))
         rig.send("0x04:0x90:0:lvl")
         check("tempo slider up 1/16 of its travel", rig.expect(r"panel: tempo 562/1000"))
         rig.send("0x0E:0x03:0:lvl")

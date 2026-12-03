@@ -94,7 +94,7 @@ extern "C" int main()
         }
     }
 
-    cdj::Frame lamps, report;
+    cdj::Frame lamps = cdj::idle_frame(), report;
     cdj::PanelDecoder decoder;
     cdj::PanelDecoder::Out ev[16];
     bool linked = false;
@@ -109,6 +109,7 @@ extern "C" int main()
         cdj::set_lamp(lamps, cdj::kLampReloop, l.reloop);
         cdj::set_lamp(lamps, cdj::kLampMasterTempo, l.master_tempo);
         cdj::set_lamp(lamps, cdj::kLampTempoReset, l.tempo_reset);
+        cdj::set_lamp(lamps, cdj::kLampQuantize, true);     // FreeDJ quantizes (Utility default)
         if (!cdj::panel_ready()) {
             // the panel is still busy with the last frame: come back next pass
         } else if (cdj::panel_exchange(lamps, report)) {
