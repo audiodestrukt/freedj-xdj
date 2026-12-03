@@ -27,6 +27,10 @@ Each store is an unbuffered single DRAM transaction (~360 ns). The firmware's
 which are **P2 (non-cacheable)**, and `deck_draw.c`'s `fill()` writes one 16-bit
 pixel per store -- the slowest possible combination.
 
+> **Correction (2026-12-03):** stock runs with `CCR = 0x105` (I-cache and a
+> copy-back operand cache); the 0 below was a misread. See
+> `docs/xdj-runtime-2026-12-03.md`.
+
 The stock firmware runs with the caches **disabled** (`CCR=0`) and the MMU off
 (`MMUCR.AT=0`), so every access is effectively uncached -- which is why the "P1
 cached" test was actually *slower* (181 ms): with no cache, that alias is just a
