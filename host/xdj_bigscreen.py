@@ -149,6 +149,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--run', action='store_true', help='talk to the deck (default: dry run)')
     ap.add_argument('--device')
+    ap.add_argument('--force', action='store_true', help='with --staging: skip the 0xAA free checks (stock RAM may be overwritten; checksum still gates the run; may need a power cycle)')
     ap.add_argument('--staging', help='fixed staging base (hex, physical); default: scan the deck')
     ap.add_argument('--scan-lo', default='0x0A000000')
     ap.add_argument('--scan-hi', default='0x0B000000')
@@ -188,7 +189,9 @@ def main():
         if a.staging:
             staging = int(a.staging, 16)
             print(f'-- fixed staging {staging:#010x}: checking the span is free --')
-            if not span_free(shell, scan_code, staging, staging + span):
+            if a.force:
+                print('   --force: not checking (may overwrite stock RAM)')
+            elif not span_free(shell, scan_code, staging, staging + span):
                 raise RuntimeError('staging span is not all 0xAA; abort')
         else:
             print('-- finding free RAM on the deck --')
@@ -211,7 +214,7 @@ def main():
         bss_lo = (syms['__bss_start'] & 0x1FFFFFFF) & ~3
         bss_hi = ((syms['_end'] & 0x1FFFFFFF) + 3) & ~3
         print(f'-- .bss {bss_lo:#010x}..{bss_hi:#010x} still free? --')
-        if not span_free(shell, scan_code, bss_lo, bss_hi):
+        if not a.force and not span_free(shell, scan_code, bss_lo, bss_hi):
             raise RuntimeError('.bss span was claimed during the upload; abort')
 
         print('-- on-deck checksum --')

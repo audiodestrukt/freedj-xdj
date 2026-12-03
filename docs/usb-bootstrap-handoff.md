@@ -241,3 +241,18 @@ then stock redraws over it. The printed ms/frame is the first real measure of
 the whole UI's draw cost on the SH7724 (docs/performance.md predicted the
 write path is solved by SQ and compute is what's left). If it passes, raise
 `--frames` a little at a time; if the shell wedges, power-cycle.
+
+### Result (2026-12-02, on the deck)
+
+- No free 0xAA region exists this boot below 0x10000000 (longest runs
+  0x508 bytes in 0x0A000000..0x0B000000, ~0 above): 0xAA is heap fill, not
+  untouched RAM. Staged instead at **0x14800000** (just past stock's two
+  framebuffers) with `--staging 0x14800000 --force`; it's real RAM (on-deck
+  checksum matched) and stock survived the hold.
+- Upload 266528 bytes in 67.4 s; checksum `0xecfa2511` MATCH.
+- **dd_draw, full XDJ deck screen, with SQ fills: 228 ms/frame (min 227.9,
+  max 228.8) = 4.4 fps.** The 1.5 s budget stopped it at 7 frames (1598 ms
+  held). Shell answered `1.45` afterwards; GD restored.
+- So the SQ fill path alone is not enough: the full frame is ~13x over a
+  60 fps budget. Next: profile which dd_draw stages dominate (text/font,
+  waveform columns, overview), and draw only what changed.
