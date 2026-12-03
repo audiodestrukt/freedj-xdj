@@ -226,13 +226,26 @@ static uint32_t peak_of_ms(uint32_t ms)
     return dd_tr->rate ? (uint32_t)((uint64_t)ms * dd_tr->rate / 1000u / (dd_tr->peak_frames ? dd_tr->peak_frames : 128)) : 0;
 }
 
+static int floor_div(int64_t a, int64_t b)                 /* b > 0 */
+{
+    return (int)(a >= 0 ? a / b : -((-a + b - 1) / b));
+}
+
+/* x of time `ms` with the playhead at `pos`. Floor division, so a point moves
+ * by whole pixels as pos advances (truncating toward zero put things left of
+ * the playhead a pixel off from things right of it). */
 static int x_of(uint32_t ms, uint32_t pos)
 {
-    return dd_L->head_x + ((int32_t)(ms - pos)) / dd_mspp;
+    return dd_L->head_x + floor_div((int32_t)(ms - pos), dd_mspp);
 }
 
 static void draw_wave(uint32_t pos)
 {
+    /* Snap the view to whole pixels: every column then samples the same peaks
+     * from frame to frame and just moves, instead of being re-sampled at a
+     * sub-pixel offset (shimmer); the grid, cues and loop use the same pos, so
+     * they move rigidly with the waveform under them. */
+    pos -= pos % (uint32_t)dd_mspp;
     const int W = dd_L->w, Y0 = dd_L->wave_y0, Y1 = dd_L->wave_y1, HX = dd_L->head_x, MS = dd_mspp;
     const int mid = (Y0 + Y1) / 2, half = (Y1 - Y0) / 2 - 2;
     fill(0, Y0, W, Y1, C_BG);
@@ -270,9 +283,11 @@ static void draw_wave(uint32_t pos)
         int64_t k = (view0 - first) * 1000 / (int64_t)dd_tr->beat_us;
         if (k < 0) k = 0;
         for (;; k++) {
-            const int64_t ms = first + k * (int64_t)dd_tr->beat_us / 1000;
-            if (ms > view1) break;
-            const int x = x_of((uint32_t)ms, pos);
+            /* In microseconds: rounding each beat to whole ms first moved the
+             * ticks a pixel against the waveform, differently every frame. */
+            const int64_t us = first * 1000 + k * (int64_t)dd_tr->beat_us;
+            if (us > view1 * 1000) break;
+            const int x = HX + floor_div(us - (int64_t)pos * 1000, (int64_t)MS * 1000);
             const int bar = (k % 4) == 0, len = bar ? dd_L->tick_bar : dd_L->tick_beat;
             fill(x, Y0, x + 1, Y0 + len, bar ? C_BAR : C_BEAT);
             fill(x, Y1 - len, x + 1, Y1, bar ? C_BAR : C_BEAT);

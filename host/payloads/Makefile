@@ -34,7 +34,7 @@ screen_emu.elf: emu_stub.S screen_full.c $(DD) $(FONT)
 	$(CC) $(CFLAGS) $(DDFLAGS) $(LDFLAGS) -Wl,-Ttext=0xA8000000 -Wl,-e,_stub \
 	  emu_stub.S screen_full.c $(DD) -lgcc -o $@
 
-scan.elf checksum.elf regs.elf: %.elf: %.c
+scan.elf checksum.elf regs.elf usbprobe.elf fastload.elf: %.elf: %.c
 	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,-Ttext=0xA8080B00 -Wl,-e,_start $< -o $@
 
 %.bin: %.elf

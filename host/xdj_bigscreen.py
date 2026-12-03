@@ -47,9 +47,10 @@ MARGIN = 0x10000                # keep clear of the run's edges
 
 
 def host_sum(blob):
+    """payloads/checksum.c's hash: s = rotl(s, 5) + (w ^ i)."""
     s = 0
-    for i in range(0, len(blob), 4):
-        s = (s + struct.unpack_from('<I', blob, i)[0]) & 0xFFFFFFFF
+    for i, (w,) in enumerate(struct.iter_unpack('<I', blob)):
+        s = ((((s << 5) | (s >> 27)) & 0xFFFFFFFF) + (w ^ i)) & 0xFFFFFFFF
     return s
 
 
@@ -156,6 +157,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--run', action='store_true', help='talk to the deck (default: dry run)')
     ap.add_argument('--device')
+    ap.add_argument('--fast', action='store_true', help='upload with the RAM-resident fast loader (payloads/fastload.c, ~5 s instead of ~70 s)')
     ap.add_argument('--cached', action='store_true', help='run from the P1 alias with the I-cache and a write-through operand cache on (restored to off before returning)')
     ap.add_argument('--force', action='store_true', help='with --staging: skip the 0xAA free checks (stock RAM may be overwritten; checksum still gates the run; may need a power cycle)')
     ap.add_argument('--staging', help='fixed staging base (hex, physical); default: scan the deck')
@@ -218,7 +220,11 @@ def main():
 
         print(f'-- blast-upload {len(blob)} bytes --')
         t0 = time.monotonic()
-        shell.blast_write(uncached(staging), blob)
+        if a.fast:
+            from xdj_fastload import fast_upload        # 64 B/report loader, ~54 KB/s
+            fast_upload(shell, staging, blob)
+        else:
+            shell.blast_write(uncached(staging), blob)
         print(f'   {len(blob) // 4} words in {time.monotonic() - t0:.1f}s')
 
         bss_lo = (syms['__bss_start'] & 0x1FFFFFFF) & ~3
@@ -258,7 +264,10 @@ def main():
         print(f'   CPU held {ms(hold):.0f} ms  -> {n * 1000 / ms(hold):.1f} frames/s shown')
         rc, sa1, sa2, intr, tmo, waited = (shell.read_long(uncached(SCREEN_RES + 4 * i)) for i in range(5, 11))
         print(f'   LCDC as found: LDRCNTR {rc:#x}  LDSA1R {sa1:#010x}  LDSA1R_2 {sa2:#010x}  LDINTR {intr:#x}')
-        print(f'   vsync: {n - tmo} flips waited on LDINTR.VSS, {tmo} timed out;'
+        im, sm, ch, sor = (shell.read_long(uncached(SCREEN_RES + 4 * i)) for i in range(11, 15))
+        print(f'   vsync hunt (50 ms): LDINTR bits moving {im:#x} ({ch >> 16} changes),'
+              f' LDSR bits moving {sm:#x} ({ch & 0xFFFF} changes), LDSR seen {sor:#x}')
+        print(f'   vsync: {n - tmo} flips synced to the LDSR scan-line wrap, {tmo} timed out;'
               f' avg wait {ms(waited) / max(n, 1):.1f} ms')
         if n and 'dd_prof_res' in syms:
             pr = [shell.read_long(uncached(syms['dd_prof_res'] & 0x1FFFFFFF) + 4 * i) for i in range(12)]

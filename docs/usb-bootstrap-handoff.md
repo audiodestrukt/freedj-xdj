@@ -303,3 +303,40 @@ the P1 alias, `ocbwb` the profile before returning.
 
 The full redraw fits a 60 fps frame with room to spare. FreeDJ's own image
 must run cached (P1, caches on) -- the takeover loader keeps stock's CCR.
+
+## Fast loader (2026-12-02): ~54 KB/s, RAM-only
+
+`host/payloads/fastload.c` + `host/xdj_fastload.py`; `xdj_bigscreen.py --fast`.
+The 268 KB screen payload uploads in **4.9 s** (7.9 s including installing the
+loader over the slow path) instead of 68 s. Verified by hash on every upload.
+Nothing writes flash; the loader lives in the scratch gap only while it runs.
+
+How it works (probed with `host/xdj_usbprobe.py`, read-only):
+
+- The HID shell is the SH7724's own USB0 controller (0xA4D80000, function
+  mode, full speed). HID OUT endpoint 6 = **pipe 6** (interrupt, 64-byte
+  single buffer); stock's CPU reads it through **D1FIFO** (`D1FIFOSEL`
+  0x0806) on a pipe-6 BRDY interrupt. Replies go out on pipe 7 (EP7 IN).
+- The loader, entered through the GD redirect, masks interrupts (SR.IMASK=15)
+  and does stock's handler's job in a loop: wait pipe-6 BRDY, clear it, read
+  DTLN bytes from D1FIFO. The controller NAKs the host until the buffer is
+  read, so the host is paced for free (one 64-byte report per 1 ms frame).
+- Handover safety: after `GD` the host sends 150 harmless `?V` commands, then
+  one more, and requires that it gets **no** reply (the loader is consuming
+  the pipe) before sending the header and any data. If stock still answers,
+  it aborts with no data sent. On hardware the loader took the pipe before
+  stock read even one `?V` (151 skipped).
+- Data: header report {`FDLK` x2, dest, length}, then 64 data bytes per
+  report; the loader hashes what it stored (`checksum.c`'s position-sensitive
+  hash, which replaced the plain sum) and restores D1FIFOSEL, BRDYSTS and SR.
+
+A flash-resident loader was considered and rejected: reaching it after a
+reboot needs a patch to stock's command table or boot path in flash, i.e. a
+modified factory firmware, and gains nothing over re-uploading 568 bytes per
+boot (~0.5 s).
+
+Same session: the waveform view snaps to whole pixels and the beat ticks are
+placed in microseconds with floor division (`deck_draw.c`), for the smearing
+seen on the deck. The interrupted delta-upload experiment left checksum
+arguments in the scratch gap; every tool then saved/restored that residue
+faithfully until `xdj_bigscreen`'s 0xFF preflight caught it. Reset to filler.

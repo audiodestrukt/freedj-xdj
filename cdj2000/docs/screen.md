@@ -86,3 +86,8 @@ main board paces itself).
 ⚠ On a real deck the one-packet-at-a-time receive loses packets while
 the display draws, and the framebuffer swap isn't confirmed: see
 [blackfin-dma.md](blackfin-dma.md).
+
+The XDJ-1000MK2 has no Blackfin and no screen link: its SH7724 draws straight
+into DRAM framebuffers that its own LCDC scans out. How that reaches 60 fps
+on the real deck (caches, double buffering, scan-line vsync) is in
+[xdj-display.md](xdj-display.md).

@@ -36,6 +36,7 @@
 #define LDSA1R   (*(volatile uint32_t *)(LCDC + 0x430))
 #define LDSA1R_2 (*(volatile uint32_t *)(LCDC + 0x2430))
 #define LDINTR   (*(volatile uint32_t *)(LCDC + 0x468))
+#define LDSR     (*(volatile uint32_t *)(LCDC + 0x46C))
 #define LDRCNTR  (*(volatile uint32_t *)(LCDC + 0x478))
 #define FLIP_TIMEOUT 260417u                  /* 25 ms of TMU2 ticks */
 
@@ -107,6 +108,21 @@ __attribute__((section(".text.startup"))) void _start(void)   /* first in .text:
      * deck (never follows MRS). Bounded waits; stock's registers put back. */
     const uint32_t rc0 = LDRCNTR, sa1 = LDSA1R, sa2 = LDSA1R_2;
     R[5] = rc0; R[6] = sa1; R[7] = sa2; R[8] = LDINTR;
+    {   /* vsync hunt: ~50 ms (3 frames) of LDINTR / LDSR, nothing written */
+        uint32_t i_or = 0, i_and = ~0u, s_or = 0, s_and = ~0u, i_ch = 0, s_ch = 0;
+        uint32_t li = LDINTR, ls = LDSR;
+        const uint32_t h0 = TCNT2;
+        while (h0 - TCNT2 < 520833u) {
+            const uint32_t vi = LDINTR, vs = LDSR;
+            i_or |= vi; i_and &= vi; s_or |= vs; s_and &= vs;
+            if (vi != li) i_ch++;
+            if (vs != ls) s_ch++;
+            li = vi; ls = vs;
+        }
+        R[11] = i_or ^ i_and; R[12] = s_or ^ s_and;  /* bits that moved */
+        R[13] = (i_ch << 16) | (s_ch & 0xFFFF);      /* how often they moved */
+        R[14] = s_or;
+    }
     static const uint32_t fbs[2] = { 0x14600000u, 0x146BB800u };
     uint32_t rc = rc0, timeouts = 0, waited = 0;
     uint32_t front = ((rc0 & 2u) ? sa2 : sa1) == fbs[1];   /* index on screen */
@@ -121,10 +137,16 @@ __attribute__((section(".text.startup"))) void _start(void)   /* first in .text:
         total += dt; if (dt < lo) lo = dt; if (dt > hi) hi = dt;
         if (rc & 2u) LDSA1R = fbs[back]; else LDSA1R_2 = fbs[back];   /* the set not selected */
         rc ^= 2u; LDRCNTR = rc;
-        LDINTR = (LDINTR & ~0x7Fu) | (0x7Fu & ~0x02u);   /* clear VSS only */
+        /* vsync = the scan line in LDSR[24:16] wrapping to the top: the new
+         * register set latches at the frame start. (LDINTR's status bits are
+         * cleared by stock's frame-end handler before we can see them.) */
         const uint32_t w0 = TCNT2;
-        while (!(LDINTR & 0x02u))
+        for (uint32_t prev = (LDSR >> 16) & 0x1FFu;;) {
+            const uint32_t line = (LDSR >> 16) & 0x1FFu;
+            if (line < prev) break;
+            prev = line;
             if (w0 - TCNT2 > FLIP_TIMEOUT) { timeouts++; break; }
+        }
         waited += w0 - TCNT2;
         front = back;
         n++;
