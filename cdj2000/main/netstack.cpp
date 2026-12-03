@@ -10,6 +10,8 @@
 #include "board.h"
 #include "net.h"            // freedj-esp's net:: interface (p4/deck/main)
 #include <string.h>
+#include "tmu.h"
+#include "con.h"
 
 namespace {
 // ── E-DMAC + EtherC ──
@@ -141,6 +143,153 @@ void tcp_reset(const uint8_t *f, const uint8_t *ip, const uint8_t *t, int tlen)
     eth_send(o, 54);
 }
 
+
+// ── DHCP (RFC 2131), as a player does it ──
+// A link-local address is ours from the start (a cable straight to another
+// player, or the emulator's segment: no server anywhere). DHCP runs beside
+// it; once a server leases us an address it replaces the link-local one, and
+// the lease is renewed at half time. A NAK or a lease run out goes back to
+// link-local and starts over.
+enum class Dhcp : uint8_t { Discover, Request, Bound };
+Dhcp dhcp_state;
+uint32_t dhcp_xid, dhcp_offer, dhcp_server, dhcp_ll_ip;   // offered / server / our link-local (network order)
+uint32_t dhcp_next_us, dhcp_renew_us, dhcp_expire_us;     // tmu_us() times
+int dhcp_tries;
+uint32_t dhcp_retry_s;                                     // between renewals once due
+bool dhcp_have;                                            // a lease is in use
+
+void dhcp_send(uint8_t type)
+{
+    static uint8_t f[14 + 20 + 8 + 300];
+    memset(f, 0, sizeof f);
+    memcpy(f, kBcast, 6); memcpy(f + 6, our_mac, 6); put16(f + 12, 0x0800);
+    uint8_t *ip = f + 14, *u = ip + 20, *b = u + 8;
+    b[0] = 1; b[1] = 1; b[2] = 6;                               // BOOTREQUEST, Ethernet
+    memcpy(b + 4, &dhcp_xid, 4);
+    put16(b + 10, 0x8000);                                      // replies broadcast: we have no address to take them on
+    if (type == 3 && dhcp_have) memcpy(b + 12, &our_ip, 4);     // ciaddr while renewing
+    memcpy(b + 28, our_mac, 6);
+    uint8_t *o = b + 236;
+    *o++ = 99; *o++ = 130; *o++ = 83; *o++ = 99;                // the magic cookie
+    *o++ = 53; *o++ = 1; *o++ = type;
+    *o++ = 61; *o++ = 7; *o++ = 1; memcpy(o, our_mac, 6); o += 6;    // client id: hardware type and MAC
+    static const char host[] = BOARD_NAME;
+    *o++ = 12; *o++ = sizeof host - 1; memcpy(o, host, sizeof host - 1); o += sizeof host - 1;
+    if (type == 3 && !dhcp_have) {                              // selecting: the offer and its server
+        *o++ = 50; *o++ = 4; memcpy(o, &dhcp_offer, 4); o += 4;
+        *o++ = 54; *o++ = 4; memcpy(o, &dhcp_server, 4); o += 4;
+    }
+    *o++ = 55; *o++ = 3; *o++ = 1; *o++ = 3; *o++ = 51;         // ask for: mask, router, lease time
+    *o++ = 255;
+    int blen = static_cast<int>(o - b);
+    if (blen < 300) blen = 300;                                 // BOOTP's minimum
+    put16(u, 68); put16(u + 2, 67); put16(u + 4, static_cast<uint16_t>(8 + blen)); put16(u + 6, 0);
+    ip[0] = 0x45; put16(ip + 2, static_cast<uint16_t>(20 + 8 + blen)); ip[8] = 64; ip[9] = 17;
+    if (dhcp_have) memcpy(ip + 12, &our_ip, 4);                 // else 0.0.0.0
+    memset(ip + 16, 0xff, 4);
+    put16(ip + 10, csum(ip, 20));
+    eth_send(f, 14 + 20 + 8 + blen);
+}
+
+void dhcp_start(uint32_t now)
+{
+    dhcp_state = Dhcp::Discover;
+    dhcp_xid = now ^ (static_cast<uint32_t>(our_mac[4]) << 24 | static_cast<uint32_t>(our_mac[5]) << 16);
+    dhcp_tries = 0;
+    dhcp_next_us = now;
+}
+
+void dhcp_drop()                                                // back to link-local
+{
+    if (dhcp_have) con_printf("dhcp: lease gone, back to link-local\n");
+    dhcp_have = false;
+    our_ip = dhcp_ll_ip;
+    const uint8_t m[4] = {255, 255, 0, 0};
+    memcpy(&our_mask, m, 4);
+    arp_send(1, kBcast, our_ip);
+}
+
+void dhcp_in(const uint8_t *b, int n)
+{
+    if (n < 240 || b[0] != 2 || memcmp(b + 4, &dhcp_xid, 4) || memcmp(b + 28, our_mac, 6)) return;
+    if (b[236] != 99 || b[237] != 130 || b[238] != 83 || b[239] != 99) return;
+    uint8_t type = 0;
+    uint32_t mask = 0, server = 0, lease = 0;
+    for (int i = 240; i < n && b[i] != 255;) {
+        if (b[i] == 0) { i++; continue; }
+        if (i + 1 >= n || i + 2 + b[i + 1] > n) break;
+        const uint8_t opt = b[i], len = b[i + 1];
+        const uint8_t *v = b + i + 2;
+        if (opt == 53 && len >= 1) type = v[0];
+        else if (opt == 1 && len >= 4) memcpy(&mask, v, 4);
+        else if (opt == 54 && len >= 4) memcpy(&server, v, 4);
+        else if (opt == 51 && len >= 4) lease = static_cast<uint32_t>(v[0]) << 24 | v[1] << 16 | v[2] << 8 | v[3];
+        i += 2 + len;
+    }
+    const uint32_t now = tmu_us();
+    if (type == 2 && dhcp_state == Dhcp::Discover) {            // OFFER: take the first
+        memcpy(&dhcp_offer, b + 16, 4);
+        dhcp_server = server;
+        dhcp_state = Dhcp::Request;
+        dhcp_tries = 0;
+        dhcp_next_us = now;
+    } else if (type == 5 && dhcp_state != Dhcp::Discover) {     // ACK
+        uint32_t yi; memcpy(&yi, b + 16, 4);
+        if (!yi) return;
+        const bool news = !dhcp_have || yi != our_ip;
+        our_ip = yi;
+        if (mask) our_mask = mask;
+        else { const uint8_t m[4] = {255, 255, 255, 0}; memcpy(&our_mask, m, 4); }
+        if (server) dhcp_server = server;
+        dhcp_have = true;
+        dhcp_state = Dhcp::Bound;
+        if (!lease) lease = 3600;
+        // tmu_us() wraps at ~71 min, so both times stay within ~45 min:
+        // renewing early is harmless, and the lease is only given up early
+        // if the server has also stopped answering.
+        const uint32_t renew = lease / 2 < 1800 ? lease / 2 : 1800;
+        const uint32_t expire = lease < renew + 900 ? lease : renew + 900;
+        dhcp_renew_us = now + renew * 1000000u;
+        dhcp_expire_us = now + expire * 1000000u;
+        dhcp_retry_s = (expire - renew) / 4 ? ((expire - renew) / 4 < 30 ? (expire - renew) / 4 : 30) : 1;
+        dhcp_tries = 0;
+        if (news) {
+            const uint8_t *a = reinterpret_cast<const uint8_t *>(&our_ip), *m = reinterpret_cast<const uint8_t *>(&our_mask);
+            con_printf("dhcp: %u.%u.%u.%u/%u.%u.%u.%u, lease %u s\n", a[0], a[1], a[2], a[3], m[0], m[1], m[2], m[3], static_cast<unsigned>(lease));
+            arp_send(1, kBcast, our_ip);                        // announce it (gratuitous ARP)
+        }
+    } else if (type == 6 && dhcp_state != Dhcp::Discover) {     // NAK
+        con_printf("dhcp: refused\n");
+        dhcp_drop();
+        dhcp_start(now);
+    }
+}
+
+void dhcp_tick()
+{
+    const uint32_t now = tmu_us();
+    switch (dhcp_state) {
+    case Dhcp::Discover:
+    case Dhcp::Request:
+        if (static_cast<int32_t>(now - dhcp_next_us) < 0) return;
+        if (dhcp_state == Dhcp::Request && dhcp_tries >= 4) { dhcp_start(now); return; }   // no ACK: from the top
+        dhcp_send(dhcp_state == Dhcp::Discover ? 1 : 3);
+        dhcp_tries++;
+        // 2, 4, 8, then every 16 s while discovering; 2 s between requests.
+        dhcp_next_us = now + (dhcp_state == Dhcp::Request ? 2u : (dhcp_tries < 4 ? 1u << dhcp_tries : 16u)) * 1000000u;
+        return;
+    case Dhcp::Bound:
+        if (static_cast<int32_t>(now - dhcp_expire_us) >= 0) {  // the server never answered our renewals
+            dhcp_drop();
+            dhcp_start(now);
+        } else if (static_cast<int32_t>(now - dhcp_renew_us) >= 0) {
+            dhcp_send(3);                                       // renew (ciaddr set, broadcast)
+            dhcp_renew_us = now + dhcp_retry_s * 1000000u;      // and again until an ACK moves it on
+        }
+        return;
+    }
+}
+
 void frame_in(const uint8_t *f, int len)
 {
     if (len < 14) return;
@@ -156,6 +305,10 @@ void frame_in(const uint8_t *f, int len)
     const int ihl = (ip[0] & 15) * 4, tot = be16(ip + 2);
     if ((ip[0] >> 4) != 4 || tot > len - 14 || (be16(ip + 6) & 0x3FFF)) return;   // no fragments
     arp_learn(ld32(ip + 12), f + 6);
+    if (ip[9] == 17 && tot - ihl >= 8 && be16(ip + ihl + 2) == 68 && be16(ip + ihl) == 67) {   // DHCP, server to client
+        dhcp_in(ip + ihl + 8, tot - ihl - 8);
+        return;
+    }
     if (ip[9] == 17) udp_in(ip, ip + ihl, tot - ihl);
     if (ip[9] == 6) tcp_reset(f, ip, ip + ihl, tot - ihl);
 }
@@ -182,6 +335,7 @@ extern "C" void net_init(const uint8_t mac_in[6])
     // cable with no DHCP server ends up with. ⚠ No probe for a clash yet.
     const uint8_t a[4] = {169, 254, static_cast<uint8_t>(mac[4] ? mac[4] : 1), static_cast<uint8_t>(mac[5] ? mac[5] : 1)};
     memcpy(&our_ip, a, 4);
+    dhcp_ll_ip = our_ip;
     const uint8_t m[4] = {255, 255, 0, 0};
     memcpy(&our_mask, m, 4);
 
@@ -205,6 +359,7 @@ extern "C" void net_init(const uint8_t mac_in[6])
     reg(ECMR) = BOARD_ETH_ECMR;                         // board.h: speed and duplex as the PHY has them
     reg(EDRRR) = 1;
     arp_send(1, kBcast, our_ip);                        // announce our address (gratuitous ARP)
+    dhcp_start(tmu_us());                               // and ask for a lease beside it
 }
 
 extern "C" void net_poll(void)
@@ -219,6 +374,7 @@ extern "C" void net_poll(void)
     }
     reg(EESR) = 0xFFFFFFFFu;
     reg(EDRRR) = 1;
+    dhcp_tick();
 }
 
 extern "C" int udp_open(void)
