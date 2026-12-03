@@ -14,6 +14,7 @@ pull, not a snap).
 import os, re, select, shutil, socket, struct, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fatimage import make_image, anlz
+from panel_keys import key_msg
 from test_link import (QEMU, Segment, OUR_MAC, OUR_IP, PEER_MAC, PEER_IP, MAGIC, MACHINE,
                        IMAGE, STATUS, BEAT, udp_frame, dsp_idle_env)
 
@@ -38,7 +39,7 @@ def main(image):
     make_image(stick, {path: data, "/PIONEER/USBANLZ/P001/00000001/ANLZ0000.DAT": anlz(path, 120.0, beats=200)})
     seg = Segment()
     keys = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); keys.bind(("127.0.0.1", 0)); kport = keys.getsockname()[1]; keys.close()
-    env = dict(os.environ, CDJ_DSP_AUDIO="1", CDJ_PANEL_KEYSOCK=str(kport), **dsp_idle_env())
+    env = dict(os.environ, CDJ_DSP_AUDIO="1", CDJ_PANEL_KEYSOCK=str(kport), CDJ_TOUCH="1", **dsp_idle_env())
     p = subprocess.Popen([QEMU, "-M", MACHINE, "-kernel", image, "-display", "none", "-monitor", "none",
                           "-serial", "stdio", "-serial", "null", "-audio", "none",
                           "-netdev", f"socket,id=djlink,mcast={seg.group}:{seg.port},localaddr=127.0.0.1",
@@ -134,7 +135,7 @@ def main(image):
         check("PLAY plays", wait_for(r"deck: play at 0 ms", 5))
         beats.clear(); pump(8)
         grade("not synced, plays its own 120 BPM", 0.0, 500.0)      # master present, SYNC off: unchanged
-        key("0x11:0x04:200")
+        key(key_msg("sync", 200))
         check("SYNC engages", wait_for(r"deck: sync on", 3))
         pump(4)                                                     # let tempo + phase converge
         beats.clear(); mb0 = len(mbeats); pump(8)

@@ -6,6 +6,7 @@
 #include "scif.h"
 #include "tmu.h"
 #include "panel.h"
+#include "hid.h"
 #include "coop.h"
 #include "con.h"
 #include "net_hw.h"
@@ -27,14 +28,20 @@
 #include <vector>
 
 namespace {
-void print_event(const cdj::PanelDecoder::Out &o)
+void print_event(const hid::Out &o)
 {
-    if (o.ev.type == deck::Type::None) { con_printf("panel: key 0x%02x/0x%02x %s\n", o.raw_off, o.raw_mask, o.ev.pressed ? "down" : "up"); return; }
+    if (o.ev.type == deck::Type::None) {
+        if (o.ctl != hid::Ctl::None) con_printf("panel: %s %s (no deck event yet)\n", hid::name(o.ctl), o.ev.pressed ? "down" : "up");
+        else con_printf("panel: key 0x%02x/0x%02x %s\n", o.raw_off, o.raw_mask, o.ev.pressed ? "down" : "up");
+        return;
+    }
     switch (o.ev.type) {
     case deck::Type::Jog: case deck::Type::Browse:
         con_printf("panel: %s %d\n", deck::typeName(o.ev.type), o.ev.delta); break;
     case deck::Type::TempoFader:
         con_printf("panel: tempo %d/1000\n", static_cast<int>(o.ev.position * 1000.0f)); break;
+    case deck::Type::Touch:
+        con_printf("panel: touch %s %d,%d\n", o.ev.pressed ? "down" : "up", o.ev.delta, static_cast<int>(o.ev.position)); break;
     default:
         con_printf("panel: %s %s%s\n", deck::typeName(o.ev.type), o.ev.pressed ? "down" : "up", o.ev.delta ? (o.ev.delta > 0 ? " +" : " -") : "");
     }
@@ -94,9 +101,11 @@ extern "C" int main()
         }
     }
 
-    cdj::Frame lamps = cdj::idle_frame(), report;
-    cdj::PanelDecoder decoder;
-    cdj::PanelDecoder::Out ev[16];
+    const hid::Map &hmap = hid::board_map();
+    cdj::Frame lamps, report;
+    hid::idle_frame(hmap, lamps.b, cdj::kPayload);
+    hid::Controls controls(hmap);
+    hid::Out ev[16];
     bool linked = false;
     uint32_t bad = 0, next = tmu_us();
     int64_t next_summary = tmu_us64() + 5000000;
@@ -107,19 +116,20 @@ extern "C" int main()
     for (;;) {
         t_stage = tmu_us();
         const engine::Lamps l = engine::lamps();
-        cdj::set_lamp(lamps, cdj::kLampPlay, l.play);
-        cdj::set_lamp(lamps, cdj::kLampCue, l.cue);
-        cdj::set_lamp(lamps, cdj::kLampLoopIn, l.loop_in);
-        cdj::set_lamp(lamps, cdj::kLampLoopOut, l.loop_out);
-        cdj::set_lamp(lamps, cdj::kLampReloop, l.reloop);
-        cdj::set_lamp(lamps, cdj::kLampMasterTempo, l.master_tempo);
-        cdj::set_lamp(lamps, cdj::kLampTempoReset, l.tempo_reset);
-        cdj::set_lamp(lamps, cdj::kLampQuantize, true);     // FreeDJ quantizes (Utility default)
+        const hid::Lamps &lm = hmap.lamps;
+        hid::set_lamp(lamps.b, lm.play, l.play);
+        hid::set_lamp(lamps.b, lm.cue, l.cue);
+        hid::set_lamp(lamps.b, lm.loop_in, l.loop_in);
+        hid::set_lamp(lamps.b, lm.loop_out, l.loop_out);
+        hid::set_lamp(lamps.b, lm.reloop, l.reloop);
+        hid::set_lamp(lamps.b, lm.master_tempo, l.master_tempo);
+        hid::set_lamp(lamps.b, lm.tempo_reset, l.tempo_reset);
+        hid::set_lamp(lamps.b, lm.quantize, true);          // FreeDJ quantizes (Utility default)
         if (!cdj::panel_ready()) {
             // the panel is still busy with the last frame: come back next pass
         } else if (cdj::panel_exchange(lamps, report)) {
             if (!linked) { linked = true; con_printf("panel: link up\n"); }
-            const int n = decoder.feed(report, ev, 16);
+            const int n = controls.feed(report.b, cdj::kPayload, static_cast<uint32_t>(tmu_us64() / 1000), ev, 16);
             for (int i = 0; i < n; i++) {
                 print_event(ev[i]);
                 const deck::Event &e = ev[i].ev;

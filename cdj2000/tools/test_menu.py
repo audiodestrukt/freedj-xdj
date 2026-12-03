@@ -11,9 +11,11 @@ import os, re, socket, struct, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fatimage import make_image, anlz
 from test_link import QEMU, MACHINE, IMAGE, dsp_idle_env
+from panel_keys import key_msg
 
 W, H = 800, 480
-Y0, RH = 48, 34
+# The list rows: the XDJ skin's band (common/xdj_skin.h: y 102, 28 px rows), the CDJ-2000's overlay.
+Y0, RH = (102, 28) if MACHINE == "xdj1000mk2" else (48, 34)
 
 
 def wav():
@@ -93,7 +95,7 @@ def main(image):
     try:
         check("the track loads", bool(wait_for(r"deck: loaded M\.wav", 25)))
         # MENU opens the Utility overlay.
-        send("0x14:0x08:120")
+        send(key_msg("menu"))
         check("MENU opens the Utility overlay", bool(wait_for(r"menu: open", 4)))
         m = dump("menu")
         check("the settings list is drawn", bright(m, Y0, Y0 + 4 * RH) > 300, f"{bright(m, Y0, Y0 + 4 * RH)} text px")
@@ -105,12 +107,12 @@ def main(image):
         tap(1, r"menu: auto cue off"); check("tapping AUTO CUE toggles it off", bool(wait_for(r"menu: auto cue off", 3)))
         tap(2, r"menu: time elapsed"); check("tapping TIME switches to elapsed", bool(wait_for(r"menu: time elapsed", 3)))
         # Close the overlay; the deck returns, now showing elapsed TIME (wired).
-        send("0x14:0x08:120")
+        send(key_msg("menu"))
         check("MENU closes the overlay", bool(wait_for(r"menu: closed", 3)))
         d = dump("deck_time")
         # Reopen and close with BACK too.
-        send("0x14:0x08:120"); wait_for(r"menu: open", 3)
-        send("0x14:0x10:120")
+        send(key_msg("menu")); wait_for(r"menu: open", 3)
+        send(key_msg("back"))
         check("BACK also closes the overlay", bool(wait_for(r"menu: closed", 3)))
         check("no fault", "fatal" not in out[0] and "BL-masked" not in open("build/test_menu.qemu.log").read())
     finally:

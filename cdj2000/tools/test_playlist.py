@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fatimage import make_image, anlz
 from pdbimage import export_pdb
 from test_link import QEMU, MACHINE, IMAGE, dsp_idle_env
+from panel_keys import key_msg
 
 W, H = 800, 480
 Y0, RH = 102, 28      # the XDJ skin's list rows (common/xdj_skin.h)
@@ -79,7 +80,7 @@ def main(image):
         for _ in range(4):
             send(f"400:{row_y(r)}:400:tap"); pump(0.5)
             if until is None or re.search(until, out[0]): return
-    def back(): send("0x14:0x10:120")
+    def back(): send(key_msg("back"))
     mons = socket.socket(socket.AF_UNIX)
     for _ in range(50):
         try: mons.connect(mon); break

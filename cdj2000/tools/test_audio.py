@@ -170,7 +170,7 @@ def main(image):
             # Playing again, then the emulator stopped and its DSP RAM dumped:
             # what the DAC is fed must be the track, from where it is.
             key("0x04:0x80:0:lvl")                   # the slider back to the middle: 0 %, nothing stretched
-            check("the tempo slider back at 0.00 %", wait_for(r"deck: [^\n]*[ +]0\.00 %", 8) is not None)
+            check("the tempo slider back at 0.00 %", wait_for(r"panel: tempo 500/1000", 8) is not None)
             key("0x10:0x01:200")
             check("PLAY from the cue plays", wait_for(r"deck: play at 0 ms", 5) is not None)
             start = len(out[0])

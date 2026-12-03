@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fatimage import make_image, anlz
 
 from test_link import QEMU, MACHINE, IMAGE
+from panel_keys import key_msg
 
 # Lamp (byte, mask) in the main board's frame, per deck (main/panel.h).
 if MACHINE == "cdj2000":
@@ -97,7 +98,7 @@ def main(image):
         check("and lights PLAY, CUE goes dark", rig.lamp(*PLAY, True) and rig.lamp(*CUE, False))
         rig.send("0x10:0x02:200")
         check("CUE press is a cue event and stops it", rig.expect(r"panel: cue down") and rig.lamp(*PLAY, False))
-        rig.send("0x13:0x40:200")
+        rig.send(key_msg("mt", 200, MACHINE))
         check("MASTER TEMPO toggles its lamp", rig.expect(r"panel: key lock down") and rig.lamp(*MT, True))
         rig.send("0x04:0x90:0:lvl")
         check("tempo slider up 1/16 of its travel", rig.expect(r"panel: tempo 562/1000"))
@@ -105,13 +106,24 @@ def main(image):
         check("select knob 3 clicks is browse 3", rig.expect(r"panel: browse 3\b"))
         rig.send("0x09:0x50:0:lvl")
         check("jog counter +80 is jog 80", rig.expect(r"panel: jog 80\b"))
-        rig.send("0x14:0x01:200")
-        check("a key with no deck event yet (BROWSE) comes back raw", rig.expect(r"panel: key 0x14/0x01 down"))
+        if MACHINE == "cdj2000":
+            rig.send("0x14:0x01:200")
+            check("a key the map doesn't name (BROWSE) comes back raw", rig.expect(r"panel: key 0x14/0x01 down"))
+        else:
+            rig.send("0x14:0x01:200")
+            check("a named key with no deck event yet (VINYL, 20.0) says so", rig.expect(r"panel: vinyl down \(no deck event yet\)"))
+            rig.send("0x11:0x02:200")
+            check("a bit the map doesn't name comes back raw", rig.expect(r"panel: key 0x11/0x02 down"))
         if MACHINE == "cdj2000":
             rig.send("0x0F:0x02:0:hold")
             check("DIRECTION lever to REV is reverse", rig.expect(r"panel: reverse down"))
-        else:   # the XDJ model holds its lever at FWD (the bit set) in every frame: REV can't be sent
-            check("the DIRECTION lever reads FWD: the deck never went into reverse", "panel: reverse" not in rig.out)
+        else:   # no lever: the REV key (16.7) toggles reverse
+            check("no reverse before REV is pressed", "panel: reverse" not in rig.out)
+            rig.send(key_msg("rev", 200, MACHINE))
+            check("REV key is reverse on", rig.expect(r"panel: reverse down"))
+            rig.pump(0.5)                        # the key let go before the second press
+            rig.send(key_msg("rev", 200, MACHINE))
+            check("and again, reverse off", rig.expect(r"panel: reverse up"))
         check("every exchange answered", "no answer" not in rig.out)
     finally:
         rig.close()

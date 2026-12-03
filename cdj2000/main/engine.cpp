@@ -484,7 +484,11 @@ void apply(const deck::Event &e)
         break;
     case Type::LoopOut:
         if (!e.pressed || !d.loaded) break;
-        if (d.loopInSet && snap(d.pos) > d.loopIn) { setLoop(d.loopIn, snap(d.pos), 0); d.loopInSet = false; }
+        if (d.loopInSet && snap(d.pos) > d.loopIn) {
+            const double out = snap(d.pos);
+            setLoop(d.loopIn, out, 0); d.loopInSet = false;
+            con_printf("deck: loop %u..%u ms\n", static_cast<unsigned>(d.loopIn * 1000.0 / rate()), static_cast<unsigned>(out * 1000.0 / rate()));
+        }
         break;
     case Type::ReloopExit:
         if (!e.pressed || !d.loaded) break;

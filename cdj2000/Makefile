@@ -54,7 +54,7 @@ EXTRA   :=
 else
 $(error BOARD is cdj2000 or xdj1000mk2)
 endif
-OBJS    := $(B)/start.o $(B)/main.o $(B)/scif.o $(B)/tmu.o $(B)/libc.o $(B)/printf.o $(B)/panel.o \
+OBJS    := $(B)/start.o $(B)/main.o $(B)/scif.o $(B)/tmu.o $(B)/libc.o $(B)/printf.o $(B)/panel.o $(B)/hid.o \
            $(B)/coop.o $(B)/coop_switch.o $(B)/netstack.o $(B)/usb.o $(B)/fat.o $(B)/files.o $(B)/runtime.o \
            $(BOARD_OBJS) $(B)/engine.o \
            $(B)/stream.o $(B)/wsola.o $(B)/mp3.o $(B)/mpeg_pow43.o \
@@ -111,7 +111,7 @@ ifneq ($(B),build)
 $(B)/font.h: tools/font.py Makefile | $(B)
 	python3 tools/font.py $@ 1.7 xdj
 endif
-.PHONY: FORCE
+.PHONY: test-hid FORCE
 FORCE:
 # Rebuild deck_draw.o whenever SQ flips (the two variants share one object path).
 $(B)/sq.stamp: FORCE | $(B)
@@ -159,13 +159,17 @@ image:
 	docker build -t $(C6X_IMG) -f tools/Dockerfile.c6x tools
 	docker build -t $(BFIN_IMG) -f tools/Dockerfile.bfin tools
 
+# The shared control layer (main/hid.cpp) on the host, both boards' maps.
+test-hid:
+	mkdir -p build && g++ -std=c++17 -O1 -Wall -Wextra -Imain -I../src tools/test_hid.cpp main/hid.cpp ../src/deck_event.cpp -o build/test_hid && build/test_hid
+
 emu: $(B)/main.bin build/gui.flash
 	tools/run_emu.sh $(B)/main.bin
 
 # The CDJ-2000 runs every test; the XDJ-1000MK2 all but the Blackfin's splash
 # (it has no display processor: the main board draws its screen).
 ifeq ($(BOARD),cdj2000)
-test: $(B)/main.bin build/gui.flash
+test: $(B)/main.bin build/gui.flash test-hid
 	python3 tools/test_splash.py $(B)/main.bin
 	python3 tools/test_panel.py $(B)/main.bin
 	python3 tools/test_link.py $(B)/main.bin
@@ -183,7 +187,7 @@ test: $(B)/main.bin build/gui.flash
 	python3 tools/test_nfs.py $(B)/main.bin
 	python3 tools/test_nfs_freedj.py $(B)/main.bin
 else
-test: $(B)/main.bin
+test: $(B)/main.bin test-hid
 	BOARD=$(BOARD) python3 tools/test_panel.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_audio.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_link.py $(B)/main.bin
