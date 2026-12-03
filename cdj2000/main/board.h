@@ -13,6 +13,14 @@
 #define BOARD_HEAP_TOP      0x96F00000      /* the two framebuffers above it (main/screen_lcdc.cpp) */
 #define BOARD_ETH_BASE      0xA4600000u     /* the SH7724's EtherC/E-DMAC (RMII) */
 #define BOARD_ETH_LMON_LOW  0               /* PSR.LMON reads 1 with a cable in */
+/* As stock sets it up (read off a running deck, 2026-12-03): ECMR RE | TE |
+ * RTM (bit 4: 100 Mbit/s), half duplex -- the PHY (RTL8201, 001C:C852) is
+ * strapped to 100 Mbit/s half duplex with no autonegotiation; 2 KB FIFOs
+ * each way (FDR 0x707, the soft reset leaves 0); frames up to 1518. */
+#define BOARD_ETH_ECMR      0x00000070u
+#define BOARD_ETH_FDR       0x00000707u
+#define BOARD_ETH_RFLR      0x000005EEu
+#define BOARD_ETH_KEEP_MAC  1               /* stock leaves the unit's own MAC in MAHR/MALR */
 #define BOARD_USB_BASE      0xA4D90000u     /* the second USB block: the stick port */
 #define BOARD_PANEL_FRAME   32              /* the panel CPU's frame, sync 0x8F last */
 #define BOARD_HAS_DSP       1               /* a C6747: dsp/audio_c6747.s, booted through its host port */
@@ -29,6 +37,8 @@
 #define BOARD_HEAP_TOP      0xA7F00000
 #define BOARD_ETH_BASE      0xFEF00000u
 #define BOARD_ETH_LMON_LOW  1               /* PSR.LMON reads 0 with a cable in on the SH7763 boards */
+#define BOARD_ETH_ECMR      0x00000062u     /* RE | TE | full duplex */
+#define BOARD_ETH_KEEP_MAC  0
 #define BOARD_USB_BASE      0xFE400000u
 #define BOARD_PANEL_FRAME   24
 #define BOARD_HAS_DSP       1

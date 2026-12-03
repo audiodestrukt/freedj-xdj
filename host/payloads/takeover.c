@@ -35,8 +35,13 @@ __attribute__((section(".text.startup"), noreturn)) void _start(void)
 
     *(volatile uint16_t *)0xFE008060u = 0;                 /* DMAC0 DMAOR: stop */
     *(volatile uint16_t *)0xFDC08060u = 0;                 /* DMAC1 DMAOR: stop */
+    /* The reset clears the MAC registers too: keep the unit's own MAC (stock
+     * set it) for FreeDJ's netstack to pick up (board.h BOARD_ETH_KEEP_MAC). */
+    const uint32_t mahr = *(volatile uint32_t *)0xA46001C0u, malr = *(volatile uint32_t *)0xA46001C8u;
     *(volatile uint32_t *)0xA4600000u = 1;                 /* E-DMAC EDMR: software reset */
     for (volatile int i = 0; i < 10000; i++) {}
+    *(volatile uint32_t *)0xA46001C0u = mahr;
+    *(volatile uint32_t *)0xA46001C8u = malr;
 
     *(volatile uint32_t *)0xFF00001Cu = 0x00000808u;       /* CCR: ICI|OCI, caches off (we run from P2) */
     __asm__ volatile("nop;nop;nop;nop;nop;nop;nop;nop" ::: "memory");

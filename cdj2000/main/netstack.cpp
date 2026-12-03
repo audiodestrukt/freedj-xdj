@@ -16,7 +16,8 @@ namespace {
 constexpr uint32_t kEth = BOARD_ETH_BASE;
 inline volatile uint32_t &reg(uint32_t o) { return *reinterpret_cast<volatile uint32_t *>(kEth + o); }
 constexpr uint32_t EDMR = 0x000, EDTRR = 0x008, EDRRR = 0x010, TDLAR = 0x018, RDLAR = 0x020, EESR = 0x028,
-                   RMCR = 0x058, ECMR = 0x100, ECSR = 0x110, PSR = 0x128, MAHR = 0x1C0, MALR = 0x1C8;
+                   FDR = 0x050, RMCR = 0x058, ECMR = 0x100, RFLR = 0x108, ECSR = 0x110, PSR = 0x128,
+                   MAHR = 0x1C0, MALR = 0x1C8;
 constexpr uint32_t ACT = 0x80000000u, DLE = 0x40000000u, FP1 = 0x20000000u, FP0 = 0x10000000u;
 constexpr int kTx = 8, kRx = 16, kBuf = 1536;
 struct alignas(16) Desc { volatile uint32_t d0, d1, d2, pad; };
@@ -160,8 +161,22 @@ void frame_in(const uint8_t *f, int len)
 }
 } // namespace
 
-extern "C" void net_init(const uint8_t mac[6])
+extern "C" void net_init(const uint8_t mac_in[6])
 {
+    // The unit's own MAC, where the firmware before us left it in the
+    // controller (the XDJ after a takeover); else the one we were given.
+    uint8_t mac[6];
+    memcpy(mac, mac_in, 6);
+#if BOARD_ETH_KEEP_MAC
+    {
+        const uint32_t h = reg(MAHR), l = reg(MALR) & 0xFFFF;
+        if ((h || l) && h != 0xFFFFFFFFu && !(h & 0x01000000u)) {      // set, and not multicast
+            const uint8_t m[6] = {static_cast<uint8_t>(h >> 24), static_cast<uint8_t>(h >> 16), static_cast<uint8_t>(h >> 8),
+                                  static_cast<uint8_t>(h), static_cast<uint8_t>(l >> 8), static_cast<uint8_t>(l)};
+            memcpy(mac, m, 6);
+        }
+    }
+#endif
     memcpy(our_mac, mac, 6);
     // A link-local address from the MAC (RFC 3927's range), as a player on a
     // cable with no DHCP server ends up with. ⚠ No probe for a clash yet.
@@ -179,11 +194,15 @@ extern "C" void net_init(const uint8_t mac[6])
     reg(TDLAR) = phys(txd);
     reg(RDLAR) = phys(rxd);
     reg(RMCR) = 1;                                      // keep receiving after each frame
+#ifdef BOARD_ETH_FDR
+    reg(FDR) = BOARD_ETH_FDR;                           // FIFO sizes: the reset leaves them at their smallest
+    reg(RFLR) = BOARD_ETH_RFLR;
+#endif
     reg(MAHR) = static_cast<uint32_t>(mac[0]) << 24 | mac[1] << 16 | mac[2] << 8 | mac[3];
     reg(MALR) = static_cast<uint32_t>(mac[4]) << 8 | mac[5];
     reg(EESR) = 0xFFFFFFFFu;
     reg(ECSR) = 0xFFFFFFFFu;
-    reg(ECMR) = 0x00000062;                             // RE | TE | full duplex
+    reg(ECMR) = BOARD_ETH_ECMR;                         // board.h: speed and duplex as the PHY has them
     reg(EDRRR) = 1;
     arp_send(1, kBcast, our_ip);                        // announce our address (gratuitous ARP)
 }
