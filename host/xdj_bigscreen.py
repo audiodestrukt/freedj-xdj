@@ -57,10 +57,17 @@ def padded(data):
     return data + b'\x00' * (-len(data) % 4)
 
 
+CACHED = False                  # --cached: link + enter at the P1 alias, caches on for the run
+
+
+def entry_of(staging):
+    return (staging & 0x1FFFFFFF) | 0x80000000 if CACHED else uncached(staging)
+
+
 def make(*targets, staging=None):
     cmd = ['make', '-s', '-C', PAYLOADS, *targets]
     if staging is not None:
-        cmd.append(f'STAGING={staging:#x}')
+        cmd += [f'STAGING={staging:#x}', f'CACHED={int(CACHED)}']
     subprocess.run(cmd, check=True)
 
 
@@ -79,7 +86,7 @@ def build_screen(staging):
     make('screen_full.bin', staging=staging)
     syms = symbols('screen_full.elf')
     blob = padded(open(os.path.join(PAYLOADS, 'screen_full.bin'), 'rb').read())
-    base = uncached(staging)
+    base = entry_of(staging)
     if syms['_start'] != base:
         raise RuntimeError(f'_start {syms["_start"]:#x} is not the staging base {base:#x}')
     return blob, syms
@@ -149,6 +156,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--run', action='store_true', help='talk to the deck (default: dry run)')
     ap.add_argument('--device')
+    ap.add_argument('--cached', action='store_true', help='run from the P1 alias with the I-cache and a write-through operand cache on (restored to off before returning)')
     ap.add_argument('--force', action='store_true', help='with --staging: skip the 0xAA free checks (stock RAM may be overwritten; checksum still gates the run; may need a power cycle)')
     ap.add_argument('--staging', help='fixed staging base (hex, physical); default: scan the deck')
     ap.add_argument('--scan-lo', default='0x0A000000')
@@ -157,6 +165,8 @@ def main():
     ap.add_argument('--frames', type=int, default=60)
     ap.add_argument('--budget-ms', type=int, default=1500, help='cap on the screen hold')
     a = ap.parse_args()
+    global CACHED
+    CACHED = a.cached
 
     make('scan.bin', 'checksum.bin')
     scan_code = padded(open(os.path.join(PAYLOADS, 'scan.bin'), 'rb').read())
@@ -234,7 +244,7 @@ def main():
         shell.write_long(uncached(PARAMS + 0), a.frames)
         shell.write_long(uncached(PARAMS + 4), int(a.budget_ms * TICKS_PER_MS))
         shell.write_long(uncached(SCREEN_MBOX), SENTINEL)
-        hook_run(shell, uncached(staging), timeout=10 + a.budget_ms / 1000)
+        hook_run(shell, entry_of(staging), timeout=10 + a.budget_ms / 1000)
         done = shell.read_long(uncached(SCREEN_MBOX))
         if done != MAGIC:
             raise RuntimeError(f'mailbox {done:#010x}: the screen payload did not complete')
@@ -246,6 +256,15 @@ def main():
             print(f'   dd_draw per frame: avg {avg:.1f} ms  min {ms(lo):.1f}  max {ms(hi):.1f}'
                   f'  -> {1000 / avg:.1f} fps')
         print(f'   CPU held {ms(hold):.0f} ms')
+        if n and 'dd_prof_res' in syms:
+            pr = [shell.read_long(uncached(syms['dd_prof_res'] & 0x1FFFFFFF) + 4 * i) for i in range(12)]
+            names = ['', 'top bar', 'wave background fill', 'wave columns', 'grid / cue / hot cues',
+                     'gap fill', 'overview', 'gap fill', 'info row']
+            print('\n-- profile, per frame --')
+            for i in range(1, 9):
+                print(f'   {i} {names[i]:<24} {ms(pr[i]) / n:7.2f} ms  {100 * pr[i] / total:5.1f}%')
+            print(f'   (of which inside text(): {ms(pr[9]) / n:.2f} ms, {pr[10] // n} calls,'
+                  f' {pr[11] // n} blend() calls per frame)')
         return 0
     finally:
         print('\n-- restore scratch gap + GD --')

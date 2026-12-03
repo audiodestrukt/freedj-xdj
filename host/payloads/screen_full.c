@@ -34,6 +34,14 @@
 
 #define PEAKS_N 41400u                    /* 120 s at 128 frames a peak */
 static uint8_t peaks[PEAKS_N];
+
+/* Profile (deck_draw.c with -DDD_PROF), summed over every frame; the host
+ * reads it back by symbol. [1..8] ticks for stage n (mark n-1 -> n):
+ * 1 top bar, 2 wave background fill, 3 wave columns, 4 grid/cue/hot cues,
+ * 5 gap fill, 6 overview, 7 gap fill, 8 info row; [9] ticks inside text(),
+ * [10] text() calls, [11] blend() calls. */
+uint32_t dd_prof_res[12];
+uint32_t dd_prof_blends;
 extern char __bss_start[], _end[];
 
 static const sl_track tr = {
@@ -42,8 +50,20 @@ static const sl_track tr = {
     .title = "FREEDJ - XDJ-1000MK2",
 };
 
-void _start(void)
+/* -DCACHED: linked at the P1 (cacheable) alias. Turn on the instruction cache
+ * and the operand cache (P1 write-through: CCR.CB = 0) for the run only, and
+ * invalidate + switch both off before returning -- stock runs with CCR = 0.
+ * CCR may only be written from P2, so ccr_set is called through its P2 alias.
+ * The framebuffers, mailbox and args stay P2 (uncached) addresses. */
+#ifdef CACHED
+static void ccr(uint32_t v);
+#endif
+
+__attribute__((section(".text.startup"))) void _start(void)   /* first in .text: the entry */
 {
+#ifdef CACHED
+    ccr(0x00000909u);                     /* ICI|ICE|OCI|OCE: invalidate, enable */
+#endif
     for (char *p = __bss_start; p < _end; p++) *p = 0;
     for (uint32_t i = 0; i < PEAKS_N; i++) {
         uint32_t h = i * 2654435761u; h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
@@ -76,6 +96,38 @@ void _start(void)
         st.beat_in_bar = (uint8_t)(st.pos_ms * 1000u / tr.beat_us % 4 + 1);   /* pos <= 120 s: fits 32 bits */
         n++;
     }
+    dd_prof_res[11] = dd_prof_blends;
     R[0] = n; R[1] = total; R[2] = lo; R[3] = hi; R[4] = t_start - TCNT2;
+#ifdef CACHED
+    ccr(0x00000808u);                     /* ICI|OCI, enables off: back to stock's CCR = 0 */
+#endif
     *MBOX = MAGIC;
 }
+
+/* After _start: the entry must stay first in .text. */
+static uint32_t prof_last, prof_text0;
+void dd_prof_mark(int stage)
+{
+    const uint32_t now = *(volatile uint32_t *)0xFFD80024u;   /* TCNT2, counts down */
+    if (stage) dd_prof_res[stage] += prof_last - now;
+    prof_last = now;
+}
+void dd_prof_text(int begin)
+{
+    const uint32_t now = *(volatile uint32_t *)0xFFD80024u;
+    if (begin) prof_text0 = now;
+    else { dd_prof_res[9] += prof_text0 - now; dd_prof_res[10]++; }
+}
+
+#ifdef CACHED
+#define CCR (*(volatile uint32_t *)0xFF00001Cu)
+static void __attribute__((noinline)) ccr_set(uint32_t v)
+{
+    CCR = v;
+    __asm__ volatile("nop;nop;nop;nop;nop;nop;nop;nop" ::: "memory");
+}
+static void ccr(uint32_t v)
+{
+    ((void (*)(uint32_t))((uintptr_t)ccr_set | 0x20000000u))(v);
+}
+#endif

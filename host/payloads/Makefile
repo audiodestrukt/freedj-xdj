@@ -12,9 +12,13 @@ OBJCOPY := $(DOCKER) sh4-linux-gnu-objcopy
 DD      := ../../cdj2000/common/deck_draw.c
 FONT    := ../../cdj2000/build-xdj1000mk2/font.h
 STAGING ?= 0x0A900000
-P2      := $(shell python3 -c 'print(hex(int("$(STAGING)", 0) | 0xA0000000))')
+CACHED  ?= 0
+# CACHED=1: link at the P1 (cacheable) alias and run with the caches on.
+SEG     := $(if $(filter 1,$(CACHED)),0x80000000,0xA0000000)
+P2      := $(shell python3 -c 'print(hex(int("$(STAGING)", 0) | $(SEG)))')
+XFLAGS  := $(if $(filter 1,$(CACHED)),-DCACHED,)
 CFLAGS  := -m4a -ml -O2 -ffreestanding -fno-builtin -nostdlib -fno-pic -fno-stack-protector -std=c11 -Wall
-DDFLAGS := -DDD_RGB565 -I../../cdj2000/common -I../../cdj2000/build-xdj1000mk2
+DDFLAGS := -DDD_RGB565 -DDD_PROF -I../../cdj2000/common -I../../cdj2000/build-xdj1000mk2
 LDFLAGS := -Wl,-N -Wl,--build-id=none
 
 .PHONY: FORCE all
@@ -23,7 +27,7 @@ FORCE:
 
 # STAGING is a make variable, not a file: relink every time.
 screen_full.elf: screen_full.c $(DD) $(FONT) FORCE
-	$(CC) $(CFLAGS) $(DDFLAGS) -DDD_SQ $(LDFLAGS) -Wl,-Ttext=$(P2) -Wl,-e,_start \
+	$(CC) $(CFLAGS) $(DDFLAGS) $(XFLAGS) -DDD_SQ $(LDFLAGS) -Wl,-Ttext=$(P2) -Wl,-e,_start \
 	  screen_full.c $(DD) -lgcc -o $@
 
 screen_emu.elf: emu_stub.S screen_full.c $(DD) $(FONT)

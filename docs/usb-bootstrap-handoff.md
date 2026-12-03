@@ -256,3 +256,29 @@ write path is solved by SQ and compute is what's left). If it passes, raise
 - So the SQ fill path alone is not enough: the full frame is ~13x over a
   60 fps budget. Next: profile which dd_draw stages dominate (text/font,
   waveform columns, overview), and draw only what changed.
+
+### Profile (2026-12-02, on the deck, caches off as stock leaves them)
+
+`deck_draw.c` built with `-DDD_PROF` (stage marks, zero cost otherwise);
+`xdj_bigscreen.py` prints the per-frame split. 241.7 ms/frame with the marks:
+
+| stage | ms/frame | share |
+|---|---|---|
+| top bar | 9.4 | 3.9% |
+| wave background fill (SQ) | 8.4 | 3.5% |
+| **wave columns** | **126.9** | **52.5%** |
+| grid / cue / hot cues | 2.0 | 0.8% |
+| gap fills | 1.2 | 0.5% |
+| **overview** | **57.8** | **23.9%** |
+| info row | 35.9 | 14.9% |
+| (inside text(): 38.3 ms, 10 calls, 3800 blend() calls) | | |
+
+CCR, MMUCR and RAMCR all read 0 under stock: **no instruction or operand
+cache**, so every instruction fetch and every peaks read goes to DRAM.
+
+`--cached` (link at P1, CCR = ICE|OCE write-through for the run, invalidated
+and off before returning) **wedged the deck**: checksum matched, GD
+returned, then the shell stopped answering (USB write timeout). Needs a power
+cycle; cause not yet known (stock touched while the caches were on? the
+CCR write sequence?). Next: I-cache only, then a payload that toggles CCR and
+returns without drawing, to isolate it.

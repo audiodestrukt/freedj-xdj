@@ -73,6 +73,22 @@ static const char *dd_list_title; static int dd_time_elapsed;
 static const char *const *dd_browse_titles;
 static const char *const *dd_browse_keys;
 
+/* Profiling hooks (on-deck profiler, host/payloads/screen_full.c): empty
+ * unless built with -DDD_PROF, which supplies dd_prof_mark(stage) at each
+ * stage boundary and dd_prof_text(begin) around text(), plus a blend count. */
+#ifdef DD_PROF
+void dd_prof_mark(int stage);
+void dd_prof_text(int begin);
+extern uint32_t dd_prof_blends;
+#define PROF_MARK(n) dd_prof_mark(n)
+#define PROF_TEXT(b) dd_prof_text(b)
+#define PROF_BLEND() (dd_prof_blends++)
+#else
+#define PROF_MARK(n) ((void)0)
+#define PROF_TEXT(b) ((void)0)
+#define PROF_BLEND() ((void)0)
+#endif
+
 static void fill(int x0, int y0, int x1, int y1, uint16_t c)      /* [x0, x1) x [y0, y1) */
 {
     if (x0 < 0) x0 = 0;
@@ -118,6 +134,7 @@ static void fill(int x0, int y0, int x1, int y1, uint16_t c)      /* [x0, x1) x 
 
 static uint16_t blend(uint16_t fg, uint16_t bg, unsigned a)          /* a 0..255 */
 {
+    PROF_BLEND();
 #ifdef DD_RGB565
     const unsigned r = ((fg >> 11 & 31) * a + (bg >> 11 & 31) * (255 - a)) / 255;
     const unsigned g = ((fg >> 5 & 63) * a + (bg >> 5 & 63) * (255 - a)) / 255;
@@ -141,6 +158,7 @@ static int text_width(const font *f, const char *s)
 /* Text at (x, y), its cell's top; on a plain background `bg`.  Returns the x after it. */
 static int text(const font *f, int x, int y, const char *s, uint16_t fg, uint16_t bg)
 {
+    PROF_TEXT(1);
     for (; *s; s++) {
         if (*s < 32 || *s >= 127) continue;
         const int c = *s - 32, w = f->w[c];
@@ -155,6 +173,7 @@ static int text(const font *f, int x, int y, const char *s, uint16_t fg, uint16_
         }
         x += w;
     }
+    PROF_TEXT(0);
     return x;
 }
 
@@ -217,6 +236,7 @@ static void draw_wave(uint32_t pos)
     const int W = dd_L->w, Y0 = dd_L->wave_y0, Y1 = dd_L->wave_y1, HX = dd_L->head_x, MS = dd_mspp;
     const int mid = (Y0 + Y1) / 2, half = (Y1 - Y0) / 2 - 2;
     fill(0, Y0, W, Y1, C_BG);
+    PROF_MARK(2);
     if ((dd_st->flags & SL_LOOPING) && dd_st->loop_out_ms > dd_st->loop_in_ms)
         fill(x_of(dd_st->loop_in_ms, pos), Y0, x_of(dd_st->loop_out_ms, pos), Y1, C_LOOP);
     for (int x = 0; x < W; x++) {
@@ -242,6 +262,7 @@ static void draw_wave(uint32_t pos)
         uint16_t *p = dd_fb + (mid - h) * W + x;
         for (int y = -h; y <= h; y++, p += W) *p = (y > -h / 3 && y < h / 3 && x >= HX) ? hi : c;
     }
+    PROF_MARK(3);
     /* The grid: a tick at each beat, the bar's first beat brighter and longer. */
     if (dd_tr->beat_us) {
         const int64_t first = dd_tr->first_beat_ms;
@@ -371,10 +392,17 @@ void dd_draw(const dd_frame *f, uint32_t pos)
     dd_mspp = f->wave_ms_per_px ? f->wave_ms_per_px : f->l->ms_per_px;
     dd_list_title = f->list_title; dd_time_elapsed = f->time_elapsed;
     if (dd_browsing) { draw_browse(); return; }
+    PROF_MARK(0);
     draw_top(f->have_track);
+    PROF_MARK(1);
     draw_wave(pos);
+    PROF_MARK(4);
     fill(0, dd_L->wave_y1, dd_L->w, dd_L->ov_y0, C_BG);
+    PROF_MARK(5);
     draw_overview(pos);
+    PROF_MARK(6);
     fill(0, dd_L->ov_y1, dd_L->w, dd_L->info_y, C_BG);
+    PROF_MARK(7);
     draw_info(pos);
+    PROF_MARK(8);
 }
