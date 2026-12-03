@@ -20,6 +20,7 @@ from test_link import QEMU, MACHINE, NAME, OUR_MAC, OUR_IP, IMAGE, Segment, csum
 SERVER_MAC, SERVER_IP = bytes.fromhex("020000000067"), bytes([192, 168, 68, 1])
 LEASE_IP, MASK, BCAST = bytes([192, 168, 68, 200]), bytes([255, 255, 252, 0]), bytes([192, 168, 71, 255])
 LEASE_S = 8                     # short, so the test sees a renewal: at 4 s
+LONG_S = 7200                   # a router's: the lease must hold (the timers' 32-bit range)
 
 
 def parse(f):
@@ -39,7 +40,7 @@ def options(b):
     return o
 
 
-def reply(req, mtype, yiaddr=LEASE_IP):
+def reply(req, mtype, yiaddr=LEASE_IP, lease=None):
     """A BOOTREPLY to `req`, broadcast (the deck asked for that: flags 0x8000)."""
     b = bytearray(240)
     b[0], b[1], b[2] = 2, 1, 6
@@ -51,7 +52,7 @@ def reply(req, mtype, yiaddr=LEASE_IP):
     b[236:240] = bytes([99, 130, 83, 99])
     b += bytes([53, 1, mtype, 54, 4]) + SERVER_IP
     if mtype != 6:
-        b += bytes([51, 4]) + struct.pack("!I", LEASE_S) + bytes([1, 4]) + MASK + bytes([3, 4]) + SERVER_IP
+        b += bytes([51, 4]) + struct.pack("!I", lease or LEASE_S) + bytes([1, 4]) + MASK + bytes([3, 4]) + SERVER_IP
     b += bytes([255]) + bytes(300 - len(b) - 1 if len(b) < 300 else 0)
     u = struct.pack("!HHHH", 67, 68, 8 + len(b), 0) + bytes(b)
     ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(u), 0, 0, 64, 17, 0, SERVER_IP, b"\xff\xff\xff\xff")
@@ -108,12 +109,13 @@ def main(image):
                                 seg.send(reply(data, 6)); nak_sent_at = time.time()   # NAK the second
                         else:
                             if not seen["request"]: seen["request"] = o
-                            seg.send(reply(data, 5))                    # ACK
+                            seg.send(reply(data, 5, lease=LONG_S if nak_sent_at else None))   # ACK (long after the NAK)
+                            if nak_sent_at and not seen.get("long_at"): seen["long_at"] = time.time()
                 elif dport == 50000 and data[:10] == b"Qspt1WmJOL":
                     if src == OUR_IP and not seen["request"]: seen["ll_keepalive"] = True
                     if src == LEASE_IP and dst == BCAST and data[0x2c:0x30] == LEASE_IP: seen["lease_keepalive"] = True
                     if nak_sent_at and src == OUR_IP: seen["ll_after_nak"] = True
-            if seen["rediscover"] and seen["ll_after_nak"]: break
+            if seen.get("long_at") and time.time() - seen["long_at"] > 4: break
         d = seen["discover"]
         check("link-local at once: announced (ARP) before any lease", seen["ll_keepalive"])
         check("DHCPDISCOVER from 0.0.0.0 with the board's name", d is not None and d[0] == bytes(4) and d[1].get(12) == NAME,
@@ -127,6 +129,8 @@ def main(image):
         check("renews at half the lease, from the leased address", seen["renew"] is not None and seen["renew"][0] == LEASE_IP)
         check("a NAK sends it back to link-local", seen["ll_after_nak"] and "dhcp: refused" in out)
         check("and it asks again", seen["rediscover"])
+        tail = out[out.rfind("lease 7200 s"):] if "lease 7200 s" in out else ""
+        check("a router's 2-hour lease holds (no drop after it)", bool(tail) and "lease gone" not in tail)
         check("no fault", "fatal" not in out and "BL-masked" not in open("build/test_dhcp.qemu.log").read())
     finally:
         p.kill(); p.wait()

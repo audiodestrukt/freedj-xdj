@@ -244,10 +244,11 @@ void dhcp_in(const uint8_t *b, int n)
         dhcp_have = true;
         dhcp_state = Dhcp::Bound;
         if (!lease) lease = 3600;
-        // tmu_us() wraps at ~71 min, so both times stay within ~45 min:
-        // renewing early is harmless, and the lease is only given up early
-        // if the server has also stopped answering.
-        const uint32_t renew = lease / 2 < 1800 ? lease / 2 : 1800;
+        // Times are compared as signed differences of tmu_us(), so they must
+        // stay under 2^31 us (~35 min) ahead: renew by 20 min, give up 15 min
+        // after that. Renewing early is harmless, and the lease is only given
+        // up early if the server has also stopped answering.
+        const uint32_t renew = lease / 2 < 1200 ? lease / 2 : 1200;
         const uint32_t expire = lease < renew + 900 ? lease : renew + 900;
         dhcp_renew_us = now + renew * 1000000u;
         dhcp_expire_us = now + expire * 1000000u;
