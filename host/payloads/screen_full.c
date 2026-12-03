@@ -50,19 +50,23 @@ static const sl_track tr = {
     .title = "FREEDJ - XDJ-1000MK2",
 };
 
-/* -DCACHED: linked at the P1 (cacheable) alias. Turn on the instruction cache
- * and the operand cache (P1 write-through: CCR.CB = 0) for the run only, and
- * invalidate + switch both off before returning -- stock runs with CCR = 0.
- * CCR may only be written from P2, so ccr_set is called through its P2 alias.
+/* -DCACHED: linked at the P1 (cacheable) alias. Stock already runs with the
+ * caches on (CCR = 0x105: ICE, OCE, copy-back; the shell's byte reads show 0),
+ * so the operand cache holds stock's dirty lines: NEVER set OCI or clear OCE
+ * (that discards them -- it wedged the deck). Instead: invalidate the
+ * I-cache (CCR.ICI, from P2; it holds no dirty data), ocbi the lines of our
+ * own freshly uploaded image, and ocbwb the profile before returning.
  * The framebuffers, mailbox and args stay P2 (uncached) addresses. */
 #ifdef CACHED
-static void ccr(uint32_t v);
+static void ccr_ici(void);
 #endif
 
 __attribute__((section(".text.startup"))) void _start(void)   /* first in .text: the entry */
 {
 #ifdef CACHED
-    ccr(0x00000909u);                     /* ICI|ICE|OCI|OCE: invalidate, enable */
+    ccr_ici();
+    for (char *p = (char *)((uintptr_t)_start & ~31u); p < _end; p += 32)
+        __asm__ volatile("ocbi @%0" :: "r"(p) : "memory");
 #endif
     for (char *p = __bss_start; p < _end; p++) *p = 0;
     for (uint32_t i = 0; i < PEAKS_N; i++) {
@@ -99,7 +103,8 @@ __attribute__((section(".text.startup"))) void _start(void)   /* first in .text:
     dd_prof_res[11] = dd_prof_blends;
     R[0] = n; R[1] = total; R[2] = lo; R[3] = hi; R[4] = t_start - TCNT2;
 #ifdef CACHED
-    ccr(0x00000808u);                     /* ICI|OCI, enables off: back to stock's CCR = 0 */
+    for (uintptr_t p = (uintptr_t)dd_prof_res & ~31u; p < (uintptr_t)(dd_prof_res + 12); p += 32)
+        __asm__ volatile("ocbwb @%0" :: "r"(p) : "memory");
 #endif
     *MBOX = MAGIC;
 }
@@ -121,13 +126,13 @@ void dd_prof_text(int begin)
 
 #ifdef CACHED
 #define CCR (*(volatile uint32_t *)0xFF00001Cu)
-static void __attribute__((noinline)) ccr_set(uint32_t v)
+static void __attribute__((noinline)) ccr_ici_p2(void)
 {
-    CCR = v;
+    CCR = CCR | 0x800u;                   /* ICI only: keep stock's enables */
     __asm__ volatile("nop;nop;nop;nop;nop;nop;nop;nop" ::: "memory");
 }
-static void ccr(uint32_t v)
+static void ccr_ici(void)
 {
-    ((void (*)(uint32_t))((uintptr_t)ccr_set | 0x20000000u))(v);
+    ((void (*)(void))((uintptr_t)ccr_ici_p2 | 0x20000000u))();
 }
 #endif

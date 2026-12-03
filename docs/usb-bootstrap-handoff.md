@@ -273,12 +273,33 @@ write path is solved by SQ and compute is what's left). If it passes, raise
 | info row | 35.9 | 14.9% |
 | (inside text(): 38.3 ms, 10 calls, 3800 blend() calls) | | |
 
-CCR, MMUCR and RAMCR all read 0 under stock: **no instruction or operand
-cache**, so every instruction fetch and every peaks read goes to DRAM.
+**Correction:** the shell's `BR` reads are byte reads, and control registers
+don't answer them (they read 0). A 32-bit read (`host/payloads/regs.c`) shows
+**CCR = 0x105**: stock runs with the I-cache and a *copy-back* operand cache
+on. The payload was slow because it ran from P2 (uncached) while stock is
+cached.
 
-`--cached` (link at P1, CCR = ICE|OCE write-through for the run, invalidated
-and off before returning) **wedged the deck**: checksum matched, GD
-returned, then the shell stopped answering (USB write timeout). Needs a power
-cycle; cause not yet known (stock touched while the caches were on? the
-CCR write sequence?). Next: I-cache only, then a payload that toggles CCR and
-returns without drawing, to isolate it.
+The first `--cached` attempt wrote CCR with OCI (and later cleared OCE),
+which discarded stock's dirty cache lines and wedged the deck (power cycle).
+`--cached` now leaves stock's cache settings alone: CCR |= ICI (from P2;
+the I-cache holds no dirty data), `ocbi` over our own uploaded image, run from
+the P1 alias, `ocbwb` the profile before returning.
+
+### Cached result (2026-12-02, on the deck)
+
+**9.5 ms/frame (min 9.1, max 9.8) = 106 fps**, 60 frames in a 567 ms hold,
+25x the uncached 242 ms. Deck fine afterwards.
+
+| stage | ms/frame | share |
+|---|---|---|
+| top bar | 0.51 | 5.4% |
+| wave background fill | 0.49 | 5.2% |
+| wave columns | 3.83 | 40.5% |
+| grid / cue / hot cues | 0.12 | 1.2% |
+| gap fills | 0.07 | 0.7% |
+| overview | 2.61 | 27.6% |
+| info row | 1.83 | 19.4% |
+| (inside text(): 1.92 ms, 10 calls, 3787 blend() calls) | | |
+
+The full redraw fits a 60 fps frame with room to spare. FreeDJ's own image
+must run cached (P1, caches on) -- the takeover loader keeps stock's CCR.

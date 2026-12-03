@@ -4,7 +4,7 @@
  * 0x14600000 / 0x146BB800, stride 0x640, display on), writes the payload's
  * arguments, calls _start, then parks. Test only: never uploaded to a deck.
  */
-    .text
+    .section .text.startup, "ax"   /* ahead of screen_full.c _start, which pins itself there too */
     .space 0x800
     .global _stub
 _stub:
