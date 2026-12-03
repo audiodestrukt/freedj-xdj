@@ -264,7 +264,13 @@ bool scsi(const uint8_t *cdb, int cdb_len, uint8_t *data, uint32_t data_len)
     cbw[14] = static_cast<uint8_t>(cdb_len);
     memcpy(cbw + 15, cdb, cdb_len);
     if (!bulk_out(cbw, 31)) return false;
-    if (data_len && bulk_in(data, static_cast<int>(data_len)) != static_cast<int>(data_len)) return false;
+    // The data phase in pieces bulk_in takes (≤ 1024 bytes; the toggle
+    // carries on between them), one command for all of it.
+    for (uint32_t got = 0; got < data_len;) {
+        const int k = static_cast<int>(data_len - got > 1024 ? 1024 : data_len - got);
+        if (bulk_in(data + got, k) != k) return false;
+        got += static_cast<uint32_t>(k);
+    }
     uint8_t csw[13];
     if (bulk_in(csw, 13) != 13) return false;
     uint32_t sig, ctag;
@@ -362,7 +368,7 @@ bool read(uint32_t lba, uint32_t count, void *dst)
 {
     uint8_t *p = static_cast<uint8_t *>(dst);
     while (count) {
-        const uint32_t n = count > 2 ? 2 : count;      // a pipe buffer at a time
+        const uint32_t n = count > 64 ? 64 : count;    // 32 KB a command
         const uint8_t cdb[10] = {0x28, 0, static_cast<uint8_t>(lba >> 24), static_cast<uint8_t>(lba >> 16),
                                  static_cast<uint8_t>(lba >> 8), static_cast<uint8_t>(lba), 0, 0,
                                  static_cast<uint8_t>(n), 0};

@@ -57,7 +57,7 @@ endif
 OBJS    := $(B)/start.o $(B)/main.o $(B)/scif.o $(B)/tmu.o $(B)/libc.o $(B)/printf.o $(B)/panel.o \
            $(B)/coop.o $(B)/coop_switch.o $(B)/netstack.o $(B)/usb.o $(B)/fat.o $(B)/files.o $(B)/runtime.o \
            $(BOARD_OBJS) $(B)/engine.o \
-           $(B)/stream.o $(B)/wsola.o $(B)/mp3.o \
+           $(B)/stream.o $(B)/wsola.o $(B)/mp3.o $(B)/mpeg_pow43.o \
            $(B)/deck_event.o $(B)/prolink.o $(B)/rekordbox.o $(B)/pdb.o $(B)/nfsd.o
 
 all: $(B)/main.bin $(EXTRA)
@@ -118,13 +118,16 @@ build/gui.flash: build/gui.elf build/splash.rgb555 tools/mkflash.py
 	python3 tools/mkflash.py build/gui.elf build/splash.rgb555 build/gui.flash
 $(B)/deck_event.o: ../src/deck_event.cpp ../src/deck_event.h | $(B)
 	$(DOCKER) $(CROSS)g++ $(CXXFLAGS) -c $< -o $@
-# The P4 deck's track stream (WAV, and MP3 through minimp3, MP3 only and no
-# stdio, as the P4 builds it) and the shared WSOLA, unchanged.
-MP3DEFS := -DMINIMP3_ONLY_MP3 -DMINIMP3_NO_STDIO -I../p4/deck/main/third_party/minimp3
+# The P4 deck's track stream (WAV, and MP3 through backspin-dj/mpeg-decoders,
+# vendored in third_party/mpeg-decoders) and the shared WSOLA.
+MP3DIR  := ../p4/deck/main/third_party/mpeg-decoders
+MP3DEFS := -I$(MP3DIR)/include
 $(B)/stream.o: ../p4/deck/main/stream.cpp ../p4/deck/main/stream.h | $(B)
 	$(DOCKER) $(CROSS)g++ $(CXXFLAGS) $(MP3DEFS) -c $< -o $@
-$(B)/mp3.o: ../p4/deck/main/mp3_impl.c | $(B)
-	$(DOCKER) $(CROSS)gcc $(CFLAGS) $(MP3DEFS) -w -c $< -o $@
+$(B)/mp3.o: $(MP3DIR)/src/mp3.c $(MP3DIR)/include/*.h | $(B)
+	$(DOCKER) $(CROSS)gcc $(CFLAGS) -std=c11 -ffp-contract=off $(MP3DEFS) -c $< -o $@
+$(B)/mpeg_pow43.o: $(MP3DIR)/src/mpeg_pow43.c $(MP3DIR)/include/*.h | $(B)
+	$(DOCKER) $(CROSS)gcc $(CFLAGS) -std=c11 -ffp-contract=off $(MP3DEFS) -c $< -o $@
 $(B)/wsola.o: ../src/wsola.cpp ../src/wsola.h | $(B)
 	$(DOCKER) $(CROSS)g++ $(CXXFLAGS) -DWSOLA_NATIVE -c $< -o $@
 $(B)/engine.o: main/engine.cpp main/*.h | $(B)

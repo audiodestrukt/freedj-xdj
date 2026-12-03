@@ -100,7 +100,12 @@ extern "C" int main()
     bool linked = false;
     uint32_t bad = 0, next = tmu_us();
     int64_t next_summary = tmu_us64() + 5000000;
+    // The worst pass of each stage in the last 5 s (us): panel, engine,
+    // screen, shell, the other tasks (coop_yield).
+    uint32_t worst[5] = {}, t_stage = tmu_us();
+    auto stage = [&](int i) { const uint32_t t = tmu_us(); if (t - t_stage > worst[i]) worst[i] = t - t_stage; t_stage = t; };
     for (;;) {
+        t_stage = tmu_us();
         const engine::Lamps l = engine::lamps();
         cdj::set_lamp(lamps, cdj::kLampPlay, l.play);
         cdj::set_lamp(lamps, cdj::kLampCue, l.cue);
@@ -126,11 +131,15 @@ extern "C" int main()
         } else if (++bad == 1 || bad % 500 == 0) {
             con_printf("panel: no answer (%u so far)\n", bad);
         }
+        stage(0);
         engine::service();
+        stage(1);
         screen::service();
+        stage(2);
 #if BOARD_XDJ1000MK2
         hidshell::service();
 #endif
+        stage(3);
         if (tmu_us64() >= next_summary) {
             next_summary += 5000000;
             char line[200];
@@ -139,8 +148,12 @@ extern "C" int main()
             engine::summary(line, sizeof line);
             con_printf("deck: %s\n", line);
             con_printf("dsp: %u halves sent to the DAC, at %u ms\n", dsp::halves(), engine::position_ms());
+            con_printf("loop: worst us panel %u engine %u screen %u shell %u tasks %u\n",
+                       worst[0], worst[1], worst[2], worst[3], worst[4]);
+            for (uint32_t &w : worst) w = 0;
         }
         next += 10000;                                  // a panel exchange every 10 ms
-        while (static_cast<int32_t>(tmu_us() - next) < 0) coop_yield();
+        t_stage = tmu_us();
+        while (static_cast<int32_t>(tmu_us() - next) < 0) { coop_yield(); stage(4); }
     }
 }

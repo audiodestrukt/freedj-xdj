@@ -215,6 +215,18 @@ int read(File &f, void *dst, uint32_t n)
         if (want < f.clus_index) { f.clus = f.first; f.clus_index = 0; }     // seeked back: walk again
         while (f.clus_index < want) { f.clus = next_cluster(f.clus); f.clus_index++; if (is_end(f.clus)) return -1; }
         const uint32_t in = f.pos % csize, lba = cluster_lba(f.clus) + in / 512, off = in % 512;
+        if (off == 0 && n - done >= 512) {
+            // Whole sectors: as many as the cluster has left, straight into
+            // the caller's buffer, in one request. Sector by sector, every
+            // 512 bytes was its own SCSI command, and an MP3 refill held the
+            // main loop for ~230 ms on the deck (the screen paused).
+            uint32_t k = (n - done) / 512;
+            if (k > (csize - in) / 512) k = (csize - in) / 512;
+            if (!usb::read(lba, k, out + done)) return -1;
+            done += k * 512;
+            f.pos += k * 512;
+            continue;
+        }
         const uint8_t *s = sector(lba);
         if (!s) return -1;
         uint32_t k = 512 - off;
