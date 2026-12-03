@@ -37,6 +37,10 @@ screen_emu.elf: emu_stub.S screen_full.c $(DD) $(FONT)
 scan.elf checksum.elf regs.elf usbprobe.elf fastload.elf: %.elf: %.c
 	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,-Ttext=0xA8080B00 -Wl,-e,_start $< -o $@
 
+# The takeover runs outside the image it copies to DRAM base: link it up at 0x14900000.
+takeover.elf: takeover.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,-Ttext=0xB4900000 -Wl,-e,_start $< -o $@
+
 %.bin: %.elf
 	$(OBJCOPY) -O binary -R .bss -R .comment $< $@
 

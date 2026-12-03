@@ -7,3 +7,5 @@ cdj2000/build-*/
 # compiled payload blobs/elf (keep the .c)
 host/payloads/*.bin
 host/payloads/*.elf
+host/payloads/*.elf
+host/payloads/*.bin

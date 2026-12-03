@@ -340,3 +340,20 @@ placed in microseconds with floor division (`deck_draw.c`), for the smearing
 seen on the deck. The interrupted delta-upload experiment left checksum
 arguments in the scratch gap; every tool then saved/restored that residue
 faithfully until `xdj_bigscreen`'s 0xFF preflight caught it. Reset to filler.
+
+## Takeover: FreeDJ's full firmware from RAM (2026-12-02)
+
+`host/xdj_takeover.py --run`: fast-uploads `cdj2000/build-xdj1000mk2/main.bin`
+(`make BOARD=xdj1000mk2 SQ=1`, 390 KB) to 0x14800000 in 6.8 s (hash-verified),
+writes `payloads/takeover.c` to 0x14900000 (read back), and sends GD to it.
+The takeover sets SR.BL + IMASK 15, stops DMAC0/DMAC1 (DMAOR = 0) and resets
+the E-DMAC, turns the caches off with ICI|OCI (discarding stock's dirty lines
+on purpose), copies the image to 0x08000000 and jumps to 0x08000800.
+Rehearsed in the emulator (`host/test_takeover_emu.py`: FreeDJ boots after the
+copy). DRAM is 256 MB up to 0x17FFFFFF with no mirroring (write/readback at
+0x16F00000..0x17FFFF00), so FreeDJ's stack and framebuffers fit.
+
+First run on the deck: upload and GD went through; stock's shell stopped
+answering (as expected: the deck is FreeDJ's until a power cycle). Next:
+FreeDJ runs entirely uncached (P2) -- the screen test showed that is ~25x
+slow -- so link its .text at P1 with the I-cache on (data can stay P2).
