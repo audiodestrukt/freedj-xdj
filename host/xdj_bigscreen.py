@@ -255,7 +255,11 @@ def main():
             avg = ms(total) / n
             print(f'   dd_draw per frame: avg {avg:.1f} ms  min {ms(lo):.1f}  max {ms(hi):.1f}'
                   f'  -> {1000 / avg:.1f} fps')
-        print(f'   CPU held {ms(hold):.0f} ms')
+        print(f'   CPU held {ms(hold):.0f} ms  -> {n * 1000 / ms(hold):.1f} frames/s shown')
+        rc, sa1, sa2, intr, tmo, waited = (shell.read_long(uncached(SCREEN_RES + 4 * i)) for i in range(5, 11))
+        print(f'   LCDC as found: LDRCNTR {rc:#x}  LDSA1R {sa1:#010x}  LDSA1R_2 {sa2:#010x}  LDINTR {intr:#x}')
+        print(f'   vsync: {n - tmo} flips waited on LDINTR.VSS, {tmo} timed out;'
+              f' avg wait {ms(waited) / max(n, 1):.1f} ms')
         if n and 'dd_prof_res' in syms:
             pr = [shell.read_long(uncached(syms['dd_prof_res'] & 0x1FFFFFFF) + 4 * i) for i in range(12)]
             names = ['', 'top bar', 'wave background fill', 'wave columns', 'grid / cue / hot cues',

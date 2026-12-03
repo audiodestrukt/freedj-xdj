@@ -12,15 +12,15 @@
  *
  * Arguments (written by the host into the scratch gap before the run):
  *   A[0] frames wanted   A[1] tick budget (TMU2 at Pphi/4 = 10.4167 MHz)
- * Results (R[]): [0] frames drawn, [1] total ticks, [2] min, [3] max,
- *   [4] ticks over the whole hold; then MBOX = MAGIC.
+ * Results (R[]): [0] frames drawn, [1] total draw ticks, [2] min, [3] max,
+ *   [4] ticks over the whole hold, [5] LDRCNTR, [6] LDSA1R, [7] LDSA1R_2,
+ *   [8] LDINTR as found, [9] vsync waits that timed out, [10] ticks spent waiting
+ *   for vsync; then MBOX = MAGIC.
  */
 #include <stdint.h>
 #include "deck_draw.h"
 #include "screen_link.h"
 
-#define FB0  ((uint16_t *)0xB4600000u)
-#define FB1  ((uint16_t *)0xB46BB800u)
 #define A    ((volatile uint32_t *)0xA8080A00u)
 #define R    ((volatile uint32_t *)0xA8080F40u)
 #define MBOX ((volatile uint32_t *)0xA8080F00u)
@@ -31,6 +31,13 @@
 #define TCOR2 (*(volatile uint32_t *)(TMU + 0x20))
 #define TCNT2 (*(volatile uint32_t *)(TMU + 0x24))
 #define TCR2  (*(volatile uint16_t *)(TMU + 0x28))
+
+#define LCDC 0xFE940000u
+#define LDSA1R   (*(volatile uint32_t *)(LCDC + 0x430))
+#define LDSA1R_2 (*(volatile uint32_t *)(LCDC + 0x2430))
+#define LDINTR   (*(volatile uint32_t *)(LCDC + 0x468))
+#define LDRCNTR  (*(volatile uint32_t *)(LCDC + 0x478))
+#define FLIP_TIMEOUT 260417u                  /* 25 ms of TMU2 ticks */
 
 #define PEAKS_N 41400u                    /* 120 s at 128 frames a peak */
 static uint8_t peaks[PEAKS_N];
@@ -90,16 +97,40 @@ __attribute__((section(".text.startup"))) void _start(void)   /* first in .text:
     TSTR |= 0x4u;
     const uint32_t t_start = TCNT2;                 /* counts down */
     uint32_t n = 0, total = 0, lo = 0xFFFFFFFFu, hi = 0;
+    /* Double buffering with vsync. Stock leaves BOTH register sets pointing at
+     * its front buffer (LDSA1R == LDSA1R_2 == 0x14600000) and loads the hidden
+     * set just before a flip, so we use our own pair: 0x14600000 / 0x146BB800.
+     * Each frame: draw into the buffer not on screen, load its address into the
+     * register set not selected, toggle LDRCNTR.MRS (bit 1), then wait for the
+     * vsync status LDINTR.VSS (bit 1, write 0 to clear) so the new set has
+     * latched before we touch the old buffer. LDRCNTR.MRC proved useless on the
+     * deck (never follows MRS). Bounded waits; stock's registers put back. */
+    const uint32_t rc0 = LDRCNTR, sa1 = LDSA1R, sa2 = LDSA1R_2;
+    R[5] = rc0; R[6] = sa1; R[7] = sa2; R[8] = LDINTR;
+    static const uint32_t fbs[2] = { 0x14600000u, 0x146BB800u };
+    uint32_t rc = rc0, timeouts = 0, waited = 0;
+    uint32_t front = ((rc0 & 2u) ? sa2 : sa1) == fbs[1];   /* index on screen */
     while (n < want && t_start - TCNT2 < budget) {
-        f.fb = (n & 1) ? FB1 : FB0;                 /* both live buffers: whichever is shown moves */
+        const uint32_t back = front ^ 1;
+        f.fb = (uint16_t *)(fbs[back] | 0xA0000000u);
+        st.pos_ms = 32000 + (t_start - TCNT2) / 10417u;   /* real time: ticks -> ms */
+        st.beat_in_bar = (uint8_t)(st.pos_ms * 1000u / tr.beat_us % 4 + 1);   /* pos <= 120 s: fits 32 bits */
         const uint32_t t0 = TCNT2;
         dd_draw(&f, st.pos_ms);
         const uint32_t dt = t0 - TCNT2;
         total += dt; if (dt < lo) lo = dt; if (dt > hi) hi = dt;
-        st.pos_ms += 33;
-        st.beat_in_bar = (uint8_t)(st.pos_ms * 1000u / tr.beat_us % 4 + 1);   /* pos <= 120 s: fits 32 bits */
+        if (rc & 2u) LDSA1R = fbs[back]; else LDSA1R_2 = fbs[back];   /* the set not selected */
+        rc ^= 2u; LDRCNTR = rc;
+        LDINTR = (LDINTR & ~0x7Fu) | (0x7Fu & ~0x02u);   /* clear VSS only */
+        const uint32_t w0 = TCNT2;
+        while (!(LDINTR & 0x02u))
+            if (w0 - TCNT2 > FLIP_TIMEOUT) { timeouts++; break; }
+        waited += w0 - TCNT2;
+        front = back;
         n++;
     }
+    LDSA1R = sa1; LDSA1R_2 = sa2; LDRCNTR = rc0;          /* stock's state back */
+    R[9] = timeouts; R[10] = waited;
     dd_prof_res[11] = dd_prof_blends;
     R[0] = n; R[1] = total; R[2] = lo; R[3] = hi; R[4] = t_start - TCNT2;
 #ifdef CACHED
