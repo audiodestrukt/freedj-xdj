@@ -17,6 +17,9 @@
 #include "engine.h"
 #include "screen.h"
 #include "board.h"
+#if BOARD_XDJ1000MK2
+#include "hidshell.h"
+#endif
 #include "pdb.h"
 #include "nfsd.h"
 #include <string.h>
@@ -122,6 +125,9 @@ extern "C" int main()
         }
         engine::service();
         screen::service();
+#if BOARD_XDJ1000MK2
+        hidshell::service();
+#endif
         if (tmu_us64() >= next_summary) {
             next_summary += 5000000;
             char line[200];

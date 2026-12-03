@@ -21,8 +21,11 @@ void scif_init(int ch)
     REG16(ch, SCSCR) |= SCSCR_TE | SCSCR_RE;
 }
 
+void hidshell_tap(char c) __attribute__((weak));   /* main/hidshell.cpp, XDJ only */
+
 void scif_putc(int ch, char c)
 {
+    if (ch == 0 && c != '\r' && hidshell_tap) hidshell_tap(c);
     if (c == '\n') scif_putc(ch, '\r');
     while (!(REG16(ch, SCFSR) & SCFSR_TDFE)) {}
     REG8(ch, SCFTDR) = (uint8_t)c;

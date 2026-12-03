@@ -24,7 +24,7 @@ from xdj_shell import Shell, uncached
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 IMG = os.path.join(ROOT, 'cdj2000', 'build-xdj1000mk2', 'main.bin')
-STAGE, TAKEOVER = 0x14800000, 0x14900000
+STAGE, TAKEOVER, ARGS = 0x14800000, 0x14900000, 0x148FFF00
 
 
 def main():
@@ -55,8 +55,8 @@ def main():
         s.write_bytes(uncached(TAKEOVER), take)
         if s.read(uncached(TAKEOVER), len(take)) != take:
             raise RuntimeError('takeover readback mismatch; nothing run')
-        s.write_long(uncached(b.PARAMS + 0), uncached(STAGE))
-        s.write_long(uncached(b.PARAMS + 4), len(img))
+        s.write_long(uncached(ARGS + 0), uncached(STAGE))
+        s.write_long(uncached(ARGS + 4), len(img))
         gd = uncached(b.GD_SLOT)
         s.write_long(gd, uncached(TAKEOVER))
         if s.read_long(gd) != uncached(TAKEOVER):

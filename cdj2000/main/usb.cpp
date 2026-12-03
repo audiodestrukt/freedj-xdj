@@ -23,7 +23,7 @@ constexpr uint32_t SYSCFG = 0x00, SYSSTS0 = 0x04, DVSTCTR0 = 0x08, CFIFO = 0x14,
 inline uint32_t PIPECTR(int n) { return 0x70 + 2 * (n - 1); }
 inline uint32_t PIPETRE(int n) { return 0x90 + 4 * (n - 1); }
 inline uint32_t PIPETRN(int n) { return 0x92 + 4 * (n - 1); }
-constexpr uint16_t BCHG = 0x4000, SIGN = 0x0020, SACK = 0x0010, USBRST = 0x0040, UACT = 0x0010,
+constexpr uint16_t FRDY = 0x2000, BCHG = 0x4000, SIGN = 0x0020, SACK = 0x0010, USBRST = 0x0040, UACT = 0x0010,
     SUREQ = 0x4000, CCPL = 0x0004, PID_BUF = 0x0001, SQCLR = 0x0100, BVAL = 0x8000, BCLR = 0x4000, DTLN = 0x0FFF;
 constexpr int kOut = 1, kIn = 2;
 
@@ -38,7 +38,14 @@ bool wait(uint32_t reg, uint16_t mask, uint32_t ms)
     return true;
 }
 
-void fifo_select(int pipe) { r16(CFIFOSEL) = static_cast<uint16_t>(pipe); }
+// MBW = 32 bits (0x0800): our FIFO accesses are words. In 8-bit mode (what
+// a bare pipe number selects) the real controller moves one byte per access
+// however wide it is, so word reads came up short; the emulator ignores MBW.
+void fifo_select(int pipe)
+{
+    r16(CFIFOSEL) = static_cast<uint16_t>(pipe | 0x0800);
+    for (int i = 0; i < 10000 && (r16(CFIFOSEL) & 0xF) != (pipe & 0xF); i++) {}
+}
 
 int fifo_read(uint8_t *dst, int max)
 {
@@ -53,11 +60,37 @@ void fifo_write(const uint8_t *src, int n)
 {
     int i = 0;
     for (; i + 4 <= n; i += 4) { uint32_t w; memcpy(&w, src + i, 4); r32(CFIFO) = w; }
-    for (; i < n; i++) *reinterpret_cast<volatile uint8_t *>(kBase + CFIFO) = src[i];
+    // The odd tail bytes: byte stores with MBW still 32-bit, little-endian
+    // lanes from the top (as Linux's r8a66597_write_fifo). Switching MBW to
+    // 8-bit mid-packet lost them on the deck: 28 of a CBW's 31 bytes went out.
+    const int adj = (r16(CFIFOSEL) & 0x0100) ? 0 : 3;   // BIGEND
+    for (int k = 0; i < n; i++, k++) *reinterpret_cast<volatile uint8_t *>(kBase + CFIFO + adj - (k & adj)) = src[i];
     r16(CFIFOCTR) = BVAL;
 }
 
 // One control transfer on the DCP.  `data` in or out per bmRequestType bit 7.
+// A control transfer that failed, with the controller's state: for bring-up.
+int fail(const char *stage)
+{
+    static int n;
+    if (n++ < 8)
+        con_printf("usb: control failed at %s: INTSTS1 %04x DCPCTR %04x DVSTCTR0 %04x BRDYSTS %04x BEMPSTS %04x CFIFOSEL %04x CFIFOCTR %04x\n",
+                   stage, r16(INTSTS1), r16(DCPCTR), r16(DVSTCTR0), r16(BRDYSTS), r16(BEMPSTS), r16(CFIFOSEL), r16(CFIFOCTR));
+    return -1;
+}
+
+// Set the DCP up for the next stage: NAK first (a pipe may not go from STALL
+// straight to BUF), then DATA1, as every control data and status stage
+// starts (Linux's r8a66597-hcd does the same). Stock leaves the toggle and
+// PID wherever its last transfer did; the emulator never minded.
+void dcp_stage(uint16_t ctr)
+{
+    if ((r16(DCPCTR) & 3) == 3) r16(DCPCTR) = 2;   // out of STALL11 by STALL10 (as Linux)
+    r16(DCPCTR) = 0;                            // PID = NAK
+    r16(DCPCTR) = 0x0080;                       // SQSET: DATA1
+    r16(DCPCTR) = ctr;
+}
+
 int control(uint8_t type, uint8_t req, uint16_t value, uint16_t index, uint16_t len, uint8_t *data)
 {
     const bool in = type & 0x80;
@@ -66,37 +99,69 @@ int control(uint8_t type, uint8_t req, uint16_t value, uint16_t index, uint16_t 
     r16(USBREQ) = static_cast<uint16_t>(req << 8 | type);
     r16(USBVAL) = value; r16(USBINDX) = index; r16(USBLENG) = len;
     r16(DCPCTR) = SUREQ;
-    if (!wait(INTSTS1, SACK | SIGN, 100) || (r16(INTSTS1) & SIGN)) return -1;
+    if (!wait(INTSTS1, SACK | SIGN, 100) || (r16(INTSTS1) & SIGN)) return fail("setup");
     int got = 0;
     if (len && in) {
         r16(DCPCFG) = 0;                        // data stage in
         fifo_select(0);
+        r16(CFIFOCTR) = BCLR;                   // no stale FRDY may pass for data
         r16(BRDYSTS) = static_cast<uint16_t>(~1u);
-        r16(DCPCTR) = PID_BUF;
+        dcp_stage(PID_BUF);
         while (got < len) {
-            if (!wait(BRDYSTS, 1, 200)) return -1;
+            // FRDY, not BRDYSTS: on the deck the data lands in the FIFO
+            // (FRDY, DTLN) without BRDYSTS ever latching; the emulator sets both.
+            if (!wait(CFIFOCTR, FRDY, 200)) return fail("data in");
+            r16(DCPCTR) = 0;                    // PID NAK: no more IN tokens past what we asked for
             r16(BRDYSTS) = static_cast<uint16_t>(~1u);
             const int n = fifo_read(data + got, len - got);
             got += n;
             if (n < mps0_) break;                // a short packet ends the stage
+            if (got < len) r16(DCPCTR) = PID_BUF;   // the toggle carries on (SQMON)
         }
+        r16(CFIFOCTR) = BCLR;                   // drop what we didn't ask for
         r16(DCPCFG) = 0;                        // status stage: OUT, the other way
     } else if (len) {
         r16(DCPCFG) = 0x0010;                   // data stage out
         fifo_select(0x20);                      // ISEL: the CPU writes the DCP
         fifo_write(data, len);
         r16(BEMPSTS) = static_cast<uint16_t>(~1u);
-        r16(DCPCTR) = PID_BUF;
-        if (!wait(BEMPSTS, 1, 200)) return -1;
+        dcp_stage(PID_BUF);
+        if (!wait(BEMPSTS, 1, 200)) return fail("data out");
         got = len;
         r16(DCPCFG) = 0;                        // status stage: IN
     } else {
         r16(DCPCFG) = 0x0010;                   // no data stage: the status stage is an IN
     }
+    // The status stage, host side (as Linux's r8a66597-hcd): after an IN data
+    // stage, a zero-length OUT; otherwise a zero-length IN. CCPL is a
+    // function-mode bit the host ignores; the emulator's model wants it.
     r16(BEMPSTS) = static_cast<uint16_t>(~1u);
-    r16(DCPCTR) = CCPL | PID_BUF;
-    if (!wait(BEMPSTS, 1, 200)) return -1;
+    r16(BRDYSTS) = static_cast<uint16_t>(~1u);
+    if (len && in) {
+        r16(DCPCFG) = 0x0010;                   // OUT
+        fifo_select(0x20);
+        r16(CFIFOCTR) = BCLR | BVAL;            // a zero-length packet
+    } else {
+        r16(DCPCFG) = 0;                        // IN
+        fifo_select(0);
+        r16(CFIFOCTR) = BCLR;                   // nothing stale may pass for the ZLP
+    }
+    dcp_stage(CCPL | PID_BUF);
+    const int64_t until = tmu_us64() + 200000;
+    // Done when the zero-length OUT has left (BEMPSTS, or DCPCTR.BSTS back
+    // to 1: the buffer is the CPU's again) or the zero-length IN has arrived
+    // (BRDYSTS, or FRDY); on the deck the STS flags don't latch.
+    if (len && in) {
+        for (int i = 0; i < 1000; i++) (void)r16(SYSCFG);      // let BSTS drop first
+        while (!(r16(BEMPSTS) & 1) && !(r16(DCPCTR) & 0x8000))
+            if (tmu_us64() > until) return fail("status");
+    } else {
+        while (!(r16(BRDYSTS) & 1) && !(r16(CFIFOCTR) & FRDY))
+            if (tmu_us64() > until) return fail("status");
+        r16(CFIFOCTR) = BCLR;                   // drop the zero-length IN
+    }
     r16(BEMPSTS) = static_cast<uint16_t>(~1u);
+    r16(BRDYSTS) = static_cast<uint16_t>(~1u);
     return got;
 }
 
@@ -110,16 +175,33 @@ void pipe_setup(int pipe, bool out, uint8_t ep, uint16_t mps)
     r16(PIPECTR(pipe)) = SQCLR;                 // DATA0, PID NAK
 }
 
+// Bulk transfers poll the pipe itself (FRDY, PIPEnCTR.BSTS) as well as the
+// BRDY / BEMP status bits: on the deck the status bits don't always latch.
+void bulk_diag(const char *what, int pipe)
+{
+    static int n;
+    if (n++ < 6)
+        con_printf("usb: bulk %s: PIPECTR %04x BRDYSTS %04x NRDYSTS %04x BEMPSTS %04x CFIFOSEL %04x CFIFOCTR %04x\n", what,
+                   r16(PIPECTR(pipe)), r16(BRDYSTS), r16(NRDYSTS), r16(BEMPSTS), r16(CFIFOSEL), r16(CFIFOCTR));
+}
+
 bool bulk_out(const uint8_t *src, int len)
 {
     fifo_select(kOut);
     r16(CFIFOCTR) = BCLR;
     fifo_write(src, len);
     r16(BEMPSTS) = static_cast<uint16_t>(~(1u << kOut));
+    r16(NRDYSTS) = static_cast<uint16_t>(~(1u << kOut));
     r16(PIPECTR(kOut)) = PID_BUF;
-    const bool ok = wait(BEMPSTS, 1u << kOut, 500);
+    for (int i = 0; i < 1000; i++) (void)r16(SYSCFG);  // let BSTS drop
+    const int64_t until = tmu_us64() + 500000;
+    bool ok = true;
+    while (!(r16(BEMPSTS) & (1u << kOut)) && !(r16(PIPECTR(kOut)) & 0x8000)) {
+        if ((r16(PIPECTR(kOut)) & 3) == 3 || tmu_us64() > until) { ok = false; break; }
+    }
+    if (!ok) bulk_diag("out", kOut);
     r16(PIPECTR(kOut)) = 0;
-    return ok && !(r16(NRDYSTS) & (1u << kOut));
+    return ok;
 }
 
 // Read exactly `len` (≤ 1024) bytes from the IN pipe.
@@ -134,16 +216,37 @@ int bulk_in(uint8_t *dst, int len)
     r16(PIPECTR(kIn)) = PID_BUF;
     int got = 0;
     while (got < len) {
-        if (!wait(BRDYSTS, 1u << kIn, 1000)) break;
+        const int64_t until = tmu_us64() + 1000000;
+        bool ready = false;
+        while (!(ready = (r16(CFIFOCTR) & FRDY) != 0)) {
+            if ((r16(PIPECTR(kIn)) & 3) == 3 || tmu_us64() > until) break;
+        }
+        if (!ready) { bulk_diag("in", kIn); break; }
         r16(BRDYSTS) = static_cast<uint16_t>(~(1u << kIn));
         const int n = fifo_read(dst + got, len - got);
-        if (!n) break;
+        if (!n) { r16(CFIFOCTR) = BCLR; break; }
         got += n;
         if (n % mps_in_) break;                 // short packet: the device ended it
     }
     r16(PIPECTR(kIn)) = 0;
     r16(PIPETRE(kIn)) = 0;
     return got;
+}
+
+// Bulk-only reset recovery (BOT 5.3.4): Mass Storage Reset, then clear the
+// halt on both bulk endpoints and start both pipes' toggles at DATA0.
+void reset_recovery()
+{
+    control(0x21, 0xFF, 0, 0, 0, nullptr);
+    control(0x02, 1, 0, ep_in_ | 0x80, 0, nullptr);
+    control(0x02, 1, 0, ep_out_, 0, nullptr);
+    for (int p = kOut; p <= kIn; p++) {
+        if ((r16(PIPECTR(p)) & 3) == 3) r16(PIPECTR(p)) = 2;
+        r16(PIPECTR(p)) = 0;
+        r16(PIPECTR(p)) = SQCLR;
+    }
+    fifo_select(kOut);
+    r16(CFIFOCTR) = BCLR;
 }
 
 // One SCSI command over bulk-only transport.  Data IN into `data` (≤ 1024 bytes).
@@ -168,25 +271,53 @@ bool scsi(const uint8_t *cdb, int cdb_len, uint8_t *data, uint32_t data_len)
 
 bool open_stick(uint32_t ms)
 {
+    con_printf("usb: before SYSCFG %04x SYSSTS0 %04x DVSTCTR0 %04x\n", r16(SYSCFG), r16(SYSSTS0), r16(DVSTCTR0));
     r16(SYSCFG) = 0x0461;                       // SCKE | DCFM (host) | DRPD (pull-downs) | USBE ⚠ bits per the R8A66597 layout
     r16(INTSTS1) = 0;
-    r16(INTENB1) = BCHG;                        // tells us when a device comes or goes
-    if (!wait(INTSTS1, BCHG, ms) && !(r16(SYSSTS0) & 3)) return false;
+    // BCHG tells us when a device comes or goes; SACK / SIGN end a setup
+    // stage. Enabled so the real controller latches them (Linux's driver
+    // does); the CPU's interrupts stay masked, we poll.
+    r16(INTENB1) = BCHG | SACK | SIGN;
+    // Same for the pipes' ready / empty flags: with their enables clear the
+    // real controller never sets BRDYSTS / BEMPSTS (the data sat in the FIFO,
+    // FRDY set, with BRDYSTS 0). Every pipe: the bulk pipes need them too.
+    r16(0x36) = 0x03FF;                         // BRDYENB
+    r16(0x3A) = 0x03FF;                         // BEMPENB
+    r16(0x38) = 0x03FF;                         // NRDYENB
+    // A device already attached (stock enumerated it before the takeover)
+    // raises no BCHG. At full or low speed the line state (SYSSTS0.LNST)
+    // shows it; at high speed the idle line reads SE0 (LNST 0), but
+    // DVSTCTR0.RHST still holds the speed it reset to.
+    if (!wait(INTSTS1, BCHG, ms) && !(r16(SYSSTS0) & 3) && !(r16(DVSTCTR0) & 7)) {
+        con_printf("usb: no device (SYSCFG %04x SYSSTS0 %04x DVSTCTR0 %04x INTSTS1 %04x)\n",
+                   r16(SYSCFG), r16(SYSSTS0), r16(DVSTCTR0), r16(INTSTS1));
+        return false;
+    }
     r16(INTSTS1) = static_cast<uint16_t>(~BCHG);
     r16(DVSTCTR0) = USBRST;                     // bus reset, 50 ms
     tmu_delay_us(50000);
     r16(DVSTCTR0) = UACT;                       // SOFs on
     tmu_delay_us(20000);
+    // Each device address's speed (DEVADDn.USBSPD, as Linux's r8a66597-hcd
+    // sets it): stock enumerated the stick at high speed and left 0xC0 in
+    // DEVADD0/1, so our full-speed SETUPs went out at the wrong speed and
+    // the stick never ACKed (SIGN). Set them from the speed the reset chose.
+    const uint16_t rhst = r16(DVSTCTR0) & 7;
+    const uint16_t spd = rhst == 1 ? 0x0040 : rhst == 3 ? 0x00C0 : 0x0080;
+    r16(0xD0) = spd;                            // DEVADD0: the default address
+    r16(0xD2) = spd;                            // DEVADD1: the address we assign
+    con_printf("usb: after reset DVSTCTR0 %04x SYSSTS0 %04x, speed %u\n", r16(DVSTCTR0), r16(SYSSTS0), rhst);
 
     addr_ = 0;
     mps0_ = 8;
     uint8_t d[256];
-    if (control(0x80, 6, 0x0100, 0, 8, d) < 8) { con_printf("usb: no device descriptor\n"); return false; }
+    int dn = control(0x80, 6, 0x0100, 0, 8, d);
+    if (dn < 8) { con_printf("usb: no device descriptor (%d bytes)\n", dn); return false; }
     mps0_ = d[7] ? d[7] : 8;
     if (control(0x00, 5, 1, 0, 0, nullptr) < 0) { con_printf("usb: SET_ADDRESS refused\n"); return false; }
     addr_ = 1;
     tmu_delay_us(5000);
-    if (control(0x80, 6, 0x0100, 0, 18, d) < 18) return false;
+    if (control(0x80, 6, 0x0100, 0, 18, d) < 18) { con_printf("usb: full device descriptor failed\n"); return false; }
     con_printf("usb: device %04x:%04x\n", d[8] | d[9] << 8, d[10] | d[11] << 8);
     if (control(0x80, 6, 0x0200, 0, 9, d) < 9) return false;
     const int total = d[2] | d[3] << 8;
@@ -202,12 +333,14 @@ bool open_stick(uint32_t ms)
         }
     }
     if (!ep_in_ || !ep_out_) { con_printf("usb: not a mass-storage stick\n"); return false; }
-    if (control(0x00, 9, d[5], 0, 0, nullptr) < 0) return false;   // SET_CONFIGURATION
+    if (control(0x00, 9, d[5], 0, 0, nullptr) < 0) { con_printf("usb: SET_CONFIGURATION failed\n"); return false; }
+    con_printf("usb: config %u, bulk out ep%u in ep%u, %u/%u bytes\n", d[5], ep_out_, ep_in_, mps_out_, mps_in_);
     pipe_setup(kOut, true, ep_out_, mps_out_);
     pipe_setup(kIn, false, ep_in_, mps_in_);
+    tmu_delay_us(100000);                       // some sticks want a moment after SET_CONFIGURATION
 
     const uint8_t tur[6] = {0};
-    for (int i = 0; i < 10 && !scsi(tur, 6, nullptr, 0); i++) tmu_delay_us(100000);
+    for (int i = 0; i < 10 && !scsi(tur, 6, nullptr, 0); i++) { reset_recovery(); tmu_delay_us(100000); }
     const uint8_t cap_cmd[10] = {0x25};
     uint8_t cap[8];
     if (!scsi(cap_cmd, 10, cap, 8)) { con_printf("usb: READ CAPACITY failed\n"); return false; }

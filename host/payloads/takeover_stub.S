@@ -16,7 +16,7 @@ _stub:
     jmp     @r0
     nop
     .align 2
-.Largs: .long 0xA8080A00
+.Largs: .long 0xB48FFF00
 .Lsrc:  .long 0xB4800000
 .Llen:  .long IMG_LEN
 .Ltake: .long 0xB4900000

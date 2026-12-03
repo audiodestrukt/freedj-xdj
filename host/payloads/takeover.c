@@ -5,8 +5,9 @@
  * Linked at 0xB4900000 (P2), outside the image's destination; the image is
  * staged at P[0] by the fast loader first. Entered through the GD redirect.
  *   P[0] source (P2), P[1] length in bytes (multiple of 4)
- * The args live in the scratch gap at 0x08080A00, which the copy overwrites,
- * so they are read first.
+ * The args live at 0x148FFF00, between the staged image and this code: the
+ * scratch gap stock's tools use (0x08080A00) is FreeDJ's own code once FreeDJ
+ * runs, and a reload from FreeDJ's shell (host/xdj_freedj.py) uses this too.
  *
  * Stock's state that could corrupt the copy or the new image is stopped:
  *  - interrupts: SR.BL = 1, IMASK = 15 (FreeDJ is polled; it expects this);
@@ -20,7 +21,7 @@
  * emulator's -kernel path and cdj2000/main/start.S expect. Never returns.
  */
 #include <stdint.h>
-#define P ((volatile uint32_t *)0xA8080A00u)
+#define P ((volatile uint32_t *)0xB48FFF00u)   /* just below the takeover: not in any image */
 
 __attribute__((section(".text.startup"), noreturn)) void _start(void)
 {
