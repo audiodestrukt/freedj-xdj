@@ -357,3 +357,15 @@ First run on the deck: upload and GD went through; stock's shell stopped
 answering (as expected: the deck is FreeDJ's until a power cycle). Next:
 FreeDJ runs entirely uncached (P2) -- the screen test showed that is ~25x
 slow -- so link its .text at P1 with the I-cache on (data can stay P2).
+
+### First boot on the deck (2026-12-02): FreeDJ's screen is up
+
+The first two takeovers left the panel fading out (the stock image washing
+away over seconds): FreeDJ's LCDC driver wrote a bare `1` to 0x474, which on
+the SH7724 is **LDCNT2R** (bit 0 DO, bit 1 ME main LCD enable, bit 2 SE). That
+cleared ME and switched the panel's signal off; the emulator only models bit
+0. Fixed in `cdj2000/main/screen_lcdc.cpp` (OR in DO|ME, keep stock's bits).
+An SQ=0 build faded the same way, so the store queues were not the cause.
+
+With the fix (SQ=1 build) the panel shows FreeDJ's deck screen: the red
+playhead and "no track". A snowy line at the top of the panel is open.

@@ -7,7 +7,7 @@
 // second start-address register and flip bit 1 of LDRCNTR, which swaps the
 // scan-out at the next frame, as cdj-nxs2-qemu's LCDC model describes the
 // controller (LDSA1R 0x430 and its second at 0x2430, LDMLSR 0x438 the line
-// stride, LDCNTR 0x474 bit 0 display on, LDRCNTR 0x478).
+// stride, LDCNTR 0x474 = LDCNT2R: bit 0 DO, bit 1 ME (main LCD enable), LDRCNTR 0x478).
 //
 // ⚠ Only what the emulator reads is set.  A real panel also needs the
 // LCDC's clock, its pins, the panel's timings and its data format (LDMT1R
@@ -51,7 +51,12 @@ void start()
     reg(LDSA1R_2) = bus(fbs[1]);
     reg(LDMLSR) = W * 2;
     reg(LDRCNTR) = 0;
-    reg(LDCNTR) = 1;                         // display on
+    // 0x474 is LDCNT2R on the SH7724 (Linux sh_mobile_lcdc's name): bit 0 DO
+    // (display operation), bit 1 ME (main LCD enable), bit 2 SE (sub LCD).
+    // Writing a bare 1 cleared ME and switched the panel's signal off on the
+    // real deck (the image faded; the emulator only models bit 0). Keep what
+    // was set up before us and add DO | ME.
+    reg(LDCNTR) = reg(LDCNTR) | 3u;
     shown = 0;
     started = true;
     con_printf("screen: LCDC on, %dx%d RGB565\n", W, H);

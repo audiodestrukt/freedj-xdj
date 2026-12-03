@@ -31,9 +31,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--run', action='store_true')
     ap.add_argument('--no-build', action='store_true', help='use main.bin as it is')
+    ap.add_argument('--sq', type=int, choices=(0, 1), default=1, help='store-queue blitter (SQ=1, the deployable build) or plain stores')
     a = ap.parse_args()
     if not a.no_build:
-        subprocess.run(['make', '-s', '-C', os.path.join(ROOT, 'cdj2000'), 'BOARD=xdj1000mk2', 'SQ=1'], check=True)
+        subprocess.run(['make', '-s', '-C', os.path.join(ROOT, 'cdj2000'), 'BOARD=xdj1000mk2', f'SQ={a.sq}'], check=True)
     b.make('fastload.bin', 'takeover.bin')
     img = b.padded(open(IMG, 'rb').read())
     take = b.padded(open(os.path.join(b.PAYLOADS, 'takeover.bin'), 'rb').read())
