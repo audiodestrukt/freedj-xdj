@@ -162,8 +162,15 @@ extern "C" int main()
                        worst[0], worst[1], worst[2], worst[3], worst[4]);
             for (uint32_t &w : worst) w = 0;
         }
-        next += 10000;                                  // a panel exchange every 10 ms
+        // A panel exchange every 10 ms. The other tasks (the network is
+        // polled here too) run at least once every pass: when a pass runs
+        // long (a screen redraw), the slot is already gone, and a loop that
+        // only yields while early never yields at all -- the deck stopped
+        // hearing the network. Fallen a whole slot behind, start again from
+        // now rather than racing to catch up.
+        next += 10000;
+        if (static_cast<int32_t>(tmu_us() - next) > 10000) next = tmu_us();
         t_stage = tmu_us();
-        while (static_cast<int32_t>(tmu_us() - next) < 0) { coop_yield(); stage(4); }
+        do { coop_yield(); stage(4); } while (static_cast<int32_t>(tmu_us() - next) < 0);
     }
 }
