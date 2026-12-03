@@ -58,6 +58,10 @@ int fifo_read(uint8_t *dst, int max)
 
 void fifo_write(const uint8_t *src, int n)
 {
+    // The port takes data only once FRDY says the pipe is on it (as Linux's
+    // r8a66597 waits): uncached we never got here that soon; cached, the
+    // first words of a CBW were lost and the stick stalled every command.
+    for (const int64_t until = tmu_us64() + 10000; !(r16(CFIFOCTR) & FRDY) && tmu_us64() < until;) {}
     int i = 0;
     for (; i + 4 <= n; i += 4) { uint32_t w; memcpy(&w, src + i, 4); r32(CFIFO) = w; }
     // The odd tail bytes: byte stores with MBW still 32-bit, little-endian
@@ -152,7 +156,7 @@ int control(uint8_t type, uint8_t req, uint16_t value, uint16_t index, uint16_t 
     // to 1: the buffer is the CPU's again) or the zero-length IN has arrived
     // (BRDYSTS, or FRDY); on the deck the STS flags don't latch.
     if (len && in) {
-        for (int i = 0; i < 1000; i++) (void)r16(SYSCFG);      // let BSTS drop first
+        tmu_delay_us(50);                                       // let BSTS drop first (a timed wait: the code runs cached now)
         while (!(r16(BEMPSTS) & 1) && !(r16(DCPCTR) & 0x8000))
             if (tmu_us64() > until) return fail("status");
     } else {
@@ -193,7 +197,7 @@ bool bulk_out(const uint8_t *src, int len)
     r16(BEMPSTS) = static_cast<uint16_t>(~(1u << kOut));
     r16(NRDYSTS) = static_cast<uint16_t>(~(1u << kOut));
     r16(PIPECTR(kOut)) = PID_BUF;
-    for (int i = 0; i < 1000; i++) (void)r16(SYSCFG);  // let BSTS drop
+    tmu_delay_us(50);                                   // let BSTS drop (timed: the code runs cached now)
     const int64_t until = tmu_us64() + 500000;
     bool ok = true;
     while (!(r16(BEMPSTS) & (1u << kOut)) && !(r16(PIPECTR(kOut)) & 0x8000)) {
