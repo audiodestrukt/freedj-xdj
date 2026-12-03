@@ -109,7 +109,9 @@ extern "C" int main()
         cdj::set_lamp(lamps, cdj::kLampReloop, l.reloop);
         cdj::set_lamp(lamps, cdj::kLampMasterTempo, l.master_tempo);
         cdj::set_lamp(lamps, cdj::kLampTempoReset, l.tempo_reset);
-        if (cdj::panel_exchange(lamps, report)) {
+        if (!cdj::panel_ready()) {
+            // the panel is still busy with the last frame: come back next pass
+        } else if (cdj::panel_exchange(lamps, report)) {
             if (!linked) { linked = true; con_printf("panel: link up\n"); }
             const int n = decoder.feed(report, ev, 16);
             for (int i = 0; i < n; i++) {

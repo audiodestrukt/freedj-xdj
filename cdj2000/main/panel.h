@@ -17,6 +17,7 @@ struct Frame { uint8_t b[kPayload] = {}; };
 void panel_init();
 // One exchange: send `lamps`, take the panel's reply.  False (and `report`
 // untouched) on a timeout, a bad checksum or a missing sync byte.
+bool panel_ready();   // XDJ-1000MK2: the panel's BUSY says ready (always true elsewhere)
 bool panel_exchange(const Frame &lamps, Frame &report);
 
 // Lamp bits in the main board's frame.

@@ -11,7 +11,7 @@ constexpr uint32_t kBase = 0xFFE20000u;
 inline volatile uint16_t &r16(uint32_t o) { return *reinterpret_cast<volatile uint16_t *>(kBase + o); }
 inline volatile uint8_t &r8(uint32_t o) { return *reinterpret_cast<volatile uint8_t *>(kBase + o); }
 constexpr uint32_t SCSMR = 0x00, SCBRR = 0x04, SCSCR = 0x08, SCFTDR = 0x0C, SCFSR = 0x10,
-                   SCFRDR = 0x14, SCFCR = 0x18, SCLSR = 0x24;
+                   SCFRDR = 0x14, SCFCR = 0x18, SCFDR = 0x1C, SCLSR = 0x24;
 constexpr uint16_t RDF = 0x0002, TDFE = 0x0020, TEND = 0x0040;
 
 uint8_t checksum(const uint8_t *p)
@@ -58,8 +58,89 @@ void diag(const char *what, int got, const uint8_t *rx)
 }
 } // namespace
 
+#if BOARD_XDJ1000MK2
+// The XDJ-1000MK2's panel paces the link with BUSY, on the SH7724's PK0
+// (stock 1.45: the exchange at 0x0942A1C6 and its DMA-done handler, and the
+// waits at 0x0942B5E4 / 0x0942BA28). The panel reads ready when PK0 reads 0;
+// the main board then holds PK0 low through the frame and sets it high again
+// when the frame is done. Without the low the panel never answers (the line
+// idles 0xFF), as freedj-3000's analyser found
+// (docs/reference/xdj-1000mk2-panel-bus.md there).
+namespace {
+volatile uint8_t &pkdr() { return *reinterpret_cast<volatile uint8_t *>(0xA4050132u); }
+uint32_t last_end;
+void spin_us(uint32_t us) { const uint32_t t = tmu_us(); while (tmu_us() - t < us) {} }
+} // namespace
+
+bool panel_ready()
+{
+    // Ready, or 5 ms gone (stock times its wait out too; the emulator's port
+    // reads back what was written).
+    return !(pkdr() & 1) || tmu_us() - last_end > 5000;
+}
+
 bool panel_exchange(const Frame &lamps, Frame &report)
 {
+    uint8_t tx[kFrame], rx[kFrame];
+    for (int i = 0; i < kPayload; i++) tx[i] = lamps.b[i];
+    tx[kPayload] = checksum(tx);
+    tx[kPayload + 1] = kSync;
+
+    pkdr() = static_cast<uint8_t>(pkdr() & ~1);                // BUSY low: this frame is ours
+    // As stock: TE / RE off, both FIFOs reset, errors cleared; then the
+    // first 16 bytes into the transmit FIFO before TE / RE go on, so the
+    // clock runs only for our frame.
+    r16(SCSCR) = static_cast<uint16_t>(r16(SCSCR) & ~0x30);
+    r16(SCFCR) = static_cast<uint16_t>(r16(SCFCR) | 0x06);
+    if (r16(SCLSR) & 1) r16(SCLSR) = 0;
+    r16(SCFSR) = static_cast<uint16_t>(r16(SCFSR) & ~(0x0080 | 0x0010 | 0x0008 | 0x0004 | 0x0001));
+    r16(SCFCR) = static_cast<uint16_t>(r16(SCFCR) & ~0x06);
+    spin_us(28);                                               // stock's gap before the first clock
+    int sent = 0, got = 0;
+    while (sent < 16) r8(SCFTDR) = tx[sent++];
+    r16(SCSCR) = static_cast<uint16_t>(r16(SCSCR) | 0x30);
+    const uint32_t t0 = tmu_us();
+    bool ok = true;
+    while (got < kFrame) {
+        while (got < kFrame && (r16(SCFDR) & 0x7F)) rx[got++] = r8(SCFRDR);
+        if (sent < kFrame && (r16(SCFDR) >> 8 & 0x7F) < 16) r8(SCFTDR) = tx[sent++];
+        if (tmu_us() - t0 > 5000) { ok = false; break; }
+    }
+    r16(SCSCR) = static_cast<uint16_t>(r16(SCSCR) & ~0x30);    // off between frames, as stock
+    r16(SCFSR) = static_cast<uint16_t>(r16(SCFSR) & ~(RDF | TDFE | TEND));
+    pkdr() = static_cast<uint8_t>(pkdr() | 1);                 // BUSY released
+    last_end = tmu_us();
+    if (!ok) { diag("timeout", got, rx); return false; }
+    if (rx[kPayload + 1] != kSync || rx[kPayload] != checksum(rx)) { diag("bad frame", got, rx); return false; }
+    for (int i = 0; i < kPayload; i++) report.b[i] = rx[i];
+    return true;
+}
+#else
+bool panel_ready() { return true; }
+
+bool panel_exchange(const Frame &lamps, Frame &report)
+{
+#if BOARD_XDJ1000MK2
+    struct Busy {                               // PK0 low for the frame, high after, however it ends
+        Busy() { pkdr() = static_cast<uint8_t>(pkdr() & ~1); }
+        ~Busy() {
+            r16(SCSCR) = static_cast<uint16_t>(r16(SCSCR) & ~0x30);   // TE / RE off between frames, as stock
+            pkdr() = static_cast<uint8_t>(pkdr() | 1);
+            last_end = tmu_us();
+        }
+    } busy;
+    // As stock: with TE / RE off, reset both FIFOs and clear the errors, then
+    // turn them on for this frame only. A FIFO reset with RE on left the last
+    // frame's tail in the receive FIFO, so every frame read 16 bytes late.
+    r16(SCSCR) = static_cast<uint16_t>(r16(SCSCR) & ~0x30);
+    r16(SCFCR) = static_cast<uint16_t>(r16(SCFCR) | 0x06);
+    if (r16(SCLSR) & 1) r16(SCLSR) = 0;
+    r16(SCFSR) = static_cast<uint16_t>(r16(SCFSR) & ~(0x0080 | 0x0010 | 0x0008 | 0x0004 | 0x0001));
+    r16(SCFCR) = static_cast<uint16_t>(r16(SCFCR) & ~0x06);
+    { const uint32_t t = tmu_us(); while (tmu_us() - t < 28) {} }   // stock's gap before the first clock
+    xdj_preload(lamps);
+    r16(SCSCR) = static_cast<uint16_t>(r16(SCSCR) | 0x30);
+#endif
     uint8_t tx[kFrame], rx[kFrame];
     for (int i = 0; i < kPayload; i++) tx[i] = lamps.b[i];
     tx[kPayload] = checksum(tx);
@@ -88,6 +169,7 @@ bool panel_exchange(const Frame &lamps, Frame &report)
     for (int i = 0; i < kPayload; i++) report.b[i] = rx[i];
     return true;
 }
+#endif
 
 namespace {
 struct KeyMap { uint8_t off, mask; deck::Type type; int16_t delta; float position; };
