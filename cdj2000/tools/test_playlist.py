@@ -15,7 +15,7 @@ from pdbimage import export_pdb
 from test_link import QEMU, MACHINE, IMAGE, dsp_idle_env
 
 W, H = 800, 480
-Y0, RH = 48, 34
+Y0, RH = 102, 28      # the XDJ skin's list rows (common/xdj_skin.h)
 
 
 def wav():

@@ -15,9 +15,11 @@ from fatimage import make_image, anlz
 from test_link import QEMU, MACHINE, IMAGE, dsp_idle_env
 
 SECONDS = 60
-OV_Y = 306          # mid XDJ overview band (dd_xdj1000mk2 ov_y0 282 .. ov_y1 330)
-SCREEN_W = 800
-WAVE_Y = 150        # mid XDJ detailed-waveform band (wave_y0 48 .. wave_y1 268)
+# The XDJ skin (common/xdj_skin.h): the overview 102..621 x 406..448, the
+# enlarged waveform 152..628 x 163..317, the TRACK readout an inert spot.
+OV_Y, OV_X0, OV_W = 427, 102, 519
+WAVE_Y = 240
+INERT = (130, 372)
 W, H = 800, 480
 
 
@@ -84,18 +86,19 @@ def main(image):
         if not ok: fails.append(name)
     try:
         check("the track loads", bool(wait_for(r"deck: loaded Touch\.wav", 25)))
-        # Touch the overview at x=600 (0.75 across) -> ~45 s into a 60 s track.
+        # Touch the overview 0.75 across -> ~45 s into a 60 s track.
+        tx = OV_X0 + OV_W * 3 // 4
         for _ in range(3):                      # the panel filter wants a few down frames
-            touch(600, OV_Y, 400); pump(0.5)
+            touch(tx, OV_Y, 400); pump(0.5)
             if re.search(r"deck: needle seek to (\d+) ms", out[0]): break
         m = wait_for(r"deck: needle seek to (\d+) ms", 3)
         ms = int(m.group(1)) if m else -1
-        want = 600 * SECONDS * 1000 // SCREEN_W     # 45000 ms
+        want = (tx - OV_X0) * SECONDS * 1000 // OV_W   # ~45000 ms
         check("touching the overview needle-seeks there", m is not None and abs(ms - want) < 2500,
               f"seek {ms} ms, wanted ~{want} ms")
-        # A touch in the inert info row (below the overview) does nothing.
+        # A touch somewhere inert (the TRACK readout) does nothing.
         before = len(re.findall(r"needle seek", out[0]))
-        touch(400, 420, 400); pump(0.8)
+        touch(*INERT, 400); pump(0.8)
         after = len(re.findall(r"needle seek", out[0]))
         check("a touch off the overview does not seek", after == before, f"{before}->{after}")
 

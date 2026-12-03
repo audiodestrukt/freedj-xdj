@@ -19,14 +19,23 @@ from test_link import QEMU, MACHINE, IMAGE, dsp_idle_env
 
 # The screen's geometry (common/deck_draw.c's layouts): the CDJ-2000's display
 # processor at 480x255 (234 shown), the XDJ-1000MK2's LCDC at 800x480.
+# The XDJ draws its own skin (common/xdj_skin.h: the unit's playback screen).
+# Its emulator image should be built SQ=0: QEMU's store queues don't write
+# (the deck's do), and the screen's fills would be missing.
 if MACHINE == "cdj2000":
     W, H = 480, 255
-    HEAD_X, WAVE_Y0, WAVE_Y1, OV_Y0, OV_Y1, INFO_Y = 200, 26, 126, 132, 156, 164
-    BIG = (14, 50); BEAT = (184, 18, 14, 24); TITLE = (8, 150, 4, 18)
+    HEAD_X, WAVE_X1, WAVE_Y0, WAVE_Y1, OV_Y0, OV_Y1, INFO_Y = 200, 480, 26, 126, 132, 156, 164
+    BIG = (14, 50); TITLE = (8, 150, 4, 18)
+    BEATS = [(184 + i * 18 + 7, 164 + 24 + 7) for i in range(4)]     # the four beat-in-bar boxes' centres
+    OV_X0, OV_W, FOOT = 0, W, H
+    marker_px = lambda c: min(c) > 200                                # white, standing out above the overview
 else:
     W, H = 800, 480
-    HEAD_X, WAVE_Y0, WAVE_Y1, OV_Y0, OV_Y1, INFO_Y = 330, 48, 268, 282, 330, 346
-    BIG = (24, 85); BEAT = (300, 32, 26, 42); TITLE = (14, 250, 8, 32)
+    HEAD_X, WAVE_X1, WAVE_Y0, WAVE_Y1, OV_Y0, OV_Y1, INFO_Y = 390, 628, 163, 317, 406, 448, 331
+    BIG = (15, 65); TITLE = (100, 400, 62, 96)
+    BEATS = [(244 + i * 58 + 27, 140) for i in range(4)]             # the phase meter's beat row
+    OV_X0, OV_W, FOOT = 102, 519, 452                                 # FOOT: above the frame-rate readout
+    marker_px = lambda c: c[0] > 200 and c[1] < 90 and c[2] < 90      # red, standing out above the overview
 SECONDS = 60
 
 
@@ -108,7 +117,7 @@ def main(image):
         if not ok: fails.append(name)
     def marker_x(px):           # the overview's position marker: the white column standing out above it
         y = OV_Y0 - 1
-        xs = [x for x in range(W) if min(at(px, x, y)) > 200]
+        xs = [x - OV_X0 for x in range(OV_X0, OV_X0 + OV_W) if marker_px(at(px, x, y))]
         return sum(xs) / len(xs) if xs else -1
     try:
         for _ in range(50):
@@ -124,7 +133,7 @@ def main(image):
         check("the cue marker over it (the first beat)", cue[0] > 200 and 100 < cue[1] < 190 and cue[2] < 60, str(cue))
         title = sum(1 for x in range(TITLE[0], TITLE[1]) for y in range(TITLE[2], TITLE[3]) if min(at(a, x, y)) > 180)
         check("the title is written", title > 40, f"{title} bright pixels")
-        blue = sum(1 for x in range(HEAD_X + 2, W) for y in range(WAVE_Y0, WAVE_Y1) if at(a, x, y)[2] > 200 and at(a, x, y)[0] < 120)
+        blue = sum(1 for x in range(HEAD_X + 2, WAVE_X1) for y in range(WAVE_Y0, WAVE_Y1) if at(a, x, y)[2] > 200 and at(a, x, y)[0] < 120)
         check("the waveform ahead of the playhead is drawn", blue > 500, f"{blue} blue pixels")
         key("0x10:0x01:200")
         check("PLAY plays", wait_for(r"deck: play at", 5))
@@ -136,14 +145,14 @@ def main(image):
         mb, mc = marker_x(b), marker_x(c)
         check("the overview's marker moves on", 0 <= mb < mc, f"x {mb:.1f} then {mc:.1f}")
         check("the time left counts down", band(b, INFO_Y + BIG[0], INFO_Y + BIG[1]) != band(c, INFO_Y + BIG[0], INFO_Y + BIG[1]))
-        lit = [i for i in range(4) if max(at(c, BEAT[0] + i * BEAT[1] + BEAT[2] // 2, INFO_Y + BEAT[3] + BEAT[2] // 2)) > 200]
+        lit = [i for i, (x, y) in enumerate(BEATS) if max(at(c, x, y)) > 200]
         check("one beat-in-bar box is lit", len(lit) == 1, str(lit))
         key("0x10:0x01:200")
         check("PLAY again pauses", wait_for(r"deck: pause at", 5))
         pump(1)
         d = dump("paused1")
         m = re.search(r"deck: pause at (\d+) ms", out[0])
-        expect = W * int(m.group(1)) / 1000 / SECONDS if m else -1
+        expect = OV_W * int(m.group(1)) / 1000 / SECONDS if m else -1
         check("paused, the overview's marker is where the track stopped", m and abs(marker_x(d) - expect) <= 1.5,
               f"marker {marker_x(d):.1f}, {m.group(1) if m else '-'} ms -> {expect:.1f}")
         # "Stand still": once paused, the waveform and readouts stop changing.
@@ -155,7 +164,7 @@ def main(image):
         for i in range(8):
             pump(0.6)
             e = dump("paused2" if i == 0 else f"paused_s{i}")
-            if band(prev, 0, OV_Y0) == band(e, 0, OV_Y0) and band(prev, INFO_Y, H) == band(e, INFO_Y, H):
+            if band(prev, 0, OV_Y0) == band(e, 0, OV_Y0) and band(prev, INFO_Y, FOOT) == band(e, INFO_Y, FOOT):
                 stable = True; break
             prev = e
         check("paused, the waveform, playhead and readouts stand still", stable)

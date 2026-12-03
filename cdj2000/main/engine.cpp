@@ -8,6 +8,7 @@
 // continuous phase), as the nexus-class decks and the XDJ-1000MK2 do; it runs
 // off the rekordbox grid, so it needs no on-device analysis.
 #include "engine.h"
+#include "xdj_skin.h"
 #include "stream.h"
 #include "wsola.h"
 #include "rekordbox.h"
@@ -39,11 +40,9 @@ constexpr int64_t kDecodeBudgetUs = 4000;       // per pass, after the DSP is fe
 constexpr float kSyncPhaseGain = 0.2f, kSyncNudgeMax = 0.1f;
 // Needle search: the XDJ overview band (dd_xdj1000mk2 ov_y0..ov_y1) across the
 // 800 px screen. Touch there jumps the playhead. Touch is an XDJ-only input.
-constexpr int kNeedleY0 = 282, kNeedleY1 = 330, kScreenW = 800;
-// The touch browse list (dd_xdj1000mk2 browse_y0 / row_h / rows_max).
-constexpr int kBrowseY0 = 48, kBrowseRowH = 34, kBrowseRowsMax = 12;
-// The detailed-waveform band (dd_xdj1000mk2 wave_y0/y1); a tap there cycles zoom.
-constexpr int kWaveY0 = 48, kWaveY1 = 268, kZoomLevels = 3;
+// Touch: the XDJ skin's rects (common/xdj_skin.h), shared with the drawing.
+constexpr int kZoomLevels = 3;
+const int kBrowseRowsMax = XDJ_LIST_ROWS;   // rows the browse list shows at once
 
 struct Track { std::string audio, anlz, key; float bpm; uint32_t id; };   // id: rekordbox's (export.pdb), 0 = none; key: musical key
 std::vector<Track> list;
@@ -116,6 +115,7 @@ void tempoFromFader()
 
 uint32_t loaded_id;      // the loaded track's rekordbox ID, for Link
 char loaded_key[12];     // the loaded track's musical key ("" if none)
+int loaded_no;           // the loaded track's place in the list, 1-based
 
 bool load(int i)
 {
@@ -147,6 +147,7 @@ bool load(int i)
     seek(d.cue);
     d.loaded = true;
     loaded_id = t.id;
+    loaded_no = i + 1;
     { int j = 0; for (; j < (int)sizeof loaded_key - 1 && t.key[j]; j++) loaded_key[j] = t.key[j]; loaded_key[j] = 0; }
     generation++;
     con_printf("deck: loaded %s (%.1f s, %u Hz, %u beats, %u cues)\n", stream.name(), static_cast<double>(stream.seconds()),
@@ -540,30 +541,53 @@ void apply(const deck::Event &e)
     case Type::Master:                           // take the Pro DJ Link tempo master
         if (e.pressed && d.loaded) { prolink::requestMaster(); con_printf("deck: master requested\n"); }
         break;
-    case Type::Touch: {                          // browse tap, else needle search
+    case Type::Touch: {                          // a tap on the XDJ screen: what it lands on (xdj_skin.h)
         if (!e.pressed) break;
-        const int ty = static_cast<int>(e.position);
-        if (d.menuOpen) {                        // tap a setting row to cycle its value
-            const int row = (ty - kBrowseY0) / kBrowseRowH;
-            if (ty >= kBrowseY0 && row >= 0 && row < menu_count()) { d.menuSel = row; menuCycle(row); }
+        const int tx = static_cast<int>(e.delta), ty = static_cast<int>(e.position);
+        const bool listing = d.menuOpen || d.browsing;
+        const int hit = xdj_hit_test(tx, ty, listing);
+        auto press = [](deck::Type t, int16_t delta = 0) { deck::Event k{}; k.type = t; k.pressed = true; k.delta = delta; apply(k); };
+        switch (hit) {
+        case XDJ_LIST: {
+            const int row = xdj_list_row(ty);
+            if (row < 0) break;
+            if (d.menuOpen) { if (row < menu_count()) { d.menuSel = row; menuCycle(row); } }
+            else {
+                const int i = d.browseTop + row;   // load a track, or drill into a folder / playlist
+                if (i < static_cast<int>(browseRows.size())) { d.selected = i; browseActivate(i); }
+            }
             break;
         }
-        if (d.browsing) {                        // tap a row: load a track, or drill into a folder/playlist
-            const int row = d.browseTop + (ty - kBrowseY0) / kBrowseRowH;
-            if (ty >= kBrowseY0 && row >= 0 && row < static_cast<int>(browseRows.size())) { d.selected = row; browseActivate(row); }
+        case XDJ_KEY_BROWSE:                     // toggles the list, as the unit's key
+            if (d.browsing) { d.browsing = false; con_printf("deck: browse closed\n"); }
+            else { d.menuOpen = false; browseOpen(); }
             break;
-        }
-        if (!d.loaded) break;
-        if (ty >= kWaveY0 && ty < kWaveY1) {         // tap the detailed waveform: cycle zoom
-            d.waveZoom = (d.waveZoom + 1) % kZoomLevels;
-            con_printf("deck: wave zoom %d\n", d.waveZoom);
+        case XDJ_KEY_MENU: press(Type::Menu); break;
+        case XDJ_KEY_TAGLIST: case XDJ_KEY_INFO: case XDJ_KEY_PERFORM:
+            con_printf("deck: that screen isn't there yet\n");
             break;
-        }
-        if (ty >= kNeedleY0 && ty <= kNeedleY1 && stream.frames() > 0) {
-            double frac = static_cast<double>(e.delta) / kScreenW;
-            frac = frac < 0 ? 0 : frac > 1 ? 1 : frac;
-            seek(frac * stream.frames());
-            con_printf("deck: needle seek to %u ms\n", static_cast<unsigned>(d.pos * 1000.0 / rate()));
+        case XDJ_SLIP: press(Type::Slip); break;
+        case XDJ_MT: press(Type::KeyLock); break;
+        case XDJ_SYNC: press(Type::Sync); break;
+        case XDJ_MASTER: press(Type::Master); break;
+        case XDJ_DELETE: press(Type::MemoryDelete); break;
+        case XDJ_MEMORY: press(Type::MemoryAdd); break;
+        case XDJ_CALL_PREV: press(Type::CueCall, -1); break;
+        case XDJ_CALL_NEXT: press(Type::CueCall, 1); break;
+        case XDJ_RANGE: press(Type::TempoRange); break;
+        case XDJ_TIME: d.timeElapsed = !d.timeElapsed; break;
+        case XDJ_WAVE: case XDJ_ZOOM:            // the enlarged waveform's zoom
+            if (d.loaded) { d.waveZoom = (d.waveZoom + 1) % kZoomLevels; con_printf("deck: wave zoom %d\n", d.waveZoom); }
+            break;
+        case XDJ_OVERVIEW:                       // needle search
+            if (d.loaded && stream.frames() > 0) {
+                double frac = static_cast<double>(tx - xdj_overview.x0) / (xdj_overview.x1 - xdj_overview.x0);
+                frac = frac < 0 ? 0 : frac > 1 ? 1 : frac;
+                seek(frac * stream.frames());
+                con_printf("deck: needle seek to %u ms\n", static_cast<unsigned>(d.pos * 1000.0 / rate()));
+            }
+            break;
+        default: break;
         }
         break;
     }
@@ -685,6 +709,12 @@ View view()
     v.slip = d.slip;
     v.master = prolink::isMaster();
     v.generation = generation;
+    v.auto_cue = d.autoCue;
+    v.player = prolink::player();
+    v.linked = prolink::peers() > 0;
+    v.track_no = d.loaded ? static_cast<uint16_t>(loaded_no) : 0;
+    v.mem_n = 0;
+    if (d.loaded) for (double m : d.mem) if (v.mem_n < 8) v.mem_ms[v.mem_n++] = static_cast<uint32_t>(m * 1000.0 / rate());
     v.range_pct = static_cast<uint8_t>(kRanges[d.range] * 100.0f + 0.5f);
     v.tempo = d.tempo;
     v.speed = d.playing ? speed() : 0.0f;

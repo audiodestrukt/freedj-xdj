@@ -13,7 +13,7 @@ from fatimage import make_image, anlz
 from test_link import QEMU, MACHINE, IMAGE, dsp_idle_env
 
 W, H = 800, 480
-BROWSE_Y0, ROW_H = 48, 34
+BROWSE_Y0, ROW_H, ROWS = 102, 28, 7      # the XDJ skin's list (common/xdj_skin.h: xdj_band, XDJ_LIST_ROW)
 NAMES = [f"{i:02d} trk" for i in range(1, 17)]   # 16 tracks: more than one window
 
 
@@ -95,17 +95,17 @@ def main(image):
         send("0x0E:1:0:rot")
         check("the knob opens the browse list", bool(wait_for(r"deck: browse 2/16", 4)))
         b = dump("browse")
-        rowspx = bright(b, BROWSE_Y0, BROWSE_Y0 + 12 * ROW_H)
+        rowspx = bright(b, BROWSE_Y0, BROWSE_Y0 + ROWS * ROW_H)
         check("the track list is drawn", rowspx > 600, f"{rowspx} text px in the list")
-        # Scroll past the 12-row window: select track 15 (index 14) -> the list
-        # scrolls so browseTop = 14 - 12 + 1 = 3, and the row sits at window pos 11.
+        # Scroll past the 7-row window: select track 15 (index 14) -> the list
+        # scrolls so browseTop = 14 - 7 + 1 = 8, and the row sits at window pos 6.
         send("0x0E:13:0:rot")
         check("the knob scrolls the list past one window", bool(wait_for(r"deck: browse 15/16", 4)))
         s2 = dump("scrolled")
-        check("the scrolled list is still drawn", bright(s2, BROWSE_Y0, BROWSE_Y0 + 12 * ROW_H) > 600)
-        # Tap that selected row at its on-screen position (window index 11): the
-        # tap->row math must add browseTop (3) back, landing on index 14 = track 15.
-        WIN = 11
+        check("the scrolled list is still drawn", bright(s2, BROWSE_Y0, BROWSE_Y0 + ROWS * ROW_H) > 600)
+        # Tap that selected row at its on-screen position (window index 6): the
+        # tap->row math must add browseTop (8) back, landing on index 14 = track 15.
+        WIN = ROWS - 1
         ty = BROWSE_Y0 + WIN * ROW_H + ROW_H // 2
         for _ in range(3):
             send(f"400:{ty}:400:tap"); pump(0.5)

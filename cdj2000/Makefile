@@ -105,8 +105,12 @@ build/splash.rgb555: tools/splash.py | build
 	python3 tools/splash.py build/splash.rgb555 build/splash.png
 # The XDJ-1000MK2 draws the same screen on its main board, at 800x480 RGB565,
 # with the fonts baked 1.7 times the size.
-$(B)/font.h: tools/font.py | $(B)
-	python3 tools/font.py $@ 1.7
+# (Only there: for the CDJ-2000, $(B) is build/, and this would replace the
+# rule above for its own build/font.h.)
+ifneq ($(B),build)
+$(B)/font.h: tools/font.py Makefile | $(B)
+	python3 tools/font.py $@ 1.7 xdj
+endif
 .PHONY: FORCE
 FORCE:
 # Rebuild deck_draw.o whenever SQ flips (the two variants share one object path).

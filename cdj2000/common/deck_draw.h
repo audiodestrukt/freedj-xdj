@@ -35,6 +35,16 @@ typedef struct {
     int margin;                             /* from the screen's sides */
 } dd_layout;
 
+/* What the XDJ-1000MK2 skin shows beyond the shared state (dd_frame.xdj). */
+typedef struct {
+    uint8_t sync, master, slip, quantize, linked, auto_cue;
+    uint8_t player;                         /* our Link player number */
+    int8_t  active_key;                     /* top key lit: 0 BROWSE .. 4 PERFORM, -1 none */
+    uint16_t track_no;                      /* the loaded track's number, 0 = none */
+    uint8_t mem_n;                          /* memory cues (ms), up to 8 */
+    uint32_t mem_ms[8];
+} dd_xdj;
+
 typedef struct {
     uint16_t *fb;                           /* the buffer drawn into */
     const dd_layout *l;
@@ -55,6 +65,7 @@ typedef struct {
     int wave_ms_per_px;                     /* detailed-waveform zoom (0 = layout default) */
     const char *list_title;                 /* browse/menu bar title (NULL = "BROWSE") */
     int time_elapsed;                       /* big readout: elapsed instead of remaining */
+    const dd_xdj *xdj;                      /* the XDJ-1000MK2 skin (NULL: the plain layout) */
 } dd_frame;
 
 /* The CDJ-2000's 480x234 and the XDJ-1000MK2's 800x480. */

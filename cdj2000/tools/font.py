@@ -4,13 +4,20 @@ Sans at two sizes (labels and titles; the big bold readouts), printable
 ASCII, one 8-bit coverage value per pixel in fixed-height cells, each glyph
 as wide as its advance.
 
-  python3 tools/font.py <out.h> [scale]   (scale: the sizes times this, 1.7 for the XDJ-1000MK2's 800x480)
+  python3 tools/font.py <out.h> [scale] [xdj]   (scale: the sizes times this, 1.7 for the
+  XDJ-1000MK2's 800x480; xdj: also the XDJ skin's faces, and FONT_XDJ defined)
 """
 import sys
 from PIL import Image, ImageDraw, ImageFont
 
 FONTS = "/usr/share/fonts/truetype/dejavu/"
 FACES = [("font_small", "DejaVuSans.ttf", 13), ("font_label", "DejaVuSans-Bold.ttf", 11), ("font_big", "DejaVuSans-Bold.ttf", 30)]
+# The XDJ-1000MK2 skin's type (common/deck_draw.c draw_xdj), at its final pixel
+# sizes (not scaled): captions, key faces, the title, the big readouts, and
+# the BPM's integer and fraction. Sizes from freedj-3000's screen.rs, which
+# measured them off the unit as fractions of the screen's 480 px height.
+XDJ_FACES = [("xf_cap", "DejaVuSans-Bold.ttf", 10), ("xf_key", "DejaVuSans.ttf", 14), ("xf_title", "DejaVuSans.ttf", 17),
+             ("xf_mid", "DejaVuSans.ttf", 21), ("xf_bpm", "DejaVuSans-Bold.ttf", 28), ("xf_big", "DejaVuSans.ttf", 36)]
 
 
 def bake(name, path, size):
@@ -41,4 +48,7 @@ if __name__ == "__main__":
             "typedef struct { uint8_t h; const uint8_t *w; const uint32_t *off; const uint8_t *data; } font;"]
     scale = float(sys.argv[2]) if len(sys.argv) > 2 else 1.0
     body += [bake(name, path, round(size * scale)) for name, path, size in FACES]
+    if "xdj" in sys.argv[3:]:
+        body.append("#define FONT_XDJ 1")
+        body += [bake(name, path, size) for name, path, size in XDJ_FACES]
     open(sys.argv[1], "w").write("\n".join(body) + "\n")

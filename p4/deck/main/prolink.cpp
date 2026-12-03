@@ -291,6 +291,18 @@ void publish(const Ours& o)
     taskEXIT_CRITICAL(&s_mux);
 }
 
+uint8_t player() { return s_player; }
+
+int peers()
+{
+    int n = 0;
+    const int64_t now = esp_timer_get_time();
+    taskENTER_CRITICAL(&s_mux);
+    for (const auto& p : s_peers) if (p.seenUs && now - p.seenUs < kForgetUs) n++;
+    taskEXIT_CRITICAL(&s_mux);
+    return n;
+}
+
 void summary(char* out, int n)
 {
     const uint32_t ip = net::ip();

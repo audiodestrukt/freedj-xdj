@@ -37,6 +37,12 @@ struct View {
     const char *title;
     const char *key;                    // musical key, "" if none
     uint32_t generation;                // goes up with every track loaded
+    // The XDJ screen's extras.
+    uint16_t track_no;                  // the loaded track's place in the list, 1-based (0 = none)
+    bool auto_cue, linked;              // AUTO CUE on; another player heard on Link
+    uint8_t player;                     // our Link player number
+    uint8_t mem_n;                      // memory cues, sorted, the first 8
+    uint32_t mem_ms[8];
 };
 View view();
 uint8_t peak(uint32_t i);

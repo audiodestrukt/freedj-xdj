@@ -50,6 +50,9 @@ bool master(Master& out);       // cheap, any task
 void publish(const Ours& o);    // cheap, any task
 // One line for the status report: address, peers, master.
 void summary(char* out, int n);
+// Our player number, and how many other players we hear now.
+uint8_t player();
+int peers();
 
 // Tempo master. requestMaster(): take it now if nobody has it, else ask the
 // current master to hand it over (it yields, names us, then we take it).
