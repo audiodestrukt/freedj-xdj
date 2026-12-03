@@ -7,12 +7,25 @@ enumerated.
   python3 host/xdj_freedj.py rl 0xFFE20008      # 32-bit read (rw: 16-bit)
   python3 host/xdj_freedj.py lw ADDR VALUE      # 32-bit write (ww: 16-bit)
   python3 host/xdj_freedj.py reload             # build, upload, restart into it
+  python3 host/xdj_freedj.py press Sync         # a button pressed and released
+  python3 host/xdj_freedj.py ev Browse 3        # a relative control: +3 detents
+  python3 host/xdj_freedj.py ev TempoFader 0.5  # an absolute control (0..1)
+  python3 host/xdj_freedj.py touch X Y          # a tap on the screen
 """
-import os, select, struct, subprocess, sys, time
+import os, re, select, struct, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import xdj_bigscreen as b
 from xdj_shell import Shell
 from xdj_takeover import IMG, STAGE, TAKEOVER, ARGS, ROOT
+
+
+def event_types():
+    """deck::Type's names to values, from src/deck_event.h."""
+    h = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'src', 'deck_event.h')).read()
+    body = h[h.index('enum class Type'):]
+    body = body[body.index('{') + 1:body.index('};')]
+    names = re.findall(r'^\s*([A-Za-z]\w*)\s*,', re.sub(r'//.*', '', body), re.M)
+    return {n: i for i, n in enumerate(names)}
 
 
 class FreeDJ(Shell):
@@ -31,6 +44,16 @@ class FreeDJ(Shell):
     def rw(self, a): return int(self.cmd(f'{a:x}RW'), 16)
     def lw(self, a, v): self.cmd(f'{a:x},{v:x}LW')
     def ww(self, a, v): self.cmd(f'{a:x},{v:x}WW')
+
+    def event(self, name, pressed=False, delta=0, position=0.0):
+        """Hand engine::apply a deck event, as a control would."""
+        t = event_types()[name]
+        flags = int(pressed) | int(round(position * 1000)) << 8
+        return self.cmd(f'{t:x},{flags:x},{delta & 0xFFFF:x}EV')
+
+    def press(self, name, **kw):
+        self.event(name, pressed=True, **kw)
+        self.event(name, pressed=False, **kw)
 
     def console(self):
         """Everything FreeDJ has printed since the last call."""
@@ -106,6 +129,16 @@ def main():
         elif a[0] == 'rw': print(f'{f.rw(n(a[1])):#06x}')
         elif a[0] == 'lw': f.lw(n(a[1]), n(a[2]))
         elif a[0] == 'ww': f.ww(n(a[1]), n(a[2]))
+        elif a[0] == 'press': f.press(a[1])
+        elif a[0] == 'ev':
+            v = a[2] if len(a) > 2 else '0'
+            if '.' in v: f.event(a[1], position=float(v))
+            else: f.event(a[1], pressed=True, delta=int(v, 0))
+        elif a[0] == 'touch':                       # delta = x, position = y (px)
+            x, y = int(a[1]), int(a[2])
+            f.event('Touch', pressed=True, delta=x, position=y)
+            time.sleep(0.08)
+            f.event('Touch', pressed=False, delta=x, position=y)
         else: print(__doc__); return 2
     return 0
 

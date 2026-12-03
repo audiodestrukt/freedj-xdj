@@ -211,6 +211,13 @@ static void onStatus(const uint8_t* d, int n, uint32_t fromIp, int64_t now)
         // status says so; taking it on the yield reply made an XDJ abort.)
         if (p->master && p->handoffTo == s_player && !s_weMaster && (s_wantMaster || s_yieldedFrom == player))
             takeMaster("handed over");
+        // Two masters (each took it, neither hearing the other in time): the
+        // newer claim, the higher sync counter, keeps it; the older yields.
+        if (p->master && s_weMaster && s_handoffTo != player && p->syncN > s_ourSyncN) {
+            s_weMaster = false;
+            note("player %u is master too, with a newer claim (sync %u > %u): yielding",
+                 player, (unsigned)p->syncN, (unsigned)s_ourSyncN);
+        }
         // The player we granted master to has claimed it: let go.
         if (p->master && s_weMaster && s_handoffTo == player) {
             s_weMaster = false;

@@ -19,6 +19,7 @@
 //                   a new image without a power cycle
 // The console (SCIF0) is mirrored into a ring here by scif.c's hidshell_tap.
 #include "hidshell.h"
+#include "engine.h"
 #include <stdint.h>
 
 namespace hidshell {
@@ -166,6 +167,16 @@ void command(const char *s, int len)
     } else if (c0 == 'F' && c1 == 'L' && na >= 2) {
         reply("FL go");
         fast_load(v[0], v[1] & ~3u);
+    } else if (c0 == 'E' && c1 == 'V' && na >= 1) {
+        // A deck event, as a control would send it: "type,flags,delta EV".
+        // flags bit 0 = pressed, bits 8.. = position x 1000; delta: int16.
+        deck::Event e;
+        e.type = static_cast<deck::Type>(v[0]);
+        e.pressed = v[1] & 1;
+        e.position = static_cast<float>(v[1] >> 8) / 1000.0f;
+        e.delta = static_cast<int16_t>(v[2] & 0xFFFF);
+        engine::apply(e);
+        reply("EV");
     } else if (c0 == 'G' && c1 == 'O' && na >= 1) {
         reply("GO");
         for (volatile int i = 0; i < 200000; i++) {}      // let the reply leave
