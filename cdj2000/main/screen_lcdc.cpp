@@ -26,7 +26,7 @@ namespace screen {
 namespace {
 constexpr uint32_t kLcdc = 0xFE940000u;
 inline volatile uint32_t &reg(uint32_t o) { return *reinterpret_cast<volatile uint32_t *>(kLcdc + o); }
-constexpr uint32_t LDSA1R = 0x430, LDSA1R_2 = 0x2430, LDMLSR = 0x438, LDCNTR = 0x474, LDRCNTR = 0x478;
+constexpr uint32_t LDSR = 0x46C, LDSA1R = 0x430, LDSA1R_2 = 0x2430, LDMLSR = 0x438, LDCNTR = 0x474, LDRCNTR = 0x478;
 constexpr int W = 800, H = 480;
 // Above the heap (board.h's BOARD_HEAP_TOP), below the stack's megabyte.
 uint16_t *const fbs[2] = {reinterpret_cast<uint16_t *>(0xB7000000u), reinterpret_cast<uint16_t *>(0xB7100000u)};
@@ -111,5 +111,20 @@ void service()
     reg(next ? LDSA1R_2 : LDSA1R) = bus(fbs[next]);
     reg(LDRCNTR) = next ? 2u : 0u;                  // scan out the one just drawn
     shown = next;
+    // The switch latches at the next frame start: until then the other
+    // buffer is still on screen, and drawing the next frame into it showed
+    // old and new frames by turns (the waveform jumping back and forth once
+    // the cached build drew faster than 60 Hz). Wait for the scan line
+    // (LDSR bits 24:16) to wrap: a new frame, the switch taken. 25 ms at
+    // most (the emulator's line may not move).
+    {
+        const uint32_t t0 = tmu_us();
+        uint32_t last = reg(LDSR) >> 16 & 0x1FF;
+        while (tmu_us() - t0 < 25000) {
+            const uint32_t line = reg(LDSR) >> 16 & 0x1FF;
+            if (line < last) break;
+            last = line;
+        }
+    }
 }
 } // namespace screen

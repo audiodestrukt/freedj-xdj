@@ -42,10 +42,13 @@ else ifeq ($(BOARD),xdj1000mk2)
 B       := build-xdj1000mk2
 ARCH    += -DBOARD_XDJ1000MK2
 CFLAGS  += -DBOARD_XDJ1000MK2
-CXXFLAGS += -DBOARD_XDJ1000MK2
+DSP_REDIRECT ?= 0    # 1: bring-up, take the C6747 from stock through its INT15 vector (main/dsp_c6747.cpp)
+CXXFLAGS += -DBOARD_XDJ1000MK2 -DXDJ_DSP_REDIRECT=$(DSP_REDIRECT)
 BOARD_OBJS := $(B)/dsp_c6747.o $(B)/dsp_blob.o $(B)/screen_lcdc.o $(B)/deck_draw.o $(B)/hidshell.o
-LINK_ORG := 0xA8000000
-LINK_ENT := 0xA8000800
+# Linked at the cached P1 alias: start.S is entered at P2 (0xA8000800, by
+# the takeover or the emulator), turns the instruction cache on and jumps up.
+LINK_ORG := 0x88000000
+LINK_ENT := 0x88000800
 LINK_LEN := 256M
 EXTRA   :=
 else

@@ -42,7 +42,31 @@ bool boot()
         hpid_inc() = w;
     }
     wr(kCtl, 0);                                // no stale magic from before a reset
-    wr(kBoot, kLoad);
+    wr(kBoot, kLoad);                           // from the boot ROM (power-on, the emulator): start here
+    // After a takeover the DSP is still running stock's program, which
+    // ignores the boot word: it takes DSPINT as its INT15 (INTMUX3 event
+    // 0x22), through its vector table in L2 (ISTP 0x00800000 = 0x11800000,
+    // set at 0xC0051498 in stock 1.45's DSP program). Point INT15's vector
+    // at our entry, so the same DSPINT starts us either way: MVK/MVKH our
+    // entry into B0, B B0, NOP 5 (stock's own vector saves B0 and branches
+    // to its handler at 0xC0051274). Our program sets its own ISTP, IER and
+    // GIE. Resetting the chip from the host port instead hangs MAIN's bus.
+    // ⚠ Bring-up (DSP_REDIRECT=1): on the deck this locks up the host port
+    // (HPIA stops taking writes), and with the automatic DSPINT below it hung
+    // MAIN's bus. Off by default: then a deck plays nothing but runs.
+#if XDJ_DSP_REDIRECT
+    {
+        static const uint32_t vec[8] = {
+            0x0000002Au | (kLoad & 0xFFFFu) << 7,   // mvk  .S2 entry, b0
+            0x0000006Au | (kLoad >> 16) << 7,       // mvkh .S2 entry, b0
+            0x00000362u,                            // b    .S2 b0
+            0x00008000u,                            // nop  5
+            0, 0, 0, 0,                             // nop
+        };
+        hpia() = 0x118001E0u;                   // ISTP + 15 * 32
+        for (uint32_t w : vec) hpid_inc() = w;
+    }
+#endif
     hpic() = kHwob | kDspint;
     const int64_t until = tmu_us64() + 500000;
     while (tmu_us64() < until) if (rd(kCtl) == kMagic) return true;

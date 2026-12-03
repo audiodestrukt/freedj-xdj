@@ -18,6 +18,8 @@ from xdj_takeover import IMG, STAGE, TAKEOVER, ARGS, ROOT
 class FreeDJ(Shell):
     def __init__(self, **kw):
         super().__init__(verbose=False, **kw)
+        while select.select([self.fd], [], [], 0.3)[0]:   # replies left over from an earlier session
+            os.read(self.fd, 64)
         v = self.exchange('?V').strip()
         if v != b'FREEDJ':
             raise RuntimeError(f'not FreeDJ (?V -> {v!r}); stock answers 1.45: use xdj_takeover.py')

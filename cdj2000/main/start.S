@@ -9,6 +9,33 @@
     .section .text.start, "ax"
     .global _start
 _start:
+#if BOARD_XDJ1000MK2
+    /* Entered at P2 (0xA8000800), linked at P1 (0x88000800). From P2, as
+     * the SH-4A wants for a CCR change: the instruction cache on and
+     * invalidated (ICE | ICI), the operand cache left off (DMA buffers, the
+     * framebuffers and the host port stay coherent without any flushing).
+     * Then on at the cached alias. Uncached, every instruction came from
+     * DRAM: about 25x slower (docs/xdj-display.md). */
+    mov.l   ccr_reg, r1
+    mov.l   ccr_on, r0
+    mov.l   r0, @r1
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    mov.l   cached, r0
+    jmp     @r0
+    nop
+    .align 2
+ccr_reg:    .long 0xFF00001C
+ccr_on:     .long 0x00000900
+cached:     .long 1f
+1:
+#endif
     mov.l   stack_top, r15
     mov.l   fpscr_init, r0      /* the FPU as GCC's SH-4 code expects it at entry: */
     lds     r0, fpscr           /* double precision (PR), round to nearest, no traps */
