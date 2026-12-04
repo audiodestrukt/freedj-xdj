@@ -188,6 +188,11 @@ void service()
         // switched to in the panel frame after that, two after the last.
         const uint32_t vs = frame_start(tmu_us());
         if (vs_live && static_cast<int32_t>(vs - (flip_vs + panel_us)) < -static_cast<int32_t>(panel_us / 2)) return;
+        // And not before a whole panel frame has passed since the switch was
+        // written: the scan line only estimates where the latch falls, and
+        // drawing into a buffer still on screen (cleared, then redrawn)
+        // flickered the waveform's brightness.
+        if (vs_live && tmu_us() - flipped_at < panel_us + 1000) return;
         due_vs = vs_live ? flip_vs + 2 * panel_us : vs;
         shows_at = (static_cast<int32_t>(vs - due_vs) > 0 ? vs : due_vs) + panel_us;
     } else {
