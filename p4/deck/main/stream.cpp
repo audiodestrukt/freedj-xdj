@@ -81,8 +81,17 @@ struct Mp3Source : TrackStream::Source {
     uint8_t* buf = nullptr;                          // kBuf + guard
     uint32_t bufAt = 0, bufLen = 0;                  // file offset and bytes in buf
     uint32_t fileSize = 0;
-    uint32_t* idx = nullptr;                         // file offset of each audio frame
-    uint32_t nFrames = 0, spf = 1152;                // frames, samples per frame
+    uint32_t* idx = nullptr;                         // file offset of each audio frame, as far as indexed
+    uint32_t nFrames = 0, idxCap = 0, spf = 1152;    // frames indexed, idx's room, samples per frame
+    uint32_t scanAt = 0;                             // where the index walk goes on
+    bool complete = false;                           // the walk reached the end
+    uint32_t hz = 0, ns = 0;                         // the stream's rate and frame size, from the first frame
+    int tagDly = 0, tagPad = 0;
+    bool tag = false;
+    bool pendingSeek = false;                        // a seek past the index, waiting for it
+    uint64_t seekPos = 0;
+    uint8_t* sbuf = nullptr;                         // the walk's own file window (decoding keeps buf)
+    uint32_t sbufAt = 0, sbufLen = 0;
     uint32_t delay = 0;                              // decoded samples trimmed from the start
     mpeg_mp3_state* st = nullptr;
     mpeg_mp3_scratch* scr = nullptr;
@@ -94,7 +103,7 @@ struct Mp3Source : TrackStream::Source {
 
     ~Mp3Source() override
     {
-        free(idx); free(buf); free(st); free(scr);
+        free(idx); free(buf); free(sbuf); free(st); free(scr);
         if (f) fclose(f);
     }
 
@@ -109,6 +118,64 @@ struct Mp3Source : TrackStream::Source {
         got = bufAt + bufLen - at;
         return got ? buf + (at - bufAt) : nullptr;
     }
+
+    // The same for the index walk, in its own buffer.
+    const uint8_t* swindow(uint32_t at, uint32_t need, uint32_t& got)
+    {
+        if (at < sbufAt || at + need > sbufAt + sbufLen) {
+            if (fseek(f, (long)at, SEEK_SET)) { got = 0; return nullptr; }
+            sbufAt = at;
+            sbufLen = (uint32_t)fread(sbuf, 1, kBuf, f);
+        }
+        got = sbufAt + sbufLen - at;
+        return got ? sbuf + (at - sbufAt) : nullptr;
+    }
+
+    // Walk on through the frame headers, resyncing past junk, until
+    // `upTo` frames are indexed or `bytes` of the file have been walked.
+    // At the end of the file the index is complete and the length exact.
+    void indexMore(uint32_t upTo, uint32_t bytes)
+    {
+        const uint32_t stop = scanAt + bytes;
+        while (!complete && nFrames < upTo && scanAt < stop) {
+            uint32_t got;
+            const uint8_t* p = scanAt + 4 <= fileSize ? swindow(scanAt, 4, got) : nullptr;
+            if (!p || got < 4) { finish(); return; }
+            uint32_t fhz, fns;
+            const uint32_t len = frameLen(p, &fhz, &fns);
+            if (!len || fhz != hz || fns != ns) { scanAt++; continue; }
+            if (nFrames == idxCap) {
+                const uint32_t cap = idxCap ? idxCap * 2 : 8192;
+                uint32_t* n = (uint32_t*)realloc(idx, cap * sizeof *idx);
+                if (!n) { finish(); return; }
+                idx = n; idxCap = cap;
+            }
+            idx[nFrames++] = scanAt;
+            scanAt += len;
+        }
+        if (scanAt + 4 > fileSize) finish();
+    }
+
+    void finish()
+    {
+        complete = true;
+        frames = (size_t)lengthOf(nFrames);
+        ESP_LOGI(TAG, "indexed %u frames, %u Hz", (unsigned)nFrames, (unsigned)rate);
+    }
+
+    // Decoded samples of `n` frames, less the encoder's delay and padding.
+    uint64_t lengthOf(uint64_t n) const
+    {
+        uint64_t total = n * spf;
+        if (tag) {
+            total = total > delay ? total - delay : 0;
+            if (tagPad > 0 && total >= (uint64_t)tagPad) total -= (uint32_t)tagPad;
+        }
+        return total;
+    }
+
+    bool pending() const override { return pendingSeek || (!complete && next >= nFrames); }
+    bool background() override { if (complete) return false; indexMore(UINT32_MAX, 64 * 1024); return true; }
 
     // A Layer III header: its frame length in bytes, 0 if it isn't one.
     static uint32_t frameLen(const uint8_t* h, uint32_t* hz = nullptr, uint32_t* samples = nullptr, uint32_t* side = nullptr)
@@ -129,14 +196,17 @@ struct Mp3Source : TrackStream::Source {
         return ns / 8 * kbps * 1000 / rate + (h[2] >> 1 & 1);
     }
 
-    // The Xing/Info tag in the first frame: -1 none, else LAME delay/padding (0 if none).
-    static bool vbrTag(const uint8_t* fr, uint32_t len, uint32_t side, int& dly, int& pad)
+    // The Xing/Info tag in the first frame: false if none, else LAME
+    // delay/padding (0 if none) and its audio frame count (0 if none).
+    static bool vbrTag(const uint8_t* fr, uint32_t len, uint32_t side, int& dly, int& pad, uint32_t& count)
     {
         uint32_t o = 4 + side + ((fr[1] & 1) ? 0 : 2);
         if (o + 8 > len || (memcmp(fr + o, "Xing", 4) && memcmp(fr + o, "Info", 4))) return false;
         const uint8_t flags = fr[o + 7];
         dly = pad = 0;
+        count = 0;
         o += 8;
+        if ((flags & 1) && o + 4 <= len) count = (uint32_t)fr[o] << 24 | fr[o + 1] << 16 | fr[o + 2] << 8 | fr[o + 3];
         if (flags & 1) o += 4;
         if (flags & 2) o += 4;
         if (flags & 4) o += 100;
@@ -163,58 +233,71 @@ struct Mp3Source : TrackStream::Source {
         const uint8_t* p = window(0, 10, got);
         if (p && got >= 10 && !memcmp(p, "ID3", 3))         // ID3v2: syncsafe size, then a footer if flagged
             at = 10 + ((p[6] & 0x7F) << 21 | (p[7] & 0x7F) << 14 | (p[8] & 0x7F) << 7 | (p[9] & 0x7F)) + ((p[5] & 0x10) ? 10 : 0);
-        // The index: every frame's offset, resyncing past junk. The first is
-        // the one whose successor is a header too.
-        uint32_t cap = 0, hz = 0, side = 0, ns = 0;
-        int dly = 0, pad = 0;
-        bool first = true, tag = false;
+        // The first frame (the one whose successor is a header too); the
+        // rest of the index is walked later, as playback and seeks need it
+        // and in the background (background()), so a track starts at once.
+        uint32_t side = 0, count = 0;
+        sbuf = (uint8_t*)malloc(kBuf + 16);
+        if (!sbuf) return false;
         while (at + 4 <= fileSize) {
             p = window(at, 4, got);
             if (!p || got < 4) break;
             uint32_t fhz, fns, fside;
             const uint32_t len = frameLen(p, &fhz, &fns, &fside);
-            if (!len || (!first && (fhz != hz || fns != ns))) { at++; continue; }
-            if (first) {
-                const uint8_t* q = window(at, len + 4, got);
-                if (!q) break;
-                if (got >= len + 4 && !frameLen(q + len)) { at++; continue; }   // a false sync
-                hz = fhz; ns = fns; side = fside; first = false;
-                tag = got >= len && vbrTag(q, len, side, dly, pad);
-                if (tag) { at += len; continue; }            // the tag frame carries no audio
-            }
-            if (nFrames == cap) {
-                cap = cap ? cap * 2 : 8192;
-                uint32_t* n = (uint32_t*)realloc(idx, cap * sizeof *idx);
-                if (!n) return false;
-                idx = n;
-            }
-            idx[nFrames++] = at;
-            at += len;
+            if (!len) { at++; continue; }
+            const uint8_t* q = window(at, len + 4, got);
+            if (!q) break;
+            if (got >= len + 4 && !frameLen(q + len)) { at++; continue; }   // a false sync
+            hz = fhz; ns = fns; side = fside;
+            tag = got >= len && vbrTag(q, len, side, tagDly, tagPad, count);
+            if (tag) at += len;                                // the tag frame carries no audio
+            break;
         }
-        if (!nFrames) { ESP_LOGE(TAG, "not a decodable MP3"); return false; }
+        if (!hz) { ESP_LOGE(TAG, "not a decodable MP3"); return false; }
         spf = ns;
         rate = hz;
+        scanAt = at;
+        delay = tag && tagDly > 0 ? (uint32_t)tagDly : 0;
+        indexMore(64, kBuf);                                   // the first frames: enough to start
+        if (!nFrames) { ESP_LOGE(TAG, "not a decodable MP3"); return false; }
         // The channels as the decoder sees them (a header's mode, decoded).
         mpeg_mp3_init(st);
         mpeg_mp3_frame_info info;
         p = window(idx[0], MPEG_MP3_MAX_PAYLOAD_BYTES, got);
         mpeg_mp3_decode_planar(st, scr, p, got, nullptr, nullptr, &info);
         channels = info.channels == 1 ? 1 : 2;
-        uint64_t total = (uint64_t)nFrames * spf;
-        if (tag) {
-            delay = dly > 0 ? (uint32_t)dly : 0;
-            total = total > delay ? total - delay : 0;
-            if (pad > 0 && total >= (uint64_t)pad) total -= (uint32_t)pad;
+        // The length until the walk ends: the tag's frame count (exact), or
+        // the file over the first frame's size (constant bitrate: close).
+        if (!complete) {
+            uint32_t g; const uint8_t* h = window(idx[0], 4, g);
+            const uint32_t len0 = h && g >= 4 ? frameLen(h) : 0;
+            const uint64_t est = count ? count : len0 ? (fileSize - idx[0]) / len0 : nFrames;
+            frames = (size_t)lengthOf(est);
         }
-        frames = (size_t)total;
-        ESP_LOGI(TAG, "indexed %u frames in %.2f s, %u Hz", (unsigned)nFrames, (esp_timer_get_time() - t0) / 1e6, (unsigned)rate);
+        ESP_LOGI(TAG, "first frames in %.3f s, %u Hz, %s length", (esp_timer_get_time() - t0) / 1e6, (unsigned)rate,
+                 complete ? "indexed" : count ? "tagged" : "estimated");
         return seek(0);
     }
 
     bool seek(size_t frame) override
     {
-        const uint64_t pos = (uint64_t)frame + delay;         // in decoded samples
+        pendingSeek = true;
+        seekPos = (uint64_t)frame + delay;                    // in decoded samples
+        have = used = 0;
+        out = frame;
+        settle();
+        return true;
+    }
+
+    // A pending seek, once the index reaches it: walk toward it a bounded
+    // stretch a call (reads wait meanwhile, as for a window refill).
+    void settle()
+    {
+        if (!pendingSeek) return;
+        const uint64_t pos = seekPos;
         uint32_t i = (uint32_t)(pos / spf);
+        if (!complete && i + 1 >= nFrames) { indexMore(i + 2, 256 * 1024); if (!complete && i + 1 >= nFrames) return; }
+        pendingSeek = false;
         if (i >= nFrames) i = nFrames ? nFrames - 1 : 0;
         uint32_t start = i > 2 ? i - 2 : 0;
         for (int fill = 511; start && fill > 0; start--) {     // the reservoir behind it
@@ -229,8 +312,6 @@ struct Mp3Source : TrackStream::Source {
         next = start;
         skip = pos - (uint64_t)start * spf;
         have = used = 0;
-        out = frame;
-        return true;
     }
 
     static int16_t s16(float v)
@@ -244,8 +325,11 @@ struct Mp3Source : TrackStream::Source {
     size_t read(int16_t* dst, size_t n) override
     {
         size_t done = 0;
+        settle();
+        if (pendingSeek) return 0;
         while (done < n && out < frames) {
             if (used == have) {
+                if (next >= nFrames && !complete) indexMore(next + 8, 64 * 1024);
                 if (next >= nFrames) break;
                 uint32_t got;
                 const uint8_t* p = window(idx[next], MPEG_MP3_MAX_PAYLOAD_BYTES, got);
@@ -349,10 +433,18 @@ bool TrackStream::service()
         winStart_ = start;
     }
 
+    // The source's length firms up as an MP3's index completes.
+    if (src_->frames != frames_) {
+        frames_ = src_->frames;
+        size_t bins = frames_ / kPeakFrames + 1;
+        if (bins > peakCap_) bins = peakCap_;
+        if (bins > peakBins_) memset(peaks_ + peakBins_, 0, bins - peakBins_);
+        peakBins_ = bins;
+    }
     size_t end = ph + (cap_ - behind);
     if (end > frames_) end = frames_;
     const size_t we = winEnd_;
-    if (we >= end) return false;
+    if (we >= end) return src_->background();
     size_t n = end - we;
     if (n > kChunk) n = kChunk;
 
@@ -366,7 +458,11 @@ bool TrackStream::service()
     }
     const size_t got = src_->read(s_bounce, n);
     srcPos_ += got;
-    if (got == 0) { frames_ = we; return false; }  // shorter than the header said
+    if (got == 0) {
+        if (src_->pending()) return true;           // the index catching up: try again
+        frames_ = src_->frames = we;                // shorter than the header said
+        return false;
+    }
 
     const uint16_t ch = src_->channels;
     const size_t bins = peakBins_;

@@ -49,6 +49,11 @@ public:
         virtual ~Source() = default;
         virtual bool   seek(size_t frame) = 0;
         virtual size_t read(int16_t* out, size_t frames) = 0;  // `channels` per frame
+        // read() gave nothing because the source is still getting ready
+        // (an MP3's index not yet at the frame), not because it ended.
+        virtual bool pending() const { return false; }
+        // Work to do with spare time (an MP3's index walk); true if it did some.
+        virtual bool background() { return false; }
         uint16_t channels = 2;
         uint32_t rate = 0;
         size_t   frames = 0;
