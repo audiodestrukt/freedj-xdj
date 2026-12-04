@@ -58,7 +58,7 @@ OBJS    := $(B)/start.o $(B)/main.o $(B)/scif.o $(B)/tmu.o $(B)/libc.o $(B)/prin
            $(B)/coop.o $(B)/coop_switch.o $(B)/netstack.o $(B)/usb.o $(B)/fat.o $(B)/files.o $(B)/runtime.o \
            $(BOARD_OBJS) $(B)/engine.o \
            $(B)/stream.o $(B)/wsola.o $(B)/mp3.o $(B)/mpeg_pow43.o \
-           $(B)/deck_event.o $(B)/prolink.o $(B)/rekordbox.o $(B)/pdb.o $(B)/nfsd.o $(B)/dbserver.o
+           $(B)/deck_event.o $(B)/prolink.o $(B)/rekordbox.o $(B)/pdb.o $(B)/nfsd.o $(B)/dbserver.o $(B)/aes67.o
 
 all: $(B)/main.bin $(EXTRA)
 

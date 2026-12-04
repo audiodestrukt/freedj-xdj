@@ -15,11 +15,13 @@
 //   ?C              up to 60 bytes of console output, '\n' sent as '|'
 //   a,nFL           fast load: the next reports carry n bytes for a, 64 a
 //                   report; the reply is "FL hhhhhhhh", checksum.c's hash
+//   ip,portAE       RTP L24 audio out to ip (hex a.b.c.d), port; ip 0 stops
 //   aGO             jump to a (never returns): with host/payloads/takeover.c,
 //                   a new image without a power cycle
 // The console (SCIF0) is mirrored into a ring here by scif.c's hidshell_tap.
 #include "hidshell.h"
 #include "engine.h"
+#include "aes67.h"
 #include <stdint.h>
 
 namespace hidshell {
@@ -177,6 +179,12 @@ void command(const char *s, int len)
         e.delta = static_cast<int16_t>(v[2] & 0xFFFF);
         engine::apply(e);
         reply("EV");
+    } else if (c0 == 'A' && c1 == 'E' && na >= 1) {
+        // RTP audio out (main/aes67.h): "ip,port AE", ip as hex a.b.c.d
+        // (c0a84440 = 192.168.68.64); 0 stops.
+        const uint32_t ip = (v[0] >> 24 & 255) | (v[0] >> 8 & 0xFF00) | (v[0] << 8 & 0xFF0000) | v[0] << 24;
+        aes67::start(ip, static_cast<uint16_t>(na >= 2 ? v[1] : 5004));
+        reply("AE");
     } else if (c0 == 'G' && c1 == 'O' && na >= 1) {
         reply("GO");
         for (volatile int i = 0; i < 200000; i++) {}      // let the reply leave

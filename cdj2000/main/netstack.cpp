@@ -576,7 +576,13 @@ extern "C" int udp_send(int s, uint32_t dst, uint16_t port, const void *data, in
     if (!socks[s].port) socks[s].port = __builtin_bswap16(next_ephemeral++);
     const uint8_t *mac = nullptr;
     const bool bcast = dst == 0xFFFFFFFFu || (dst | our_mask) == 0xFFFFFFFFu;
+    uint8_t mcast[6];
     if (bcast) mac = kBcast;
+    else if ((dst & 0xF0) == 0xE0) {                    // multicast: 01:00:5e + the group's low 23 bits (RFC 1112)
+        mcast[0] = 0x01; mcast[1] = 0x00; mcast[2] = 0x5E;
+        mcast[3] = static_cast<uint8_t>(dst >> 8 & 0x7F); mcast[4] = static_cast<uint8_t>(dst >> 16); mcast[5] = static_cast<uint8_t>(dst >> 24);
+        mac = mcast;
+    }
     else for (auto &e : arp) if (e.ip == dst) { mac = e.mac; break; }
     if (!mac) { arp_send(1, kBcast, dst); return -1; }  // not resolved yet: ask, drop this one
     // The whole datagram (UDP header + payload), then as many IP fragments

@@ -24,6 +24,7 @@
 #include "pdb.h"
 #include "nfsd.h"
 #include "dbserver.h"
+#include "aes67.h"
 #include <string.h>
 #include <string>
 #include <vector>
@@ -148,6 +149,7 @@ extern "C" int main()
         }
         stage(0);
         engine::service();
+        aes67::service();
         stage(1);
         screen::service();
         stage(2);

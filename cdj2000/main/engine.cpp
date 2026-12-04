@@ -8,6 +8,7 @@
 // continuous phase), as the nexus-class decks and the XDJ-1000MK2 do; it runs
 // off the rekordbox grid, so it needs no on-device analysis.
 #include "engine.h"
+#include "aes67.h"
 #include "xdj_skin.h"
 #include "stream.h"
 #include "wsola.h"
@@ -682,6 +683,7 @@ void service()
         if (!ok) break;                          // not decoded yet: wait for the stream
         stream.setPlayhead(static_cast<size_t>(d.pos));
         dsp::push(out, kBlock);
+        aes67::tap(out, kBlock);
         if (d.slip && d.playing) {               // the shadow playhead runs on at the forward rate
             d.slipPos += kBlock * static_cast<double>(speed()) * rate() / kRate;
             const double fr = static_cast<double>(stream.frames());
