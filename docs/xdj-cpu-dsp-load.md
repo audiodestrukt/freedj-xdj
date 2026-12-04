@@ -36,7 +36,17 @@ meters added in 0215acc).
 DSP (C6747 at 300 MHz): ~0 % idle (it only feeds the DAC), and the stems'
 FLAC decode on top of that while playing.
 
-## Is there DMA?
+## Update: USB by DMA (c696f15)
+
+The stick is now read by DMA, as stock does (DMAC0 ch0 on USB1's D0FIFO,
+DMARS 0xAB), and stem pages come in the background while the main loop
+draws. On the deck, stems playing: the USB driver's CPU time went from
+1378 ms to 531 ms per 5 s, the stems' page work from 1.3-1.9 s to
+0.5-1.0 s, the longest stem step from 26 ms to 4-7 ms. What's left: the
+MP3's and the FAT chain's reads (still synchronous, by DMA), and the
+host-port copies to and from the DSP.
+
+## Is there DMA? (as of f30f6dc)
 
 No -- not for any of the hot paths:
 
@@ -85,7 +95,12 @@ deck, which is why all three only appeared on hardware.
    stem mix (what Tom's build does: 3 stems + key lock at 14 % DSP). The
    SH-4 then streams compressed file bytes one way; nothing comes back, no
    stem buffers on the SH-4, the 8 % copy and the MP3 decode go away.
-3. **DMA for the USB reads** (and the host port, if anything heavy is
-   still crossing it after 2). Frees the ~10 % spent spinning on the stick.
+3. ~~DMA for the USB reads~~ done (c696f15). The host port could use the
+   DMAC too, if anything heavy still crosses it after 2.
+5. Screen ideas from the other FreeDJ builds: OpenDeck on iOS drops to
+   10 fps when paused with nothing touched and parks idle threads
+   (freedj-3000 a750498); the P4 deck stopped busy-waiting on its screen
+   flushes (freedj-esp 2bf72a7). Here: redraw only what changed (the
+   static chrome once), and idle pacing when paused.
 4. AES67 with PTPv2 as the 48 kHz clock and ASRC from 44.1 kHz (needs the
    PHY's timestamps; not started).
