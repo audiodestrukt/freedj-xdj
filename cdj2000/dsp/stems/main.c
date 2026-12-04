@@ -276,7 +276,6 @@ static int stems_poll(void)
         invalidate(j, 4);
         if (j->state == DSPX_POSTED) { invalidate(j, sizeof *j); take(k); return 1; }
     }
-    ((struct dspx_hdr *)DSPX_HDR)->idle_polls++;
     return 0;
 }
 
@@ -304,7 +303,7 @@ int main(void)
     int i;
     for (i = 0; i < kTaps; i++) tapq[i] = h->tapq[i];
     for (i = 0; i < DSPX_ROLES; i++) { job(i)->state = DSPX_IDLE; writeback(job(i), sizeof(struct dspx_job)); }
-    h->busy_cycles = 0; h->idle_polls = 0;
+    h->busy_cycles = 0; h->work = 0; h->now = tscl();
     h->magic = DSPX_MAGIC;
     writeback(h, sizeof *h);
 
@@ -317,11 +316,16 @@ int main(void)
            while halves are seen finishing; a stalled McASP would hold the
            wait for good, and 'STOP' would never be read. */
         if (!busy && ctl[3] != seen) { seen = ctl[3]; wait_half(); }
+        const uint32_t t0 = tscl();
         audio_poll();
         if (ctl[4] == 0x504F5453u) {             /* 'STOP': back to the monitor */
             REG(EECR) = 8;
             ((void (*)(void))DSPX_MONITOR)();    /* it turns the interrupts off */
         }
         busy = stems_poll();
+        /* The load meter: cycles on anything but waiting, and the clock,
+           published every few ms (a write back of the header's line). */
+        h->work += tscl() - t0;
+        if (tscl() - h->now > 3000000u) { h->now = tscl(); writeback(h, 64); }
     }
 }

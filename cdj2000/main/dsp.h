@@ -14,5 +14,6 @@ const char *port_speed();
 }
 struct StemOffload;
 namespace dsp {
-StemOffload *stem_offload();                    // the DSP decoding the stems' pages (XDJ), or null                       // ", host port w .. r .. KB/s" once measured (XDJ), else ""                              // 16-frame halves the DAC has been sent
+StemOffload *stem_offload();                    // the DSP decoding the stems' pages (XDJ), or null
+int load_pct();                                 // the DSP's load since the last call (%), or -1                       // ", host port w .. r .. KB/s" once measured (XDJ), else ""                              // 16-frame halves the DAC has been sent
 } // namespace dsp

@@ -15,6 +15,8 @@
 #include "fat.h"
 #include "rekordbox.h"
 #include "dsp.h"
+#include "meter.h"
+namespace meter { int cpu_pct = -1, dsp_pct = -1; }
 #include "engine.h"
 #include "screen.h"
 #include "board.h"
@@ -119,7 +121,14 @@ extern "C" int main()
     // screen, shell, the other tasks (coop_yield).
     uint32_t worst[5] = {}, t_stage = tmu_us();
     auto stage = [&](int i) { const uint32_t t = tmu_us(); if (t - t_stage > worst[i]) worst[i] = t - t_stage; t_stage = t; };
+    int64_t meter_at = tmu_us64() + 1000000, waited = 0;   // the load meters (main/meter.h)
     for (;;) {
+        if (tmu_us64() >= meter_at) {
+            const int64_t span = tmu_us64() - (meter_at - 1000000);
+            meter::cpu_pct = static_cast<int>(100 - (waited * 100 / (span ? span : 1)));
+            meter::dsp_pct = dsp::load_pct();
+            meter_at = tmu_us64() + 1000000; waited = 0;
+        }
         t_stage = tmu_us();
         const engine::Lamps l = engine::lamps();
         const hid::Lamps &lm = hmap.lamps;
@@ -178,6 +187,8 @@ extern "C" int main()
         next += 10000;
         if (static_cast<int32_t>(tmu_us() - next) > 10000) next = tmu_us();
         t_stage = tmu_us();
+        const int64_t w0 = tmu_us64();
         do { coop_yield(); stage(4); } while (static_cast<int32_t>(tmu_us() - next) < 0);
+        waited += tmu_us64() - w0;
     }
 }

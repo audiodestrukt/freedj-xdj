@@ -16,6 +16,8 @@
 // uncached P2 alias: slow on a deck, to change for cached writes and a
 // cache flush before each flip.
 #include "screen.h"
+#include "meter.h"
+#include <stdio.h>
 #include "screen_state.h"
 #include "deck_draw.h"
 #include "xdj_skin.h"
@@ -120,18 +122,21 @@ void service()
         f.browse_sel = engine::browse_sel() - base; f.browse_total = total; f.browse_base = base;
     }
     dd_draw(&f, v.pos_ms);
-    {   // the frame rate, counted over each second, bottom right
+    {   // the frame rate, counted over each second, and the load meters
+        // (main/meter.h), bottom right: "30 fps  CPU 62%  DSP 14%"
         static uint32_t t0, frames;
-        static char fps[12] = "-- fps";
+        static char line[40] = "-- fps";
         frames++;
         const uint32_t now_us = tmu_us();
         if (now_us - t0 >= 1000000u) {
             const uint32_t n = frames * 1000000u / (now_us - t0);
-            fps[0] = n >= 10 ? static_cast<char>('0' + n / 10 % 10) : ' ';
-            fps[1] = static_cast<char>('0' + n % 10);
+            char c[8] = "--", d[8] = "--";
+            if (meter::cpu_pct >= 0) snprintf(c, sizeof c, "%d%%", meter::cpu_pct);
+            if (meter::dsp_pct >= 0) snprintf(d, sizeof d, "%d%%", meter::dsp_pct);
+            snprintf(line, sizeof line, "%2u fps  CPU %s  DSP %s", static_cast<unsigned>(n), c, d);
             t0 = now_us; frames = 0;
         }
-        dd_overlay(fps);
+        dd_overlay(line);
     }
     reg(next ? LDSA1R_2 : LDSA1R) = bus(fbs[next]);
     reg(LDRCNTR) = next ? 2u : 0u;                  // scan out the one just drawn

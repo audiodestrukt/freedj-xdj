@@ -258,6 +258,17 @@ struct DspStems : StemOffload {
 } dspStems;
 } // namespace
 
+int load_pct()
+{
+    static uint32_t now0, work0;
+    if (!running || rd(DSPX_HDR) != DSPX_MAGIC) return -1;
+    const uint32_t now = rd(DSPX_HDR + offsetof(dspx_hdr, now)), work = rd(DSPX_HDR + offsetof(dspx_hdr, work));
+    const uint32_t dn = now - now0, dw = work - work0;
+    now0 = now; work0 = work;
+    if (!dn || dw > dn) return -1;
+    return static_cast<int>(static_cast<uint64_t>(dw) * 100 / dn);
+}
+
 StemOffload *stem_offload()
 {
     return running && rd(DSPX_HDR) == DSPX_MAGIC ? &dspStems : nullptr;

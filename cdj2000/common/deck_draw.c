@@ -877,7 +877,10 @@ void dd_overlay(const char *s)
     if (!dd_fb || !dd_L) return;
 #ifdef FONT_XDJ
     if (xd_bufs[0] && (dd_fb == xd_bufs[0] || dd_fb == xd_bufs[1])) {
-        fill(xdj_bpm.x0, xdj_bpm.y1 + 2, XDJ_W, XDJ_H, X_BG);
+        /* as wide as the longest readout (fps and the load meters) */
+        const int w = text_width(&xf_cap, "00 fps  CPU 100%  DSP 100%") + 8;
+        const int x0 = XDJ_W - w < xdj_bpm.x0 ? XDJ_W - w : xdj_bpm.x0;
+        fill(x0, xdj_bpm.y1 + 2, XDJ_W, XDJ_H, X_BG);
         text_right(&xf_cap, XDJ_W - 4, XDJ_H - xf_cap.h - 4, s, X_DIM, X_BG);
         return;
     }

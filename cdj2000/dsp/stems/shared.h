@@ -33,9 +33,9 @@ enum { DSPX_RESET = 1, DSPX_LAST = 2, DSPX_HALVE = 4 };
 
 struct dspx_hdr {
     uint32_t magic;                     /* DSPX_MAGIC once ready */
-    uint32_t version;
+    uint32_t now;                       /* TSCL (cycles), as of work's last update */
     uint32_t busy_cycles;               /* TSCL cycles spent on jobs (for the console) */
-    uint32_t idle_polls;
+    uint32_t work;                      /* TSCL cycles spent on anything but waiting: the load meter */
     int32_t  tapq[16];                  /* the half-band's odd taps, Q14 (main board) */
 };
 
