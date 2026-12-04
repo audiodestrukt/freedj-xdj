@@ -39,7 +39,14 @@ constexpr float kNudgePerCount = 0.0002f, kNudgeMax = 0.3f, kNudgeDecay = 0.97f;
 constexpr double kScrubFramesPerCount = 24.5;   // a turn moves a record's 1.8 s
 constexpr double kScratchChase = 4.0 * 256, kScratchMaxSpeed = 8.0;
 constexpr int64_t kDecodeBudgetUs = 4000;       // per pass, after the DSP is fed
-constexpr int64_t kStemsBudgetUs = 14000;       // the same, while a stem is muted
+// The same while a stem is muted: longer where the SH-4 makes the stems in
+// real time (the CDJ-2000); the XDJ's DSP makes its own, and a long pass
+// here held the screen's next frame back a panel frame (a hitch).
+#if BOARD_XDJ1000MK2
+constexpr int64_t kStemsBudgetUs = 4000;
+#else
+constexpr int64_t kStemsBudgetUs = 14000;
+#endif
 // BEAT SYNC phase correction: speed is nudged by -gain x (beat-phase error),
 // so a half-beat error pulls at the clamp and shrinks to nothing as it aligns
 // -- a continuous pull onto the master's beat, not a hard snap.
@@ -927,8 +934,8 @@ void service()
     }
     renderUs += tmu_us64() - r0;
     // Then decode ahead, for as long as the budget allows.
-    // A muted stem has to be made in real time: a longer slice then (the
-    // DSP ring holds 85 ms; the loop is ~25 ms with the screen).
+    // A muted stem has to be made in real time: a longer slice then where
+    // we make it (kStemsBudgetUs).
     const int64_t until = tmu_us64() + (stems.active() ? kStemsBudgetUs : kDecodeBudgetUs);
     // Shared with the stems; theirs first while they're short of the
     // playhead and the track isn't (it keeps minutes ahead).

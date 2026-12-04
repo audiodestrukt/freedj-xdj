@@ -123,6 +123,7 @@ extern "C" int main()
     uint32_t sum[6] = {};          // and in all (us): the same, and AES67 (part of the engine's)
     auto stage = [&](int i) { const uint32_t t = tmu_us(); if (t - t_stage > worst[i]) worst[i] = t - t_stage; sum[i] += t - t_stage; t_stage = t; };
     int64_t meter_at = tmu_us64() + 1000000, waited = 0;   // the load meters (main/meter.h)
+    scif_buffer(1);                // the console no longer waits on the UART (scif.c)
     for (;;) {
         if (tmu_us64() >= meter_at) {
             const int64_t span = tmu_us64() - (meter_at - 1000000);
@@ -199,7 +200,7 @@ extern "C" int main()
         if (static_cast<int32_t>(tmu_us() - next) > 10000) next = tmu_us();
         t_stage = tmu_us();
         const int64_t w0 = tmu_us64();
-        do { coop_yield(); stage(4); } while (static_cast<int32_t>(tmu_us() - next) < 0);
+        do { coop_yield(); scif_service(); screen::flip_due(); stage(4); } while (static_cast<int32_t>(tmu_us() - next) < 0);
         waited += tmu_us64() - w0;
     }
 }

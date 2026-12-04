@@ -93,5 +93,6 @@ void service()
         colors_sent += cc.count;
     }
 }
+void flip_due() {}
 void summary(char *line, int len) { if (len > 0) snprintf(line, static_cast<size_t>(len), "drawn by the Blackfin"); }
 } // namespace screen

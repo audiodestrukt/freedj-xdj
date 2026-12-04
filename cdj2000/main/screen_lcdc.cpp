@@ -50,26 +50,61 @@ int64_t next_frame;
 // back until a panel frame period has passed since the switch; at 30 fps
 // it always has.
 uint32_t flipped_at, panel_us = 25000;
+// Frames on the panel's own clock: one every second panel frame, each up for
+// exactly two (a 33.333 ms timer against a 16.917 ms panel left a frame up
+// for one or three about once a second: a hitch in the scroll). The scan
+// line (LDSR 24:16) says where in its frame the panel is, so where the
+// frame started, without waiting for it. lines = 0: no scan line (the
+// emulator), the timer instead.
+// A frame is drawn ahead, as soon as the last switch has latched (the back
+// buffer is off screen), and switched to in its own panel frame: a whole
+// panel frame (16.9 ms) of slack for the loop's other work, where drawing
+// only once the frame was due left a long pass a hitch.
+uint32_t lines, due_vs, flip_vs, late;          // flip_vs: the panel frame the last switch was written in
+bool vs_live, pending;                          // pending: drawn, waiting for due_vs
+int pending_next;
+uint32_t frame_start(uint32_t now) { return now - (reg(LDSR) >> 16 & 0x1FF) * panel_us / lines; }
+
+// Show buffer `next`: the switch latches at the end of this panel frame.
+// Written after its due frame, the last frame stayed up three panel
+// frames: a hitch, counted.
+void flip_to(int next)
+{
+    reg(next ? LDSA1R_2 : LDSA1R) = bus(fbs[next]);
+    reg(LDRCNTR) = next ? 2u : 0u;
+    shown = next;
+    flipped_at = tmu_us();
+    if (!lines) return;
+    const uint32_t vs = frame_start(flipped_at);
+    if (vs_live && static_cast<int32_t>(vs - due_vs) > static_cast<int32_t>(panel_us / 2)) late++;
+    flip_vs = vs;
+    vs_live = true;
+}
+bool due_now() { return static_cast<int32_t>(frame_start(tmu_us()) - due_vs) >= -static_cast<int32_t>(panel_us / 2); }
 
 // The panel's frame period, once: the time between two wraps of the scan
 // line (25 ms if it doesn't move: the emulator).
 void measure_panel()
 {
-    auto wrap = [](uint32_t limit) {
+    uint32_t most = 0;
+    auto wrap = [&most](uint32_t limit) {
         const uint32_t t0 = tmu_us();
         uint32_t last = reg(LDSR) >> 16 & 0x1FF;
         while (tmu_us() - t0 < limit) {
             const uint32_t line = reg(LDSR) >> 16 & 0x1FF;
+            if (line > most) most = line;
             if (line < last) return true;
             last = line;
         }
         return false;
     };
     if (!wrap(50000)) return;
+    most = 0;
     const uint32_t t0 = tmu_us();
     if (!wrap(50000)) return;
     panel_us = tmu_us() - t0;
-    con_printf("screen: panel frame %u us\n", static_cast<unsigned>(panel_us));
+    lines = most + 1;
+    con_printf("screen: panel frame %u us, %u lines\n", static_cast<unsigned>(panel_us), static_cast<unsigned>(lines));
 }
 
 void start()
@@ -106,19 +141,29 @@ void summary(char *line, int len)
 {
     const uint32_t n = frames_drawn ? frames_drawn : 1;
     snprintf(line, static_cast<size_t>(len),
-             "%u frames, us each: view %u peaks %u state %u; mode %u keys %u phase %u wave %u info %u overview %u bottom %u; overlay %u",
-             static_cast<unsigned>(frames_drawn), static_cast<unsigned>(prof[0] / n), static_cast<unsigned>(prof[1] / n),
+             "%u frames (%u late), us each: view %u peaks %u state %u; mode %u keys %u phase %u wave %u info %u overview %u bottom %u; overlay %u",
+             static_cast<unsigned>(frames_drawn), static_cast<unsigned>(late), static_cast<unsigned>(prof[0] / n), static_cast<unsigned>(prof[1] / n),
              static_cast<unsigned>(prof[2] / n), static_cast<unsigned>(dd_xprof[0] / n), static_cast<unsigned>(dd_xprof[1] / n),
              static_cast<unsigned>(dd_xprof[2] / n), static_cast<unsigned>(dd_xprof[3] / n), static_cast<unsigned>(dd_xprof[4] / n),
              static_cast<unsigned>(dd_xprof[5] / n), static_cast<unsigned>(dd_xprof[6] / n), static_cast<unsigned>(prof[3] / n));
     for (uint32_t &p : prof) p = 0;
     for (uint32_t &p : dd_xprof) p = 0;
     frames_drawn = 0;
+    late = 0;
+}
+
+void flip_due()
+{
+    if (pending && due_now()) { flip_to(pending_next); pending = false; }
 }
 
 void service()
 {
     if (!started) start();
+    if (pending) {                                  // drawn ahead: switch to it in its panel frame
+        if (due_now()) { flip_to(pending_next); pending = false; }
+        return;
+    }
     dd_clock = clock_us;
     uint32_t t0 = tmu_us();
     const engine::View v = engine::view();
@@ -137,15 +182,51 @@ void service()
     }
     prof[1] += tmu_us() - t0; t0 = tmu_us();
     const int64_t now = tmu_us64();
-    if (now < next_frame) return;
-    if (tmu_us() - flipped_at < panel_us + 1000) return;   // the last switch may not have latched yet
+    uint32_t shows_at;                              // when the panel will start showing this frame
+    if (lines) {
+        // Once the last switch has latched, draw the next frame; it is
+        // switched to in the panel frame after that, two after the last.
+        const uint32_t vs = frame_start(tmu_us());
+        if (vs_live && static_cast<int32_t>(vs - (flip_vs + panel_us)) < -static_cast<int32_t>(panel_us / 2)) return;
+        due_vs = vs_live ? flip_vs + 2 * panel_us : vs;
+        shows_at = (static_cast<int32_t>(vs - due_vs) > 0 ? vs : due_vs) + panel_us;
+    } else {
+        if (now < next_frame) return;
+        if (tmu_us() - flipped_at < panel_us + 1000) return;   // the last switch may not have latched yet
+        // 30 frames a second, on a fixed cadence: from the last frame's due
+        // time, not from when it was drawn. Fallen a whole frame behind,
+        // start again from now.
+        next_frame += 33333;
+        if (next_frame < now) next_frame = now + 33333;
+        shows_at = tmu_us();
+    }
     frames_drawn++;
-    // 30 frames a second, on a fixed cadence: from the last frame's due
-    // time, not from when it was drawn (that lost the loop's lateness every
-    // frame: 24-25 fps). Fallen a whole frame behind, start again from now.
-    next_frame += 33333;
-    if (next_frame < now) next_frame = now + 33333;
-    const sl_state st = state_of(v);
+    // The playhead as it will be when this frame is up, run on smoothly: the
+    // heard position moves in the audio's blocks (5.8 and 11.6 ms), which
+    // made frames advance unevenly. Playing, the shown position runs at the
+    // play speed from frame to frame, pulled a tenth of the way to the heard
+    // one each frame; a jump (a cue, a loop, a seek) or a stop takes it as is.
+    uint32_t pos_ms = v.pos_ms;
+    {
+        static double shown_ms;
+        static uint32_t shown_at;
+        static bool run;
+        const double sign = v.reverse ? -1.0 : 1.0;
+        const double heard = v.pos_ms + sign * v.speed * static_cast<int32_t>(shows_at - tmu_us()) / 1000.0;
+        if (v.playing && v.speed > 0 && run) {
+            const double pred = shown_ms + sign * v.speed * static_cast<int32_t>(shows_at - shown_at) / 1000.0;
+            const double err = heard - pred;
+            shown_ms = err > 40 || err < -40 ? heard : pred + 0.1 * err;
+        } else {
+            shown_ms = heard;
+        }
+        run = v.playing && v.speed > 0;
+        shown_at = shows_at;
+        pos_ms = shown_ms > 0 ? static_cast<uint32_t>(shown_ms + 0.5) : 0;
+    }
+    engine::View vs = v;
+    vs.pos_ms = pos_ms;                             // the readouts move with the waveform
+    const sl_state st = state_of(vs);
     prof[2] += tmu_us() - t0;
     const int next = shown ^ 1;
     dd_frame f{fbs[next], &dd_xdj1000mk2, &st, &tr, peaks, peaks_have,
@@ -182,7 +263,7 @@ void service()
         f.browsing = 1; f.browse_titles = titles; f.browse_keys = keys; f.browse_rows = rows;
         f.browse_sel = engine::browse_sel() - base; f.browse_total = total; f.browse_base = base;
     }
-    dd_draw(&f, v.pos_ms);
+    dd_draw(&f, pos_ms);
     t0 = tmu_us();
     {   // the frame rate, counted over each second, and the load meters
         // (main/meter.h), bottom right: "30 fps  CPU 62%  DSP 14%"
@@ -201,9 +282,7 @@ void service()
         dd_overlay(line);
     }
     prof[3] += tmu_us() - t0;
-    reg(next ? LDSA1R_2 : LDSA1R) = bus(fbs[next]);
-    reg(LDRCNTR) = next ? 2u : 0u;                  // scan out the one just drawn
-    shown = next;
-    flipped_at = tmu_us();
+    if (!lines || due_now()) flip_to(next);         // due already (or no scan line): at once
+    else { pending = true; pending_next = next; }
 }
 } // namespace screen

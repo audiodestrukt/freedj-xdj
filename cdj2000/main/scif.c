@@ -23,13 +23,47 @@ void scif_init(int ch)
 
 void hidshell_tap(char c) __attribute__((weak));   /* main/hidshell.cpp, XDJ only */
 
+/* Buffered (scif_buffer(), once the main loop runs): channel 0's output
+   goes into a ring that scif_service() feeds to the FIFO as it has room.
+   Waiting on the UART, the 5 s summaries (~1.5 KB at 115200 baud: ~130 ms)
+   froze the whole loop: a hitch in the screen every 5 s. A full ring
+   waits, as before. */
+static char ring[16384];
+static volatile uint32_t ring_w, ring_r;
+static int buffered;
+
+void scif_buffer(int on) { buffered = on; }
+
+static int fifo_take(int ch, char c)
+{
+    if (!(REG16(ch, SCFSR) & SCFSR_TDFE)) return 0;
+    REG8(ch, SCFTDR) = (uint8_t)c;
+    REG16(ch, SCFSR) &= (uint16_t)~(SCFSR_TDFE | SCFSR_TEND);
+    return 1;
+}
+
+void scif_service(void)
+{
+    while (ring_r != ring_w && fifo_take(0, ring[ring_r % sizeof ring])) ring_r++;
+}
+
+static void raw_putc(int ch, char c)
+{
+    if (ch == 0 && buffered) {
+        while (ring_w - ring_r >= sizeof ring) scif_service();   /* full: wait for room */
+        ring[ring_w % sizeof ring] = c;
+        ring_w++;
+        scif_service();
+        return;
+    }
+    while (!fifo_take(ch, c)) {}
+}
+
 void scif_putc(int ch, char c)
 {
     if (ch == 0 && c != '\r' && hidshell_tap) hidshell_tap(c);
-    if (c == '\n') scif_putc(ch, '\r');
-    while (!(REG16(ch, SCFSR) & SCFSR_TDFE)) {}
-    REG8(ch, SCFTDR) = (uint8_t)c;
-    REG16(ch, SCFSR) &= (uint16_t)~(SCFSR_TDFE | SCFSR_TEND);
+    if (c == '\n') raw_putc(ch, '\r');
+    raw_putc(ch, c);
 }
 
 void scif_puts(int ch, const char *s)
