@@ -126,7 +126,7 @@ def main(image):
         # Play with the drums out: the deck keeps time.
         mark = len(out[0])
         send("0x10:0x01:150")
-        pump(8.0)
+        pump(12.0)                      # two 5 s summary lines at least
         lines = re.findall(r"deck: [^\n]*?([\d.]+)/[\d.]+ s [^\n]*playing(?:  stems (\d+)%)?", out[0][mark:])
         times = [float(t) for t, _ in lines]
         served = [int(k) for _, k in lines if k]

@@ -36,6 +36,7 @@ constexpr float kNudgePerCount = 0.0002f, kNudgeMax = 0.3f, kNudgeDecay = 0.97f;
 constexpr double kScrubFramesPerCount = 24.5;   // a turn moves a record's 1.8 s
 constexpr double kScratchChase = 4.0 * 256, kScratchMaxSpeed = 8.0;
 constexpr int64_t kDecodeBudgetUs = 4000;       // per pass, after the DSP is fed
+constexpr int64_t kStemsBudgetUs = 10000;       // the same, while a stem is muted
 // BEAT SYNC phase correction: speed is nudged by -gain x (beat-phase error),
 // so a half-beat error pulls at the clamp and shrinks to nothing as it aligns
 // -- a continuous pull onto the master's beat, not a hard snap.
@@ -772,7 +773,9 @@ void service()
         }
     }
     // Then decode ahead, for as long as the budget allows.
-    const int64_t until = tmu_us64() + kDecodeBudgetUs;
+    // A muted stem has to be made in real time: a longer slice then (the
+    // DSP ring holds 85 ms; the loop is ~25 ms with the screen).
+    const int64_t until = tmu_us64() + (stems.active() ? kStemsBudgetUs : kDecodeBudgetUs);
     // Shared with the stems; theirs first while they're short of the
     // playhead and the track isn't (it keeps minutes ahead).
     while (tmu_us64() < until) {
@@ -934,10 +937,10 @@ void summary(char *out, int n)
     }
     if (stemUs) {                                // how fast the stems fill, and what it costs
         const size_t k = strlen(out);
-        snprintf(out + k, n - k, "  fill %u.%02u s in %u ms, step max %u ms", static_cast<unsigned>(stemMade / static_cast<size_t>(rate())),
+        snprintf(out + k, n - k, "  fill %u.%02u s in %u ms (flac %u, rate %u), step max %u ms", static_cast<unsigned>(stemMade / static_cast<size_t>(rate())),
                  static_cast<unsigned>(stemMade % static_cast<size_t>(rate()) * 100 / static_cast<size_t>(rate())), static_cast<unsigned>(stemUs / 1000),
-                 static_cast<unsigned>(stemMaxUs / 1000));
-        stemUs = 0; stemMade = 0; stemMaxUs = 0;
+                 static_cast<unsigned>(stems.usFeed / 1000), static_cast<unsigned>(stems.usPull / 1000), static_cast<unsigned>(stemMaxUs / 1000));
+        stemUs = 0; stemMade = 0; stemMaxUs = 0; stems.usFeed = stems.usPull = 0;
     }
 }
 } // namespace engine

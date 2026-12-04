@@ -69,7 +69,8 @@ int main(int argc, char **argv)
         check("stems align to our decode", ss.state() == StemStream::kReady, d);
         if (ss.state() != StemStream::kReady) continue;
 
-        // Play from 40 s: the window fills around the playhead.
+        // Play from 40 s, all three made (as if all muted): the window fills around the playhead.
+        ss.setActive(7);
         const size_t at = 40 * ts.sampleRate();
         ts.setPlayhead(at);
         const double f0 = cpu_ms();

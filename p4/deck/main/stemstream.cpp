@@ -5,12 +5,14 @@
 #include <math.h>
 #include <string.h>
 #include "stream.h"
+#include "tmu.h"
 
 namespace {
 constexpr int kHalf = 31;                       // decimate.rs: taps -31..31, odd ones only
 constexpr int kTaps = (kHalf + 1) / 2;
 constexpr uint32_t kPageFrames = stems::kPageBytes / 4;
 float g_taps[kTaps];
+int32_t g_tapq[kTaps];                          // the same in Q14: the filter runs in integers (no FPU)
 
 void make_taps()
 {
@@ -25,7 +27,10 @@ void make_taps()
         sum += 2 * h[i];
     }
     const double scale = 0.5 / (sum - 0.5);
-    for (int i = 0; i < kTaps; i++) g_taps[i] = static_cast<float>(h[i] * scale);
+    for (int i = 0; i < kTaps; i++) {
+        g_taps[i] = static_cast<float>(h[i] * scale);
+        g_tapq[i] = static_cast<int32_t>(lrintf(g_taps[i] * 16384.f));
+    }
 }
 
 inline int16_t clamp16(float v) { return v >= 32767.f ? 32767 : v <= -32768.f ? -32768 : static_cast<int16_t>(lrintf(v)); }
@@ -75,22 +80,23 @@ void StemStream::Conv::makeMid(int64_t upTo)
         for (; m < srcEnd && m < upTo; m++) { const int16_t *p = &src[2 * (m - srcBase)]; mid.push_back(p[0]); mid.push_back(p[1]); }
     } else {
         // Output m centres on source 2m; beyond the bank's ends is silence.
-        auto at = [&](int64_t f, int c) -> float {
-            if (f < 0 || (ended && f >= srcEnd)) return 0.f;
+        auto at = [&](int64_t f, int c) -> int32_t {
+            if (f < 0 || (ended && f >= srcEnd)) return 0;
             return src[2 * (f - srcBase) + c];
         };
         const int64_t last = ended ? (srcEnd + 1) / 2 : 0;          // past it, all silence
         while ((ended ? m < last : 2 * m + kHalf < srcEnd) && m < upTo) {
             const int64_t c0 = 2 * m;
             for (int c = 0; c < 2; c++) {
-                float acc = 0.5f * at(c0, c);
+                int32_t acc = at(c0, c) * 8192 + 8192;       // the centre tap (0.5) and rounding, Q14
                 if (c0 - kHalf >= srcBase && c0 + kHalf < srcEnd) {
                     const int16_t *p = &src[2 * (c0 - srcBase) + c];
-                    for (int i = 0; i < kTaps; i++) { const int k = 2 * (2 * i + 1); acc += g_taps[i] * (p[-k] + p[k]); }
+                    for (int i = 0; i < kTaps; i++) { const int k = 2 * (2 * i + 1); acc += g_tapq[i] * (p[-k] + p[k]); }
                 } else {
-                    for (int i = 0; i < kTaps; i++) acc += g_taps[i] * (at(c0 - (2 * i + 1), c) + at(c0 + (2 * i + 1), c));
+                    for (int i = 0; i < kTaps; i++) acc += g_tapq[i] * (at(c0 - (2 * i + 1), c) + at(c0 + (2 * i + 1), c));
                 }
-                mid.push_back(acc);
+                acc >>= 14;
+                mid.push_back(static_cast<int16_t>(acc > 32767 ? 32767 : acc < -32768 ? -32768 : acc));
             }
             m++;
         }
@@ -104,7 +110,7 @@ void StemStream::Conv::makeMid(int64_t upTo)
     }
 }
 
-bool StemStream::Conv::midAt(int64_t j, float &l, float &r2) const
+bool StemStream::Conv::midAt(int64_t j, int16_t &l, int16_t &r2) const
 {
     const int64_t end = midBase + static_cast<int64_t>(mid.size() / 2);
     if (j < 0 || (ended && j >= end)) { l = r2 = 0; return true; }
@@ -118,16 +124,23 @@ int StemStream::Conv::pull(int16_t *out, int stride, int max)
     if (max <= 0) return 0;
     makeMid(static_cast<int64_t>(floor((t + max - 1 + offset) * ratio)) + 3);
     int n = 0;
-    for (; n < max; n++) {
+    if (ratio == 1.0) {                         // the track's own rate (48 kHz from 96): a copy
+        for (; n < max; n++) {
+            int16_t l, r2;
+            if (!midAt(t + offset, l, r2)) { needs = !ended; break; }
+            out[n * stride] = l; out[n * stride + 1] = r2;
+            t++;
+        }
+    } else for (; n < max; n++) {
         const double x = (t + offset) * ratio;
         const int64_t k = static_cast<int64_t>(floor(x));
         const float f = static_cast<float>(x - k);
-        float l0, r0, l1, r1, l2, r2, l3, r3;
+        int16_t l0, r0, l1, r1, l2, r2, l3, r3;
         if (!midAt(k - 1, l0, r0) || !midAt(k, l1, r1) || !midAt(k + 1, l2, r2) || !midAt(k + 2, l3, r3)) {
             needs = !ended; break;
         }
         // Catmull-Rom
-        auto cr = [f](float a, float b, float c, float d) {
+        auto cr = [f](float a, float b, float c, float d) {   // (int16 in, promoted)
             return b + 0.5f * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a)));
         };
         out[n * stride] = clamp16(cr(l0, l1, l2, l3));
@@ -179,13 +192,13 @@ bool StemStream::open(const char *root, const stems::Entry &e, const TrackStream
         c.dec = c.r.rate() == 96000;
         c.ratio = static_cast<double>(c.dec ? 48000 : c.r.rate()) / trackRate_;
     }
-    // Two places a second long, where the music is (not the intro or the
-    // fade); both within what the track window holds from its start.
+    // Two places a second long, early (our decode reaches them moments after
+    // the load; at 30 and 60 s the stems waited on it), past a bare intro.
     aW_ = trackRate_;
     aL_ = trackRate_ / 4;
     const double secs = static_cast<double>(track.frames()) / trackRate_;
     aWins_ = 0;
-    const double at[2] = {secs > 80 ? 30.0 : secs * 0.25, secs > 80 ? 60.0 : secs * 0.5};
+    const double at[2] = {secs > 40 ? 8.0 : secs * 0.25, secs > 40 ? 16.0 : secs * 0.5};
     for (double s : at) if (s * trackRate_ > aL_ + 32 && (s + 1.5) * trackRate_ < track.frames()) aAt_[aWins_++] = static_cast<size_t>(s * trackRate_);
     if (!aWins_) { err = "too short to align"; close(); return false; }
     aWin_ = 0; aPhase_ = 0;
@@ -231,7 +244,9 @@ bool StemStream::service(const TrackStream &track)
             const size_t slot = static_cast<size_t>(c.t) % cap_;
             size_t n = target - static_cast<size_t>(c.t);
             if (n > cap_ - slot) n = cap_ - slot;
+            const int64_t p0 = tmu_us64();
             const int got = c.pull(ring_ + slot * 6 + 2 * r, 6, static_cast<int>(n));
+            usPull += tmu_us64() - p0;
             if (got < static_cast<int>(n)) break;
         }
         if (static_cast<size_t>(c.t) < end) end = static_cast<size_t>(c.t);
@@ -242,7 +257,9 @@ bool StemStream::service(const TrackStream &track)
         if (!(active_ >> r & 1)) continue;
         Conv &c = conv_[r];
         if (static_cast<size_t>(c.t) == end && (c.needs || c.decoding)) {
+            const int64_t f0 = tmu_us64();
             if (!c.feed(err_)) { state_ = kFailed; winStart_ = winEnd_ = 0; }
+            usFeed += tmu_us64() - f0;
             return true;
         }
     }

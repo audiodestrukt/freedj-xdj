@@ -50,6 +50,8 @@ public:
     // The stems' level against our decode (OverCue's loudness policy puts
     // them lower): original - gain * stem takes a stem out.
     float gain() const { return gain_; }
+    // Time in feed (FLAC, checks) and pull (rate conversion), for the console.
+    int64_t usFeed = 0, usPull = 0;
     int32_t offset() const { return offset_; }  // stem = track frame + offset (track frames)
     float match() const { return ncc_; }        // the alignment's correlation
     // Stems for track frames [frame, frame + n): 6 int16 a frame (drums L R,
@@ -65,7 +67,7 @@ public:
         std::vector<int16_t> pg;                // that page
         std::vector<int16_t> src;               // source frames from srcBase (stereo)
         int64_t srcBase = 0;
-        std::vector<float> mid;                 // 48 kHz frames (or the source as is) from midBase
+        std::vector<int16_t> mid;               // 48 kHz frames (or the source as is) from midBase
         int64_t midBase = 0;
         bool dec = false;                       // halve the rate
         double ratio = 1;                       // mid frames a track frame
@@ -79,7 +81,7 @@ public:
         bool needs = false;
     private:
         void makeMid(int64_t upTo);             // mid frames up to (not incl.) upTo, as src allows
-        bool midAt(int64_t j, float &l, float &r) const;
+        bool midAt(int64_t j, int16_t &l, int16_t &r) const;
     };
 
 private:
