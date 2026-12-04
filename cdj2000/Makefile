@@ -160,6 +160,14 @@ image:
 	docker build -t $(BFIN_IMG) -f tools/Dockerfile.bfin tools
 
 # The shared control layer (main/hid.cpp) on the host, both boards' maps.
+# The OverCue stems reader on the host, against a prepared stick in a folder.
+STEMS_STICK ?= $(HOME)/.local/share/opendeck-test/oc-source
+LDDIR := ../p4/deck/main/third_party/lossless-decoders
+test-stems:
+	mkdir -p build && gcc -std=c11 -O2 -c -I$(LDDIR)/include $(LDDIR)/src/lossless_flac.c -o build/lossless_flac_host.o && \
+	g++ -std=c++17 -O2 -Wall -Wextra -I../p4/deck/main -I$(LDDIR)/include tools/test_stems.cpp ../p4/deck/main/stems.cpp \
+	    build/lossless_flac_host.o -o build/test_stems && build/test_stems $(STEMS_STICK)
+
 test-hid:
 	mkdir -p build && g++ -std=c++17 -O1 -Wall -Wextra -Imain -I../src tools/test_hid.cpp main/hid.cpp ../src/deck_event.cpp -o build/test_hid && build/test_hid
 
