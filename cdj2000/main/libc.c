@@ -146,3 +146,16 @@ float fabsf(float x) { return x < 0 ? -x : x; }
 
 int abs(int x) { return x < 0 ? -x : x; }
 long lroundf(float x) { return x < 0 ? -(long)(0.5f - x) : (long)(x + 0.5f); }
+long lrintf(float x) { return lroundf(x); }    /* ties away from zero, not to even: close enough here */
+/* Square root by Newton's method from a halved-exponent guess (rarely
+ * called: no need for the FPU's fsqrt and its precision mode). */
+double sqrt(double x)
+{
+    if (!(x > 0)) return x == 0 ? 0 : (x - x) / (x - x);
+    double r = 1;
+    for (double t = x; t > 4; t /= 4) r *= 2;
+    for (double t = x; t < 0.25; t *= 4) r /= 2;
+    for (int i = 0; i < 8; i++) r = 0.5 * (r + x / r);
+    return r;
+}
+float sqrtf(float x) { return (float)sqrt(x); }

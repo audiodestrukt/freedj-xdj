@@ -43,6 +43,7 @@ const char* typeName(Type t)
     case Type::Master:       return "master";
     case Type::Touch:        return "touch";
     case Type::Menu:         return "menu";
+    case Type::Stem:         return "stem";
     }
     return "?";
 }

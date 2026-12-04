@@ -5,6 +5,7 @@
 #include <dirent.h>
 #include <string.h>
 #include "fat.h"
+#include "con.h"
 
 namespace {
 constexpr const char kMount[] = "/usb";
@@ -32,6 +33,7 @@ FILE *fopen(const char *path, const char *mode)
         f.used = true;
         return reinterpret_cast<FILE *>(&f);
     }
+    con_printf("files: all %u open, can't open %s\n", static_cast<unsigned>(sizeof files / sizeof files[0]), path);
     return nullptr;
 }
 

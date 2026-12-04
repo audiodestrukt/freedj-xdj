@@ -31,6 +31,7 @@ enum xdj_hit {
     XDJ_TIME, XDJ_MT, XDJ_SYNC, XDJ_MASTER,
     XDJ_OVERVIEW, XDJ_RANGE,
     XDJ_LIST,                       /* the browse / menu list in the middle band */
+    XDJ_STEM,                       /* + 0..3: DRUMS, VOCAL, HARMONICS, FULL MIX (PERFORM) */
 };
 
 static const xdj_rect
@@ -60,6 +61,8 @@ static const xdj_rect
     /* The band BROWSE / MENU take over: under the title bar, above the info
      * row, between the columns (the CUE/LOOP and CALL keys stay up). */
     xdj_band     = XR(XDJ_LC + 0.006, 0.212, XDJ_RC - 0.008, 0.672),
+    /* PERFORM's stem pads: a column in the gap left of the waveform. */
+    xdj_stems    = XR(XDJ_LC + 0.008, 0.232, 0.182, 0.660),
     /* MT: a pill right of the TEMPO caption. */
     xdj_mt       = { XX(0.630) + 46, XY(0.690) + 2, XX(0.630) + 70, XY(0.690) + 16 };
 
@@ -71,6 +74,17 @@ static inline xdj_rect xdj_key(int i)
     xdj_rect r = xdj_keys;
     r.x0 = (short)(xdj_keys.x0 + i * (w + gap));
     r.x1 = (short)(i == XDJ_KEYS - 1 ? xdj_keys.x1 : r.x0 + w);
+    return r;
+}
+
+/* The stem pads, top to bottom: DRUMS, VOCAL, HARMONICS, FULL MIX. */
+#define XDJ_STEM_PADS 4
+static inline xdj_rect xdj_stem(int i)
+{
+    const int gap = 4, h = (xdj_stems.y1 - xdj_stems.y0 - gap * (XDJ_STEM_PADS - 1)) / XDJ_STEM_PADS;
+    xdj_rect r = xdj_stems;
+    r.y0 = (short)(xdj_stems.y0 + i * (h + gap));
+    r.y1 = (short)(r.y0 + h);
     return r;
 }
 
@@ -110,6 +124,7 @@ static inline int xdj_hit_test(int x, int y, int listing)
         if (xdj_in(xdj_phase, x, y)) return XDJ_PHASE;
         if (xdj_in(xdj_wave, x, y)) return XDJ_WAVE;
         if (xdj_in(xdj_zoom, x, y)) return XDJ_ZOOM;
+        for (int i = 0; i < XDJ_STEM_PADS; i++) if (xdj_in(xdj_stem(i), x, y)) return XDJ_STEM + i;
     }
     if (xdj_in(xdj_mt, x, y)) return XDJ_MT;
     if (xdj_in(xdj_time, x, y)) return XDJ_TIME;

@@ -32,6 +32,9 @@ public:
     const char* name() const { return name_; }
     float  seconds() const { return rate_ ? (float)frames_ / rate_ : 0; }
     void   setPlayhead(size_t frame) { playhead_ = frame; }
+    size_t playhead() const { return playhead_; }
+    size_t windowStart() const { return winStart_; }   // the decoded window: [start, end)
+    size_t windowEnd() const { return winEnd_; }
     // Copy `n` stereo frames starting at `frame`. False if any are outside
     // the filled window (caller plays silence and waits).
     bool get(size_t frame, int16_t* lr, size_t n = 1) const;

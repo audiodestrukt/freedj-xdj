@@ -463,7 +463,7 @@ static void draw_browse(void)
 #define X_GOLD   RGB(0xf0, 0xb0, 0x20)
 #define X_BLACK  RGB(0, 0, 0)
 
-enum { RG_MODE, RG_BAND, RG_LEFT, RG_KEYS, RG_TITLE, RG_RIGHT, RG_PHASE, RG_INFO, RG_BOTTOM, RG_OVERVIEW, RG_N };
+enum { RG_MODE, RG_BAND, RG_LEFT, RG_KEYS, RG_TITLE, RG_RIGHT, RG_PHASE, RG_INFO, RG_BOTTOM, RG_OVERVIEW, RG_STEMS, RG_N };
 static uint16_t *xd_bufs[2];
 static uint32_t xd_sig[2][RG_N];
 static int xd_b;                                     /* the buffer being drawn: 0 or 1 */
@@ -566,6 +566,29 @@ static void xd_keys(const dd_xdj *x)
     fill(ex, ey, ex + 8, ey + 1, X_TEXT); fill(ex + 7, ey, ex + 8, ey + 8, X_TEXT);
     for (int i = 0; i < 6; i++) fill(ex + 6 - i, ey + 1 + i, ex + 7 - i, ey + 2 + i, X_TEXT);
     (void)face;
+}
+
+/* PERFORM's stem pads: lit while the stem plays, dark muted; dim until the
+ * track's stems are aligned, the last pad saying why. */
+static void xd_stems(const dd_xdj *x)
+{
+    if (!changed(RG_STEMS, mix(mix(mix(23, x->perform), x->stems), x->stem_on))) return;
+    rfill(xdj_stems, X_BG);
+    if (!x->perform) return;
+    static const char *const name[XDJ_STEM_PADS] = {"DRUMS", "VOCAL", "HARMONICS", "FULL MIX"};
+    const int ready = x->stems == 2;
+    for (int i = 0; i < XDJ_STEM_PADS; i++) {
+        const xdj_rect r = xdj_stem(i);
+        const char *t = name[i];
+        uint16_t face = X_KEY_LO, ink = X_FAINT;
+        if (i == 3 && !ready) t = x->stems == 1 ? "LOADING" : x->stems == 3 ? "NO MATCH" : "NO STEMS";
+        else if (ready && i < 3) { const int on = x->stem_on >> i & 1; face = on ? X_BLUE : X_KEY_LO; ink = on ? X_TEXT : X_DIM; }
+        else if (ready) { face = X_KEY; ink = X_TEXT; }
+        rfill(r, face);
+        const int cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2;
+        const font *f = text_width(&xf_key, t) <= r.x1 - r.x0 - 4 ? &xf_key : &xf_cap;
+        text_cc(f, cx, cy, t, ink, face);
+    }
 }
 
 static void note_glyph(int x, int y, uint16_t c)                /* ♪ at (x, y) its top left, 12 px tall */
@@ -826,6 +849,7 @@ static void draw_xdj(const dd_xdj *x, uint32_t pos)
         fill(xdj_keys.x0, xdj_title.y1, xdj_cueloop.x0 - 4, xdj_track.y0 - 8, X_BG);
         xd_sig[xd_b][RG_PHASE] = 0;
         xd_sig[xd_b][RG_BAND] = 0;                   /* and the list draws itself next */
+        xd_sig[xd_b][RG_STEMS] = 0;
     }
     xd_left(x);
     xd_keys(x);
@@ -834,6 +858,7 @@ static void draw_xdj(const dd_xdj *x, uint32_t pos)
     if (listing) xd_list();
     else {
         xd_phase(x, pos);
+        xd_stems(x);
         if (have) {
             dd_wx0 = xdj_wave.x0; dd_wx1 = xdj_wave.x1; dd_wy0 = xdj_wave.y0; dd_wy1 = xdj_wave.y1;
             dd_whx = (xdj_wave.x0 + xdj_wave.x1) / 2;

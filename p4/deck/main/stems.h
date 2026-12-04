@@ -43,6 +43,7 @@ struct Entry {
 // large to read). False with `err` empty: no stems for it; with `err` set:
 // the index is damaged (and nothing is used).
 bool lookup(const char *root, uint32_t id, Entry &e, std::string &err);
+extern std::string note;                       // why the last lookup found nothing
 
 // A role file whose header and page table check out against the entry.
 // Pages are read, decoded and checked one at a time.
@@ -57,6 +58,13 @@ public:
     // Page `i` into `lr` (interleaved stereo, kPageBytes / 4 frames of room):
     // its frame count, or -1 (with `err`) if it fails to read, decode or check.
     int page(uint32_t i, int16_t *lr, std::string &err);
+    // The same a FLAC frame at a time, for callers that must not stall:
+    // start(i) reads the page; each step() decodes one more frame of it into
+    // `lr` (the page's frames from 0): 1 = more to come, 0 = the page is
+    // whole and checked (got() frames), -1 = it failed (err).
+    bool start(uint32_t i, std::string &err);
+    int step(int16_t *lr, std::string &err);
+    uint32_t got() const { return got_; }
 
 private:
     struct Page { uint64_t offset; uint32_t compressed, expanded; uint8_t sha[32]; };
@@ -66,6 +74,10 @@ private:
     uint64_t frames_ = 0;
     std::vector<Page> pages_;
     std::vector<uint8_t> buf_;                 // a page's compressed bytes
+    // The page in progress (start/step).
+    uint32_t cur_ = 0, at_ = 0, got_ = 0, want_ = 0;
+    alignas(8) uint8_t si_[24];                // its lossless_flac_stream_info
+    alignas(8) uint8_t sha_[112];              // its SHA-256 so far
 };
 
 // SHA-256, exposed for tests.

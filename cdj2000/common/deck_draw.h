@@ -43,6 +43,9 @@ typedef struct {
     uint16_t track_no;                      /* the loaded track's number, 0 = none */
     uint8_t mem_n;                          /* memory cues (ms), up to 8 */
     uint32_t mem_ms[8];
+    uint8_t perform;                        /* PERFORM: the stem pads are up */
+    uint8_t stems;                          /* 0 none for this track, 1 aligning, 2 ready, 3 refused */
+    uint8_t stem_on;                        /* bit per stem (drums, vocal, harmonics): playing */
 } dd_xdj;
 
 typedef struct {

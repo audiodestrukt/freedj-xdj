@@ -5,6 +5,7 @@
 #include "stems.h"
 #include <string.h>
 #include <stdlib.h>
+#include <new>
 // backspin-dj/lossless-decoders: a C11 header (no extern "C", C11 asserts).
 extern "C" {
 #define _Static_assert static_assert
@@ -85,6 +86,8 @@ struct Sha {
 void sha256(const uint8_t *data, size_t len, uint8_t out[32]) { Sha s; s.add(data, len); s.done(out); }
 
 // --- small helpers ---------------------------------------------------------------
+std::string note;                                  // why the last lookup found nothing (for the console)
+
 namespace {
 uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 uint64_t be64(const uint8_t *p) { return (uint64_t)be32(p) << 32 | be32(p + 4); }
@@ -268,7 +271,7 @@ bool lookup_v2(const std::string &root, uint32_t id, Entry &e, std::string &err,
     present = false;
     std::vector<uint8_t> c;
     bool big;
-    if (!read_file(root + "/CDJMODS/index-v2/current", 64, c, big)) return false;
+    if (!read_file(root + "/CDJMODS/index-v2/current", 64, c, big)) { note = "no index-v2"; return false; }
     present = true;
     uint8_t h[32];
     if (c.size() == 64) sha256(c.data(), 32, h);
@@ -284,7 +287,7 @@ bool lookup_v2(const std::string &root, uint32_t id, Entry &e, std::string &err,
     snprintf(path, sizeof path, "%s/CDJMODS/index-v2/%s/1/%02X/%02X/%02X.IDX", root.c_str(), gen,
              (unsigned)(bucket >> 16), (unsigned)(bucket >> 8 & 0xff), (unsigned)(bucket & 0xff));
     std::vector<uint8_t> d;
-    if (!read_file(path, 96 + 256 * (48 + 8192), d, big)) { if (big) err = "index-v2: bucket too large"; return false; }
+    if (!read_file(path, 96 + 256 * (48 + 8192), d, big)) { if (big) err = "index-v2: bucket too large"; note = std::string("no bucket ") + path; return false; }
     bool zero = true;
     for (size_t i = 72; i < 96 && i < d.size(); i++) zero &= d[i] == 0;
     if (d.size() < 96 || memcmp(d.data(), "OCSIBK02", 8) || memcmp(&d[8], &c[8], 16) || !zero) { err = "index-v2: invalid bucket header"; return false; }
@@ -311,7 +314,7 @@ bool lookup_v2(const std::string &root, uint32_t id, Entry &e, std::string &err,
         prev = key;
     }
     if (end != d.size()) { err = "index-v2: unreferenced bucket bytes"; return false; }
-    if (!rec) return false;                                   // no stems for this track
+    if (!rec) { note = "not in its bucket"; return false; }   // no stems for this track
     Json v;
     if (!parse(rec, rec_len, v) || v.kind != Json::Obj) { err = "index-v2 record: not JSON"; return false; }
     const Json *schema = v.get("schema"), *keyed = v.get("keyed_by"), *tracks = v.get("tracks");
@@ -327,6 +330,7 @@ bool lookup_v2(const std::string &root, uint32_t id, Entry &e, std::string &err,
 bool lookup(const char *root, uint32_t id, Entry &e, std::string &err)
 {
     err.clear();
+    note = "no track ID";
     if (!id) return false;
     bool present;
     if (lookup_v2(root, id, e, err, present) || present) return err.empty() && !e.bundle.empty();
@@ -402,53 +406,78 @@ bool RoleReader::open(const char *root, const Entry &e, int role, std::string &e
     return true;
 }
 
-int RoleReader::page(uint32_t i, int16_t *lr, std::string &err)
+bool RoleReader::start(uint32_t i, std::string &err)
 {
-    if (!f_ || i >= pages_.size()) { err = "page out of range"; return -1; }
+    static_assert(sizeof(Sha) <= sizeof sha_, "room for the hash state");
+    static_assert(sizeof(lossless_flac_stream_info) <= sizeof si_, "room for STREAMINFO");
+    got_ = want_ = 0;
+    if (!f_ || i >= pages_.size()) { err = "page out of range"; return false; }
     const Page &p = pages_[i];
-    if (fseek(f_, (long)p.offset, SEEK_SET) || fread(buf_.data(), 1, p.compressed, f_) != p.compressed) { err = path_ + ": read failed"; return -1; }
+    if (fseek(f_, (long)p.offset, SEEK_SET) || fread(buf_.data(), 1, p.compressed, f_) != p.compressed) { err = path_ + ": read failed"; return false; }
     const uint8_t *d = buf_.data();
     const uint32_t n = p.compressed, want = p.expanded / 4;
     // fLaC, then STREAMINFO (pgz.rs: rate, stereo, 16-bit, the exact frame count), then any other blocks.
-    if (n < 42 || memcmp(d, "fLaC", 4) || (d[4] & 0x7f) || be32(d + 4) << 8 >> 8 != 34) { err = path_ + ": invalid FLAC STREAMINFO"; return -1; }
+    if (n < 42 || memcmp(d, "fLaC", 4) || (d[4] & 0x7f) || be32(d + 4) << 8 >> 8 != 34) { err = path_ + ": invalid FLAC STREAMINFO"; return false; }
     const uint64_t info = be64(d + 18);
     if (info >> 44 != rate_ || (info >> 41 & 7) != 1 || (info >> 36 & 31) != 15 || (info & ((1ull << 36) - 1)) != want) {
-        err = path_ + ": FLAC page is not this page's stereo 16-bit audio"; return -1;
+        err = path_ + ": FLAC page is not this page's stereo 16-bit audio"; return false;
     }
-    lossless_flac_stream_info si;
-    if (lossless_flac_parse_stream_info(d + 8, 34, &si) != LOSSLESS_FLAC_OK) { err = path_ + ": STREAMINFO rejected"; return -1; }
+    lossless_flac_stream_info *si = reinterpret_cast<lossless_flac_stream_info *>(si_);
+    if (lossless_flac_parse_stream_info(d + 8, 34, si) != LOSSLESS_FLAC_OK) { err = path_ + ": STREAMINFO rejected"; return false; }
     uint32_t at = 4;
     for (;;) {                                          // the metadata blocks
-        if (at + 4 > n) { err = path_ + ": truncated metadata"; return -1; }
+        if (at + 4 > n) { err = path_ + ": truncated metadata"; return false; }
         const bool last = d[at] & 0x80;
         const uint32_t len = be32(d + at) & 0xFFFFFF;
         at += 4 + len;
         if (last) break;
     }
+    cur_ = i; at_ = at; want_ = want;
+    new (sha_) Sha();
+    return true;
+}
+
+int RoleReader::step(int16_t *lr, std::string &err)
+{
     static int32_t L[LOSSLESS_FLAC_MAX_BLOCK_SIZE], R[LOSSLESS_FLAC_MAX_BLOCK_SIZE];
-    uint32_t got = 0;
-    Sha s;
-    while (at < n && got < want) {
+    if (!want_) { err = "no page started"; return -1; }
+    const Page &p = pages_[cur_];
+    const uint8_t *d = buf_.data();
+    const uint32_t n = p.compressed;
+    Sha &s = *reinterpret_cast<Sha *>(sha_);
+    if (at_ < n && got_ < want_) {
         lossless_flac_frame_info fi;
-        const uint32_t st = lossless_flac_decode_frame(&si, d + at, n - at, L, R, LOSSLESS_FLAC_MAX_BLOCK_SIZE, &fi);
-        if (st != LOSSLESS_FLAC_OK || fi.channels != 2 || got + fi.block_size > want) { err = path_ + ": FLAC frame error"; return -1; }
-        int16_t *o = lr + 2 * got;
+        const lossless_flac_stream_info *si = reinterpret_cast<const lossless_flac_stream_info *>(si_);
+        const uint32_t st = lossless_flac_decode_frame(si, d + at_, n - at_, L, R, LOSSLESS_FLAC_MAX_BLOCK_SIZE, &fi);
+        if (st != LOSSLESS_FLAC_OK || fi.channels != 2 || got_ + fi.block_size > want_) { err = path_ + ": FLAC frame error"; want_ = 0; return -1; }
+        int16_t *o = lr + 2 * got_;
         for (uint32_t k = 0; k < fi.block_size; k++) { o[2 * k] = (int16_t)L[k]; o[2 * k + 1] = (int16_t)R[k]; }
         // The checksum is over the little-endian PCM.
         uint8_t le[1024];
-        for (uint32_t k = 0; k < 2 * fi.block_size; k += 256) {
-            const uint32_t m = 2 * fi.block_size - k < 256 ? 2 * fi.block_size - k : 256;
+        for (uint32_t k = 0; k < 2 * fi.block_size; k += 512) {
+            const uint32_t m = 2 * fi.block_size - k < 512 ? 2 * fi.block_size - k : 512;
             for (uint32_t j = 0; j < m; j++) { const uint16_t v = (uint16_t)o[k + j]; le[2 * j] = (uint8_t)v; le[2 * j + 1] = (uint8_t)(v >> 8); }
             s.add(le, 2 * m);
         }
-        got += fi.block_size;
-        at += fi.bytes_consumed;
+        got_ += fi.block_size;
+        at_ += fi.bytes_consumed;
+        if (at_ < n && got_ < want_) return 1;
     }
     uint8_t sha[32];
     s.done(sha);
-    if (got != want || at != n) { err = path_ + ": FLAC page length"; return -1; }
+    const bool whole = got_ == want_ && at_ == n;
+    want_ = 0;
+    if (!whole) { err = path_ + ": FLAC page length"; return -1; }
     if (memcmp(sha, p.sha, 32)) { err = path_ + ": page checksum mismatch"; return -1; }
-    return (int)got;
+    return 0;
+}
+
+int RoleReader::page(uint32_t i, int16_t *lr, std::string &err)
+{
+    if (!start(i, err)) return -1;
+    int k;
+    while ((k = step(lr, err)) == 1) {}
+    return k < 0 ? -1 : (int)got_;
 }
 
 } // namespace stems

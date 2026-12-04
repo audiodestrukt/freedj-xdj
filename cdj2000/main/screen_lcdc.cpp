@@ -93,7 +93,8 @@ void service()
     static dd_xdj xx;
     xx.sync = v.sync; xx.master = v.master; xx.slip = v.slip; xx.quantize = 1;
     xx.linked = v.linked; xx.auto_cue = v.auto_cue; xx.player = v.player;
-    xx.active_key = engine::menu_open() ? 3 : engine::browsing() ? 0 : -1;
+    xx.active_key = engine::menu_open() ? 3 : engine::browsing() ? 0 : v.perform ? 4 : -1;
+    xx.perform = v.perform; xx.stems = v.stems; xx.stem_on = v.stem_on;
     xx.track_no = v.track_no; xx.mem_n = v.mem_n;
     for (int i = 0; i < v.mem_n; i++) xx.mem_ms[i] = v.mem_ms[i];
     f.xdj = &xx;

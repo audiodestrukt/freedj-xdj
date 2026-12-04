@@ -11,6 +11,7 @@
 #include "aes67.h"
 #include "xdj_skin.h"
 #include "stream.h"
+#include "stemstream.h"
 #include "wsola.h"
 #include "rekordbox.h"
 #include "prolink.h"
@@ -81,11 +82,15 @@ struct Deck {
     bool autoCue = true;          // cue at the first beat on load (Utility)
     bool timeElapsed = false;     // big readout shows elapsed, not remaining (Utility)
     bool jogBright = true;        // jog-ring brightness (Utility; display only)
+    bool perform = false;         // PERFORM: the stem pads are up (XDJ)
+    bool stemOn[3] = {true, true, true};   // drums, vocal, harmonics playing
     int64_t aloneSince = 0;                     // playing with no tempo master since (us); 0 = n/a
 };
 Deck d;
 uint32_t generation;
 TrackStream stream;
+StemStream stems;                // the loaded track's OverCue stems, if its stick has them
+int stemsWas = -1;               // stems.state() last reported
 wsola::Wsola ws;
 rekordbox::Grid grid;
 double wsolaLag;
@@ -127,7 +132,17 @@ bool load(int i)
     d.playing = d.previewing = d.looping = d.loopInSet = d.scratching = false;
     d.loaded = false;
     dsp::flush();
+    stems.close();
+    stemsWas = -1;
+    for (bool &on : d.stemOn) on = true;
     if (!stream.open(t.audio.c_str())) return false;
+    if (t.id) {                                  // OverCue-prepared stems on the stick (CDJMODS/)
+        stems::Entry e;
+        std::string err;
+        if (stems::lookup("/usb", t.id, e, err)) {
+            if (!stems.open("/usb", e, stream, err)) con_printf("stems: %s\n", err.c_str());
+        } else con_printf("stems: none for track %u (%s)\n", static_cast<unsigned>(t.id), err.empty() ? stems::note.c_str() : err.c_str());
+    }
     grid = rekordbox::Grid{};
     rekordbox::readAnlz(t.anlz.c_str(), nullptr, &grid.beats, &grid.preview);
     grid.cues = rekordbox::readCues(t.anlz.c_str());
@@ -157,6 +172,43 @@ bool load(int i)
     return true;
 }
 
+// The track as it plays: the original, or (a stem muted) the stems' mix,
+// formed here, before varispeed or keylock read it (freedj-3000's mixer).
+// Gains and the original/stems blend move over one block, from where the
+// last block left them (g0, m0) to the targets (g1, m1); `t` is how far
+// into the block the frames are.
+// (In double: the FPU's mode at rest here, so no single/double switch for
+// GCC to get wrong; a float version hit fldi1 in double mode: illegal.)
+double g0[3] = {1, 1, 1}, g1[3] = {1, 1, 1}, m0, m1;
+uint32_t stemHits, stemMisses;   // reads the stems served / missed (the original played), for the console
+
+void rampTargets()
+{
+    for (int s = 0; s < 3; s++) { g0[s] = g1[s]; g1[s] = d.stemOn[s] ? 1.0 : 0.0; }
+    m0 = m1;
+    m1 = stems.state() == StemStream::kReady && !(d.stemOn[0] && d.stemOn[1] && d.stemOn[2]) ? 1.0 : 0.0;
+}
+
+bool fetch(size_t frame, int16_t *lr, size_t n, double t)
+{
+    if (!stream.get(frame, lr, n)) return false;
+    if (m0 == 0 && m1 == 0) return true;
+    constexpr size_t kMax = 1600;
+    static int16_t st[6 * kMax];
+    if (n > kMax || !stems.get(frame, st, n)) { stemMisses++; return true; }   // not there yet: the original
+    stemHits++;
+    if (t > 1) t = 1;
+    const double m = m0 + (m1 - m0) * t;
+    double g[3];
+    for (int s = 0; s < 3; s++) g[s] = g0[s] + (g1[s] - g0[s]) * t;
+    for (size_t i = 0; i < n; i++) for (int c = 0; c < 2; c++) {
+        const int16_t *p = st + 6 * i + c;
+        const double v = (1 - m) * lr[2 * i + c] + m * (g[0] * p[0] + g[1] * p[2] + g[2] * p[4]);
+        lr[2 * i + c] = static_cast<int16_t>(v > 32767.0 ? 32767.0 : v < -32768.0 ? -32768.0 : v);
+    }
+    return true;
+}
+
 // Varispeed: linear interpolation at a fractional step; pitch follows speed.
 bool renderPitched(float speed, int16_t *out)
 {
@@ -166,7 +218,7 @@ bool renderPitched(float speed, int16_t *out)
         const size_t i0 = static_cast<size_t>(d.pos);
         if (i0 + 1 >= stream.frames()) { memset(out + 2 * i, 0, (kBlock - i) * 4); d.playing = false; return true; }
         int16_t two[4];
-        if (!stream.get(i0, two, 2)) return false;
+        if (!fetch(i0, two, 2, static_cast<double>(i) / kBlock)) return false;
         const float fr = static_cast<float>(d.pos - i0);
         out[2 * i] = static_cast<int16_t>(two[0] + fr * (two[2] - two[0]));
         out[2 * i + 1] = static_cast<int16_t>(two[1] + fr * (two[3] - two[1]));
@@ -190,7 +242,7 @@ bool renderScratch(int16_t *out)
         if (step != 0) moving = true;
         const size_t i0 = static_cast<size_t>(d.pos);
         int16_t two[4];
-        if (step == 0 || !stream.get(i0, two, 2)) { out[2 * i] = holdL; out[2 * i + 1] = holdR; continue; }
+        if (step == 0 || !fetch(i0, two, 2, static_cast<double>(i) / kBlock)) { out[2 * i] = holdL; out[2 * i + 1] = holdR; continue; }
         const float fr = static_cast<float>(d.pos - i0);
         out[2 * i] = holdL = static_cast<int16_t>(two[0] + fr * (two[2] - two[0]));
         out[2 * i + 1] = holdR = static_cast<int16_t>(two[1] + fr * (two[3] - two[1]));
@@ -223,7 +275,7 @@ bool renderKeylock(float speed, int16_t *out)
         if (d.looping) { const int toEnd = static_cast<int>((d.loopEnd - d.pos) / step) + 1; if (n > toEnd) n = toEnd; }
         if (n <= 0) { memset(out + 2 * got, 0, (kBlock - got) * 4); d.playing = false; return true; }
         const size_t span = static_cast<size_t>(frac + (n - 1) * step) + 2;
-        if (!stream.get(base, raw, span)) return false;
+        if (!fetch(base, raw, span, static_cast<double>(got) / kBlock)) return false;
         for (int i = 0; i < n; i++) {
             const double x = frac + i * step;
             const size_t j = static_cast<size_t>(x);
@@ -390,6 +442,7 @@ void browseBack()
 void begin()
 {
     stream.begin(32u << 20);                     // 32 MB: three minutes around the playhead
+    stems.begin(8u << 20);                       // 8 MB: 14 s of three stems at 48 kHz
     ws.begin(2);
 }
 
@@ -410,6 +463,12 @@ void apply(const deck::Event &e)
 {
     using deck::Type;
     switch (e.type) {
+    case Type::Stem:                             // delta 1..3 toggles a stem, 4 brings them all back
+        if (e.pressed && e.delta >= 1 && e.delta <= 3) d.stemOn[e.delta - 1] = !d.stemOn[e.delta - 1];
+        else if (e.pressed && e.delta == 4) for (bool &on : d.stemOn) on = true;
+        if (e.pressed) con_printf("stems: drums %s, vocal %s, harmonics %s%s\n", d.stemOn[0] ? "on" : "off", d.stemOn[1] ? "on" : "off",
+                                  d.stemOn[2] ? "on" : "off", stems.state() == StemStream::kReady ? "" : " (no stems playing)");
+        break;
     case Type::Menu:
         if (e.pressed) { d.menuOpen = !d.menuOpen; if (d.menuOpen) d.browsing = false;
                          con_printf("menu: %s\n", d.menuOpen ? "open" : "closed"); }
@@ -568,7 +627,14 @@ void apply(const deck::Event &e)
             else { d.menuOpen = false; browseOpen(); }
             break;
         case XDJ_KEY_MENU: press(Type::Menu); break;
-        case XDJ_KEY_TAGLIST: case XDJ_KEY_INFO: case XDJ_KEY_PERFORM:
+        case XDJ_KEY_PERFORM:                    // the stem pads
+            d.perform = !d.perform;
+            con_printf("deck: perform %s\n", d.perform ? "on" : "off");
+            break;
+        case XDJ_STEM: case XDJ_STEM + 1: case XDJ_STEM + 2: case XDJ_STEM + 3:
+            if (d.perform) press(Type::Stem, static_cast<int16_t>(hit - XDJ_STEM + 1));
+            break;
+        case XDJ_KEY_TAGLIST: case XDJ_KEY_INFO:
             con_printf("deck: that screen isn't there yet\n");
             break;
         case XDJ_SLIP: press(Type::Slip); break;
@@ -680,6 +746,7 @@ void service()
         if (d.playing) ok = d.keylock && !d.reverse ? renderKeylock(speed(), out) : renderPitched(speed(), out);
         else if (d.scratching) { ok = true; if (!renderScratch(out)) { d.scratching = false; break; } }
         else break;                              // paused: nothing to send, the DAC gets silence
+        rampTargets();
         if (!ok) break;                          // not decoded yet: wait for the stream
         stream.setPlayhead(static_cast<size_t>(d.pos));
         dsp::push(out, kBlock);
@@ -698,7 +765,22 @@ void service()
     }
     // Then decode ahead, for as long as the budget allows.
     const int64_t until = tmu_us64() + kDecodeBudgetUs;
-    while (tmu_us64() < until && stream.service()) {}
+    // Shared with the stems; theirs first while they're short of the
+    // playhead and the track isn't (it keeps minutes ahead).
+    while (tmu_us64() < until) {
+        const size_t ph = static_cast<size_t>(d.pos);
+        const bool urgent = stems.state() == StemStream::kReady && stems.ahead(ph) < 4 * rate() && stream.ahead() > 10 * rate();
+        const bool b = stems.service(stream);
+        const bool a = urgent && b ? true : stream.service();
+        if (!a && !b) break;
+    }
+    if (stems.state() != stemsWas) {
+        stemsWas = stems.state();
+        if (stemsWas == StemStream::kReady)
+            con_printf("stems: ready, %+d frames against our decode (correlation %.4f)\n", static_cast<int>(stems.offset()), static_cast<double>(stems.match()));
+        else if (stemsWas == StemStream::kFailed) con_printf("stems: refused: %s\n", stems.error());
+        else if (stemsWas == StemStream::kAligning) con_printf("stems: found, aligning\n");
+    }
     publish();
 }
 
@@ -720,6 +802,9 @@ View view()
     v.linked = prolink::peers() > 0;
     v.track_no = d.loaded ? static_cast<uint16_t>(loaded_no) : 0;
     v.mem_n = 0;
+    v.perform = d.perform;
+    v.stems = stems.state() == StemStream::kAligning ? 1 : stems.state() == StemStream::kReady ? 2 : stems.state() == StemStream::kFailed ? 3 : 0;
+    v.stem_on = static_cast<uint8_t>(d.stemOn[0] | d.stemOn[1] << 1 | d.stemOn[2] << 2);
     if (d.loaded) for (double m : d.mem) if (v.mem_n < 8) v.mem_ms[v.mem_n++] = static_cast<uint32_t>(m * 1000.0 / rate());
     v.range_pct = static_cast<uint8_t>(kRanges[d.range] * 100.0f + 0.5f);
     v.tempo = d.tempo;
@@ -827,5 +912,10 @@ void summary(char *out, int n)
              static_cast<double>(stream.seconds()), (d.tempo - 1.0) * 100.0, static_cast<double>(grid.bpmAt(ms) * d.tempo),
              static_cast<long>(floor(b)) + 1, grid.inBarAt(static_cast<long>(floor(b))), d.keylock ? "  MT" : "",
              d.looping ? "  loop" : "", d.playing ? "playing" : "paused");
+    if (stemHits + stemMisses) {                 // stems mixed since the last line: how much was there in time
+        const size_t k = strlen(out);
+        snprintf(out + k, n - k, "  stems %u%%", static_cast<unsigned>(100ull * stemHits / (stemHits + stemMisses)));
+        stemHits = stemMisses = 0;
+    }
 }
 } // namespace engine

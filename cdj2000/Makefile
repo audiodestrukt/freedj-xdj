@@ -58,6 +58,7 @@ OBJS    := $(B)/start.o $(B)/main.o $(B)/scif.o $(B)/tmu.o $(B)/libc.o $(B)/prin
            $(B)/coop.o $(B)/coop_switch.o $(B)/netstack.o $(B)/usb.o $(B)/fat.o $(B)/files.o $(B)/runtime.o \
            $(BOARD_OBJS) $(B)/engine.o \
            $(B)/stream.o $(B)/wsola.o $(B)/mp3.o $(B)/mpeg_pow43.o \
+           $(B)/stems.o $(B)/stemstream.o $(B)/lossless_flac.o \
            $(B)/deck_event.o $(B)/prolink.o $(B)/rekordbox.o $(B)/pdb.o $(B)/nfsd.o $(B)/dbserver.o $(B)/aes67.o
 
 all: $(B)/main.bin $(EXTRA)
@@ -128,13 +129,22 @@ MP3DIR  := ../p4/deck/main/third_party/mpeg-decoders
 MP3DEFS := -I$(MP3DIR)/include
 $(B)/stream.o: ../p4/deck/main/stream.cpp ../p4/deck/main/stream.h | $(B)
 	$(DOCKER) $(CROSS)g++ $(CXXFLAGS) $(MP3DEFS) -c $< -o $@
+# OverCue-prepared stems (CDJMODS/), FLAC pages through
+# backspin-dj/lossless-decoders (vendored in third_party/lossless-decoders).
+LDDIR := ../p4/deck/main/third_party/lossless-decoders
+$(B)/stems.o: ../p4/deck/main/stems.cpp ../p4/deck/main/stems.h | $(B)
+	$(DOCKER) $(CROSS)g++ $(CXXFLAGS) -I$(LDDIR)/include -c $< -o $@
+$(B)/stemstream.o: ../p4/deck/main/stemstream.cpp ../p4/deck/main/stemstream.h ../p4/deck/main/stems.h ../p4/deck/main/stream.h | $(B)
+	$(DOCKER) $(CROSS)g++ $(CXXFLAGS) -c $< -o $@
+$(B)/lossless_flac.o: $(LDDIR)/src/lossless_flac.c $(LDDIR)/include/lossless_flac.h | $(B)
+	$(DOCKER) $(CROSS)gcc $(CFLAGS) -std=c11 -I$(LDDIR)/include -c $< -o $@
 $(B)/mp3.o: $(MP3DIR)/src/mp3.c $(MP3DIR)/include/*.h | $(B)
 	$(DOCKER) $(CROSS)gcc $(CFLAGS) -std=c11 -ffp-contract=off $(MP3DEFS) -c $< -o $@
 $(B)/mpeg_pow43.o: $(MP3DIR)/src/mpeg_pow43.c $(MP3DIR)/include/*.h | $(B)
 	$(DOCKER) $(CROSS)gcc $(CFLAGS) -std=c11 -ffp-contract=off $(MP3DEFS) -c $< -o $@
 $(B)/wsola.o: ../src/wsola.cpp ../src/wsola.h | $(B)
 	$(DOCKER) $(CROSS)g++ $(CXXFLAGS) -DWSOLA_NATIVE -c $< -o $@
-$(B)/engine.o: main/engine.cpp main/*.h | $(B)
+$(B)/engine.o: main/engine.cpp main/*.h ../p4/deck/main/*.h | $(B)
 	$(DOCKER) $(CROSS)g++ $(CXXFLAGS) -DWSOLA_NATIVE $(MP3DEFS) -c $< -o $@
 $(B)/rekordbox.o: ../p4/deck/main/rekordbox.cpp ../p4/deck/main/rekordbox.h | $(B)
 	$(DOCKER) $(CROSS)g++ $(CXXFLAGS) -c $< -o $@
@@ -162,11 +172,19 @@ image:
 # The shared control layer (main/hid.cpp) on the host, both boards' maps.
 # The OverCue stems reader on the host, against a prepared stick in a folder.
 STEMS_STICK ?= $(HOME)/.local/share/opendeck-test/oc-source
-LDDIR := ../p4/deck/main/third_party/lossless-decoders
 test-stems:
 	mkdir -p build && gcc -std=c11 -O2 -c -I$(LDDIR)/include $(LDDIR)/src/lossless_flac.c -o build/lossless_flac_host.o && \
 	g++ -std=c++17 -O2 -Wall -Wextra -I../p4/deck/main -I$(LDDIR)/include tools/test_stems.cpp ../p4/deck/main/stems.cpp \
 	    build/lossless_flac_host.o -o build/test_stems && build/test_stems $(STEMS_STICK)
+
+# Stems played through the deck's own TrackStream, on the host.
+test-stemstream:
+	mkdir -p build && gcc -std=c11 -O2 -c -I$(LDDIR)/include $(LDDIR)/src/lossless_flac.c -o build/lossless_flac_host.o && \
+	gcc -std=c11 -O2 -ffp-contract=off -c -I$(MP3DIR)/include $(MP3DIR)/src/mp3.c -o build/mp3_host.o && \
+	gcc -std=c11 -O2 -ffp-contract=off -c -I$(MP3DIR)/include $(MP3DIR)/src/mpeg_pow43.c -o build/mpeg_pow43_host.o && \
+	g++ -std=c++17 -O2 -Wall -Wextra -Itools/hostshim -Ishim -I../p4/deck/main -I$(LDDIR)/include -I$(MP3DIR)/include \
+	    tools/test_stemstream.cpp ../p4/deck/main/stemstream.cpp ../p4/deck/main/stems.cpp ../p4/deck/main/stream.cpp \
+	    build/lossless_flac_host.o build/mp3_host.o build/mpeg_pow43_host.o -o build/test_stemstream && build/test_stemstream $(STEMS_STICK)
 
 test-hid:
 	mkdir -p build && g++ -std=c++17 -O1 -Wall -Wextra -Imain -I../src tools/test_hid.cpp main/hid.cpp ../src/deck_event.cpp -o build/test_hid && build/test_hid

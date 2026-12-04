@@ -43,6 +43,9 @@ struct View {
     uint8_t player;                     // our Link player number
     uint8_t mem_n;                      // memory cues, sorted, the first 8
     uint32_t mem_ms[8];
+    bool perform;                       // PERFORM: the stem pads are up
+    uint8_t stems;                      // prepared stems: 0 none, 1 aligning, 2 ready, 3 refused
+    uint8_t stem_on;                    // bit per stem (drums, vocal, harmonics): playing
 };
 View view();
 uint8_t peak(uint32_t i);

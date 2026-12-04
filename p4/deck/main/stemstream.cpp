@@ -1,0 +1,340 @@
+// SPDX-FileCopyrightText: 2026 Dan Newcome
+// SPDX-License-Identifier: GPL-3.0-or-later
+// OverCue stems streamed for playback (stemstream.h).
+#include "stemstream.h"
+#include <math.h>
+#include <string.h>
+#include "stream.h"
+
+namespace {
+constexpr int kHalf = 31;                       // decimate.rs: taps -31..31, odd ones only
+constexpr int kTaps = (kHalf + 1) / 2;
+constexpr uint32_t kPageFrames = stems::kPageBytes / 4;
+float g_taps[kTaps];
+
+void make_taps()
+{
+    if (g_taps[0] != 0) return;
+    auto i0 = [](double x) { double s = 1, t = 1; for (int k = 1; k < 40; k++) { t *= (x / 2) * (x / 2) / (k * k); s += t; } return s; };
+    const double beta = 8.0, pi = 3.14159265358979323846;
+    double h[kTaps], sum = 0.5;
+    for (int i = 0; i < kTaps; i++) {
+        const double n = 2 * i + 1, x = pi * n / 2;
+        const double w = i0(beta * sqrt(1 - (n / (kHalf + 1.0)) * (n / (kHalf + 1.0)))) / i0(beta);
+        h[i] = static_cast<float>(0.5 * sin(x) / x * w);
+        sum += 2 * h[i];
+    }
+    const double scale = 0.5 / (sum - 0.5);
+    for (int i = 0; i < kTaps; i++) g_taps[i] = static_cast<float>(h[i] * scale);
+}
+
+inline int16_t clamp16(float v) { return v >= 32767.f ? 32767 : v <= -32768.f ? -32768 : static_cast<int16_t>(lrintf(v)); }
+} // namespace
+
+// --- one role ------------------------------------------------------------------
+void StemStream::Conv::reset(int64_t t0, int32_t off)
+{
+    t = t0; offset = off; needs = false; ended = false; decoding = false;
+    double x = (t0 + off) * ratio - 2;
+    int64_t k = x < 0 ? 0 : static_cast<int64_t>(x);
+    int64_t s = dec ? 2 * k - kHalf : k;
+    if (s < 0) s = 0;
+    page = static_cast<uint32_t>(s / kPageFrames);
+    if (page >= r.pages()) page = r.pages() ? r.pages() - 1 : 0;
+    srcBase = static_cast<int64_t>(page) * kPageFrames;
+    midBase = !dec ? srcBase : page ? (srcBase + kHalf + 1) / 2 : 0;
+    src.clear(); mid.clear();
+}
+
+bool StemStream::Conv::feed(std::string &err)
+{
+    if (ended) return true;
+    if (!decoding) {                            // read the page in: a step of its own
+        if (pg.size() < stems::kPageBytes / 2) pg.resize(stems::kPageBytes / 2);
+        if (!r.start(page, err)) return false;
+        decoding = true;
+        return true;
+    }
+    const int k = r.step(pg.data(), err);
+    if (k < 0) { decoding = false; return false; }
+    if (k == 0) {                               // whole and checked: it's source now
+        src.insert(src.end(), pg.data(), pg.data() + 2 * r.got());
+        decoding = false;
+        if (++page >= r.pages()) ended = true;
+        needs = false;
+    }
+    return true;
+}
+
+void StemStream::Conv::makeMid(int64_t upTo)
+{
+    const int64_t srcEnd = srcBase + static_cast<int64_t>(src.size() / 2);
+    int64_t m = midBase + static_cast<int64_t>(mid.size() / 2);
+    if (m >= upTo) return;
+    if (!dec) {
+        for (; m < srcEnd && m < upTo; m++) { const int16_t *p = &src[2 * (m - srcBase)]; mid.push_back(p[0]); mid.push_back(p[1]); }
+    } else {
+        // Output m centres on source 2m; beyond the bank's ends is silence.
+        auto at = [&](int64_t f, int c) -> float {
+            if (f < 0 || (ended && f >= srcEnd)) return 0.f;
+            return src[2 * (f - srcBase) + c];
+        };
+        const int64_t last = ended ? (srcEnd + 1) / 2 : 0;          // past it, all silence
+        while ((ended ? m < last : 2 * m + kHalf < srcEnd) && m < upTo) {
+            const int64_t c0 = 2 * m;
+            for (int c = 0; c < 2; c++) {
+                float acc = 0.5f * at(c0, c);
+                if (c0 - kHalf >= srcBase && c0 + kHalf < srcEnd) {
+                    const int16_t *p = &src[2 * (c0 - srcBase) + c];
+                    for (int i = 0; i < kTaps; i++) { const int k = 2 * (2 * i + 1); acc += g_taps[i] * (p[-k] + p[k]); }
+                } else {
+                    for (int i = 0; i < kTaps; i++) acc += g_taps[i] * (at(c0 - (2 * i + 1), c) + at(c0 + (2 * i + 1), c));
+                }
+                mid.push_back(acc);
+            }
+            m++;
+        }
+    }
+    // Source no longer needed for the next mid frame.
+    const int64_t keep = dec ? 2 * m - kHalf - 1 : m;
+    if (keep > srcBase) {
+        const int64_t drop = keep - srcBase < srcEnd - srcBase ? keep - srcBase : srcEnd - srcBase;
+        src.erase(src.begin(), src.begin() + 2 * drop);
+        srcBase += drop;
+    }
+}
+
+bool StemStream::Conv::midAt(int64_t j, float &l, float &r2) const
+{
+    const int64_t end = midBase + static_cast<int64_t>(mid.size() / 2);
+    if (j < 0 || (ended && j >= end)) { l = r2 = 0; return true; }
+    if (j < midBase || j >= end) return false;
+    l = mid[2 * (j - midBase)]; r2 = mid[2 * (j - midBase) + 1];
+    return true;
+}
+
+int StemStream::Conv::pull(int16_t *out, int stride, int max)
+{
+    if (max <= 0) return 0;
+    makeMid(static_cast<int64_t>(floor((t + max - 1 + offset) * ratio)) + 3);
+    int n = 0;
+    for (; n < max; n++) {
+        const double x = (t + offset) * ratio;
+        const int64_t k = static_cast<int64_t>(floor(x));
+        const float f = static_cast<float>(x - k);
+        float l0, r0, l1, r1, l2, r2, l3, r3;
+        if (!midAt(k - 1, l0, r0) || !midAt(k, l1, r1) || !midAt(k + 1, l2, r2) || !midAt(k + 2, l3, r3)) {
+            needs = !ended; break;
+        }
+        // Catmull-Rom
+        auto cr = [f](float a, float b, float c, float d) {
+            return b + 0.5f * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a)));
+        };
+        out[n * stride] = clamp16(cr(l0, l1, l2, l3));
+        out[n * stride + 1] = clamp16(cr(r0, r1, r2, r3));
+        t++;
+    }
+    // Mid frames behind the next one's taps are done with.
+    const int64_t keep = static_cast<int64_t>(floor((t + offset) * ratio)) - 2;
+    if (keep > midBase) {
+        const int64_t have = static_cast<int64_t>(mid.size() / 2);
+        const int64_t drop = keep - midBase < have ? keep - midBase : have;
+        mid.erase(mid.begin(), mid.begin() + 2 * drop);
+        midBase += drop;
+    }
+    return n;
+}
+
+// --- the stream ---------------------------------------------------------------------
+bool StemStream::begin(size_t windowBytes)
+{
+    make_taps();
+    cap_ = windowBytes / 12;
+    ring_ = new int16_t[cap_ * 6];
+    return ring_ != nullptr;
+}
+
+void StemStream::close()
+{
+    for (auto &c : conv_) c.r.close();
+    full_.r.close();
+    state_ = kNone;
+    winStart_ = winEnd_ = 0;
+    aA_.clear(); aB_.clear(); aA8_.clear(); aB8_.clear();
+    aA_.shrink_to_fit(); aB_.shrink_to_fit(); aA8_.shrink_to_fit(); aB8_.shrink_to_fit();
+}
+
+bool StemStream::open(const char *root, const stems::Entry &e, const TrackStream &track, std::string &err)
+{
+    close();
+    err_.clear();
+    if (!ring_) { err = "no window"; return false; }
+    trackRate_ = track.sampleRate();
+    if (!trackRate_) { err = "the track has no rate"; return false; }
+    static const int roles[stems::kStems] = {stems::kDrums, stems::kVocal, stems::kHarmonics};
+    for (int i = 0; i <= stems::kStems; i++) {
+        Conv &c = i < stems::kStems ? conv_[i] : full_;
+        if (!c.r.open(root, e, i < stems::kStems ? roles[i] : stems::kFullMix, err)) { close(); return false; }
+        c.dec = c.r.rate() == 96000;
+        c.ratio = static_cast<double>(c.dec ? 48000 : c.r.rate()) / trackRate_;
+    }
+    // Two places a second long, where the music is (not the intro or the
+    // fade); both within what the track window holds from its start.
+    aW_ = trackRate_;
+    aL_ = trackRate_ / 4;
+    const double secs = static_cast<double>(track.frames()) / trackRate_;
+    aWins_ = 0;
+    const double at[2] = {secs > 80 ? 30.0 : secs * 0.25, secs > 80 ? 60.0 : secs * 0.5};
+    for (double s : at) if (s * trackRate_ > aL_ + 32 && (s + 1.5) * trackRate_ < track.frames()) aAt_[aWins_++] = static_cast<size_t>(s * trackRate_);
+    if (!aWins_) { err = "too short to align"; close(); return false; }
+    aWin_ = 0; aPhase_ = 0;
+    state_ = kAligning;
+    return true;
+}
+
+void StemStream::restart(size_t at)
+{
+    winStart_ = winEnd_ = at;
+    for (auto &c : conv_) c.reset(static_cast<int64_t>(at), offset_);
+}
+
+bool StemStream::get(size_t frame, int16_t *out, size_t n) const
+{
+    if (state_ != kReady || frame < winStart_ || frame + n > winEnd_) return false;
+    for (size_t i = 0; i < n; i++) memcpy(out + 6 * i, ring_ + ((frame + i) % cap_) * 6, 12);
+    return true;
+}
+
+bool StemStream::service(const TrackStream &track)
+{
+    if (state_ == kAligning) return alignStep(track);
+    if (state_ != kReady) return false;
+    const size_t ph = track.playhead(), total = track.frames();
+    // Outside the window (a seek, a jump), or so far ahead of its end that
+    // filling up to it would take longer than starting again: restart a
+    // quarter second behind the playhead.
+    const size_t back = trackRate_ / 4;
+    if (ph < winStart_ || ph > winEnd_ + 2 * back) restart(ph > back ? ph - back : 0);
+    size_t target = ph + cap_ * 3 / 4;
+    if (target > total) target = total;
+    if (target > winEnd_ + 2048) target = winEnd_ + 2048;
+    if (winEnd_ >= target) return false;
+    if (target > winStart_ + cap_) winStart_ = target - cap_;
+    // Each role up to target, straight into its slots of the ring.
+    size_t end = target;
+    for (int r = 0; r < stems::kStems; r++) {
+        Conv &c = conv_[r];
+        while (static_cast<size_t>(c.t) < target) {
+            const size_t slot = static_cast<size_t>(c.t) % cap_;
+            size_t n = target - static_cast<size_t>(c.t);
+            if (n > cap_ - slot) n = cap_ - slot;
+            const int got = c.pull(ring_ + slot * 6 + 2 * r, 6, static_cast<int>(n));
+            if (got < static_cast<int>(n)) break;
+        }
+        if (static_cast<size_t>(c.t) < end) end = static_cast<size_t>(c.t);
+    }
+    if (end > winEnd_) winEnd_ = end;
+    // The role furthest behind gets a step more of its next page.
+    for (int r = 0; r < stems::kStems; r++) {
+        Conv &c = conv_[r];
+        if (static_cast<size_t>(c.t) == end && (c.needs || c.decoding)) {
+            if (!c.feed(err_)) { state_ = kFailed; winStart_ = winEnd_ = 0; }
+            return true;
+        }
+    }
+    return true;
+}
+
+// Alignment: per place, 0 = our second in, 1 = the full mix in, 2 = coarse
+// lags (a slice a call), 3 = fine lags; then the verdict.
+bool StemStream::alignStep(const TrackStream &track)
+{
+    const size_t A = aAt_[aWin_], W = aW_, L = aL_;
+    const size_t Bn = W + 2 * L + 32;                 // b[j] is track frame A - L - 16 + j
+    switch (aPhase_) {
+    case 0: {
+        aA_.resize(W);
+        static int16_t tmp[2 * 1024];
+        for (size_t i = 0; i < W; i += 1024) {
+            const size_t n = W - i < 1024 ? W - i : 1024;
+            if (!track.get(A + i, tmp, n)) {
+                // Not decoded (yet): wait, unless the window has passed it by.
+                if (track.windowStart() > A) { err_ = "the track moved on before stems could be aligned"; state_ = kFailed; }
+                return false;
+            }
+            for (size_t k = 0; k < n; k++) aA_[i + k] = static_cast<float>(tmp[2 * k]) + tmp[2 * k + 1];
+        }
+        full_.reset(static_cast<int64_t>(A - L - 16), 0);
+        aB_.assign(Bn, 0.f);
+        aBn_ = 0;
+        aPhase_ = 1;
+        return true;
+    }
+    case 1: {
+        static int16_t tmp[2 * 4096];
+        if (aBn_ < Bn) {                                 // a pull a call, or a step of a page
+            const int want = static_cast<int>(Bn - aBn_ < 2048 ? Bn - aBn_ : 2048);
+            const int got = full_.pull(tmp, 2, want);
+            for (int k = 0; k < got; k++) aB_[aBn_ + k] = static_cast<float>(tmp[2 * k]) + tmp[2 * k + 1];
+            aBn_ += got;
+            if (got == want) return true;
+            if (full_.needs || full_.decoding) { if (!full_.feed(err_)) state_ = kFailed; return true; }
+            aBn_ = Bn;                                   // the bank ended: the rest stays silent
+        }
+        // Both at 1/8: box averages.
+        aA8_.assign(W / 8, 0.f);
+        aB8_.assign((W + 2 * L) / 8, 0.f);
+        for (size_t i = 0; i < aA8_.size(); i++) for (int k = 0; k < 8; k++) aA8_[i] += aA_[8 * i + k];
+        for (size_t i = 0; i < aB8_.size(); i++) for (int k = 0; k < 8; k++) aB8_[i] += aB_[16 + 8 * i + k];
+        aC_ = 0; aBest_ = -2; aBestC_ = 0;
+        aPhase_ = 2;
+        return true;
+    }
+    case 2: {
+        const size_t n = aA8_.size(), lags = 2 * L / 8 + 1;
+        double ea = 0;
+        for (float v : aA8_) ea += static_cast<double>(v) * v;
+        for (int s = 0; s < 32 && static_cast<size_t>(aC_) < lags; s++, aC_++) {
+            float ab = 0, eb = 0;
+            const float *b = &aB8_[aC_];
+            for (size_t i = 0; i < n; i++) { ab += aA8_[i] * b[i]; eb += b[i] * b[i]; }
+            const double r = ea > 0 && eb > 0 ? ab / sqrt(ea * eb) : -1;
+            if (r > aBest_) { aBest_ = r; aBestC_ = aC_; }
+        }
+        if (static_cast<size_t>(aC_) >= lags) { aPhase_ = 3; aC_ = -12 - 1; aBest_ = -2; aFineLag_ = aBestC_ * 8 - static_cast<int>(L); }
+        return true;
+    }
+    case 3: {                                         // fine: a lag a call, +-12 around the coarse best
+        const int lag0 = aBestC_ * 8 - static_cast<int>(L);
+        const int lag = lag0 + ++aC_;
+        double ea = 0, ab = 0, eb = 0;
+        const float *b = &aB_[static_cast<size_t>(lag + static_cast<int>(L) + 16)];
+        for (size_t i = 0; i < W; i++) {
+            ea += static_cast<double>(aA_[i]) * aA_[i]; ab += static_cast<double>(aA_[i]) * b[i]; eb += static_cast<double>(b[i]) * b[i];
+        }
+        const double r = ea > 0 && eb > 0 ? ab / sqrt(ea * eb) : -1;
+        if (r > aBest_) { aBest_ = r; aFineLag_ = lag; }
+        if (aC_ < 12) return true;
+        aPhase_ = 4;
+        return true;
+    }
+    default: {
+        aLag_[aWin_] = aFineLag_;
+        aNcc_[aWin_] = static_cast<float>(aBest_);
+        if (++aWin_ < aWins_) { aPhase_ = 0; return true; }
+        // The verdict.
+        ncc_ = aNcc_[0];
+        for (int w = 1; w < aWins_; w++) if (aNcc_[w] < ncc_) ncc_ = aNcc_[w];
+        const int drift = aWins_ > 1 ? abs(aLag_[1] - aLag_[0]) : 0;
+        aA_.clear(); aB_.clear(); aA8_.clear(); aB8_.clear();
+        aA_.shrink_to_fit(); aB_.shrink_to_fit(); aA8_.shrink_to_fit(); aB8_.shrink_to_fit();
+        full_.r.close();
+        if (ncc_ < 0.9f) { err_ = "the stems don't match this decode (correlation under 0.9)"; state_ = kFailed; return true; }
+        if (drift > 1) { err_ = "the stems drift against this decode"; state_ = kFailed; return true; }
+        offset_ = aLag_[0];
+        state_ = kReady;
+        restart(track.playhead());
+        return true;
+    }
+    }
+}

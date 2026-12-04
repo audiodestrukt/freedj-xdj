@@ -52,6 +52,7 @@ enum class Type : uint8_t {
     Master,       // take (or hand over) the Pro DJ Link tempo master
     Touch,        // touch screen: delta = x (px), position = y (px); pressed = down
     Menu,         // toggle the Utility (settings) overlay
+    Stem,         // prepared stems: delta = 1 drums, 2 vocal, 3 harmonics (toggle mute on press), 4 = all back on
 };
 
 enum : uint8_t { DeckA = 0, DeckB = 1, DeckAny = 0xFF };
