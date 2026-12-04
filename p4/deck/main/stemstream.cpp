@@ -189,6 +189,7 @@ bool StemStream::open(const char *root, const stems::Entry &e, const TrackStream
     for (int i = 0; i <= stems::kStems; i++) {
         Conv &c = i < stems::kStems ? conv_[i] : full_;
         if (!c.r.open(root, e, i < stems::kStems ? roles[i] : stems::kFullMix, err)) { close(); return false; }
+        c.r.check_pages(checkPages_);
         c.dec = c.r.rate() == 96000;
         c.ratio = static_cast<double>(c.dec ? 48000 : c.r.rate()) / trackRate_;
     }
@@ -202,6 +203,7 @@ bool StemStream::open(const char *root, const stems::Entry &e, const TrackStream
     for (double s : at) if (s * trackRate_ > aL_ + 32 && (s + 1.5) * trackRate_ < track.frames()) aAt_[aWins_++] = static_cast<size_t>(s * trackRate_);
     if (!aWins_) { err = "too short to align"; close(); return false; }
     aWin_ = 0; aPhase_ = 0;
+    lead_ = trackRate_ / 2;
     state_ = kAligning;
     return true;
 }
@@ -224,12 +226,20 @@ bool StemStream::service(const TrackStream &track)
     if (state_ == kAligning) return alignStep(track);
     if (state_ != kReady || !active_) return false;
     const size_t ph = track.playhead(), total = track.frames();
-    if (restartAt_) { restartAt_ = false; restart(ph); }
-    // Outside the window (a seek, a jump), or so far ahead of its end that
-    // filling up to it would take longer than starting again: restart a
-    // quarter second behind the playhead.
-    const size_t back = trackRate_ / 4;
-    if (ph < winStart_ || ph > winEnd_ + 2 * back) restart(ph > back ? ph - back : 0);
+    // Start where the playhead will be once the first stretch is made, not
+    // where it is: starting at the playhead, a deck slower than the music
+    // for the first page never got ahead of it, and started over forever.
+    // A start the playhead passes anyway doubles the lead (up to 8 s).
+    if (restartAt_) { restartAt_ = false; restart(ph + lead_); }
+    const bool waiting = ph < winStart_ && winStart_ - ph <= lead_;          // the window is ahead: fine
+    if (ph < winStart_ && !waiting) restart(ph + lead_);                    // a seek back
+    else if (ph > winEnd_) {                                                // behind the playhead
+        if (winEnd_ > winStart_ && ph - winEnd_ < trackRate_ / 2) { /* close: let it catch up */ }
+        else {
+            if (winEnd_ == winStart_ || ph > winStart_) lead_ = lead_ * 2 > 8 * trackRate_ ? 8 * trackRate_ : lead_ * 2;
+            restart(ph + lead_);
+        }
+    }
     size_t target = ph + cap_ * 3 / 4;
     if (target > total) target = total;
     if (target > winEnd_ + 2048) target = winEnd_ + 2048;
@@ -252,6 +262,7 @@ bool StemStream::service(const TrackStream &track)
         if (static_cast<size_t>(c.t) < end) end = static_cast<size_t>(c.t);
     }
     if (end > winEnd_) winEnd_ = end;
+    if (ph >= winStart_ && ph < winEnd_) lead_ = trackRate_ / 4;   // caught up: a short lead next time
     // The role furthest behind gets a step more of its next page.
     for (int r = 0; r < stems::kStems; r++) {
         if (!(active_ >> r & 1)) continue;

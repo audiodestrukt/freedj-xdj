@@ -36,7 +36,7 @@ constexpr float kNudgePerCount = 0.0002f, kNudgeMax = 0.3f, kNudgeDecay = 0.97f;
 constexpr double kScrubFramesPerCount = 24.5;   // a turn moves a record's 1.8 s
 constexpr double kScratchChase = 4.0 * 256, kScratchMaxSpeed = 8.0;
 constexpr int64_t kDecodeBudgetUs = 4000;       // per pass, after the DSP is fed
-constexpr int64_t kStemsBudgetUs = 10000;       // the same, while a stem is muted
+constexpr int64_t kStemsBudgetUs = 14000;       // the same, while a stem is muted
 // BEAT SYNC phase correction: speed is nudged by -gain x (beat-phase error),
 // so a half-beat error pulls at the clamp and shrinks to nothing as it aligns
 // -- a continuous pull onto the master's beat, not a hard snap.
@@ -173,47 +173,59 @@ bool load(int i)
     return true;
 }
 
-// The track as it plays: the original, less the stems muted, formed here,
-// before varispeed or keylock read it. (freedj-3000 sums the stems kept;
-// taking out the muted ones instead decodes only those: the deck can't
-// make all three in real time, and with nothing muted it decodes none.)
-// Gains move over one block, from where the last block left them (g0) to
-// the targets (g1); `t` is how far into the block the frames are.
-// (In double: the FPU's mode at rest here, so no single/double switch for
-// GCC to get wrong; a float version hit fldi1 in double mode: illegal.)
-double g0[3] = {1, 1, 1}, g1[3] = {1, 1, 1}, m0, m1;
-uint32_t stemHits, stemMisses;
-int64_t stemUs, stemMaxUs;                  // time spent in stems.service since the last summary line
-size_t stemMade;                // stem frames made since then   // reads the stems served / missed (the original played), for the console
+// The track as it plays, formed here before varispeed or keylock read it:
+// a * original + sum(c[s] * stem[s]), so that the deck never makes more
+// than one stem (it can't make three in real time):
+//   none muted: the original (a 1, no stems)
+//   one muted:  the original less it (c = -gain for that stem)
+//   two muted:  the one left (a 0, c = gain for it)
+//   all muted:  silence (a 0, no stems)
+// `gain` is the stems' level against our decode (OverCue's loudness
+// policy puts them lower). a and c move over one block, from where the
+// last block left them (*0) to the targets (*1); `t` is how far into the
+// block the frames are. A stem not made yet: the original plays.
+double a0 = 1, a1 = 1, c0[3], c1[3];
+uint32_t stemHits, stemMisses;   // reads the stems served / missed (the original played), for the console
+int64_t stemUs, stemMaxUs;       // time spent in stems.service since the last summary line
+size_t stemMade;                 // stem frames made since then
 
 void rampTargets()
 {
-    uint8_t need = 0;
-    for (int s = 0; s < 3; s++) {
-        g0[s] = g1[s]; g1[s] = d.stemOn[s] ? 1.0 : 0.0;
-        if (g0[s] < 1 || g1[s] < 1) need |= static_cast<uint8_t>(1 << s);
+    a0 = a1;
+    for (int s = 0; s < 3; s++) { c0[s] = c1[s]; c1[s] = 0; }
+    a1 = 1;
+    if (stems.state() == StemStream::kReady) {
+        const double k = stems.gain();
+        const int off = !d.stemOn[0] + !d.stemOn[1] + !d.stemOn[2];
+        if (off == 1) { for (int s = 0; s < 3; s++) if (!d.stemOn[s]) c1[s] = -k; }
+        else if (off >= 2) { a1 = 0; for (int s = 0; s < 3; s++) if (d.stemOn[s]) c1[s] = k; }
     }
-    stems.setActive(stems.state() == StemStream::kReady ? need : 0);
-    m0 = m1;
-    m1 = need ? 1.0 : 0.0;
+    uint8_t need = 0;
+    for (int s = 0; s < 3; s++) if (c0[s] != 0 || c1[s] != 0) need |= static_cast<uint8_t>(1 << s);
+    stems.setActive(need);
 }
 
 bool fetch(size_t frame, int16_t *lr, size_t n, double t)
 {
     if (!stream.get(frame, lr, n)) return false;
-    if (m0 == 0 && m1 == 0) return true;
+    const uint8_t need = stems.active();
+    if (!need && a0 == 1 && a1 == 1) return true;
+    if (t > 1) t = 1;
+    const double a = a0 + (a1 - a0) * t;
+    double c[3];
+    for (int s = 0; s < 3; s++) c[s] = c0[s] + (c1[s] - c0[s]) * t;
     constexpr size_t kMax = 1600;
     static int16_t st[6 * kMax];
-    if (n > kMax || !stems.get(frame, st, n)) { stemMisses++; return true; }   // not there yet: the original
-    stemHits++;
-    if (t > 1) t = 1;
-    const double k = stems.gain();
-    double cut[3];                               // how much of each stem to take out
-    for (int s = 0; s < 3; s++) cut[s] = (stems.active() >> s & 1) ? k * (1 - (g0[s] + (g1[s] - g0[s]) * t)) : 0;
-    for (size_t i = 0; i < n; i++) for (int c = 0; c < 2; c++) {
-        const int16_t *p = st + 6 * i + c;
-        const double v = lr[2 * i + c] - (cut[0] * p[0] + cut[1] * p[2] + cut[2] * p[4]);
-        lr[2 * i + c] = static_cast<int16_t>(v > 32767.0 ? 32767.0 : v < -32768.0 ? -32768.0 : v);
+    if (need) {
+        if (n > kMax || !stems.get(frame, st, n)) { stemMisses++; return true; }   // not there yet: the original
+        stemHits++;
+    } else {
+        for (size_t i = 0; i < 6 * n && i < 6 * kMax; i++) st[i] = 0;
+    }
+    for (size_t i = 0; i < n; i++) for (int ch = 0; ch < 2; ch++) {
+        const int16_t *p = st + 6 * i + ch;
+        const double v = a * lr[2 * i + ch] + c[0] * p[0] + c[1] * p[2] + c[2] * p[4];
+        lr[2 * i + ch] = static_cast<int16_t>(v > 32767.0 ? 32767.0 : v < -32768.0 ? -32768.0 : v);
     }
     return true;
 }
@@ -452,6 +464,7 @@ void begin()
 {
     stream.begin(32u << 20);                     // 32 MB: three minutes around the playhead
     stems.begin(8u << 20);                       // 8 MB: 14 s of three stems at 48 kHz
+    stems.check_pages(false);                    // FLAC's own CRCs only: hashing every page costs too much here
     ws.begin(2);
 }
 

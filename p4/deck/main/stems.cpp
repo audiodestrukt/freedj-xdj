@@ -454,7 +454,7 @@ int RoleReader::step(int16_t *lr, std::string &err)
         for (uint32_t k = 0; k < fi.block_size; k++) { o[2 * k] = (int16_t)L[k]; o[2 * k + 1] = (int16_t)R[k]; }
         // The checksum is over the little-endian PCM.
         uint8_t le[1024];
-        for (uint32_t k = 0; k < 2 * fi.block_size; k += 512) {
+        if (check_) for (uint32_t k = 0; k < 2 * fi.block_size; k += 512) {
             const uint32_t m = 2 * fi.block_size - k < 512 ? 2 * fi.block_size - k : 512;
             for (uint32_t j = 0; j < m; j++) { const uint16_t v = (uint16_t)o[k + j]; le[2 * j] = (uint8_t)v; le[2 * j + 1] = (uint8_t)(v >> 8); }
             s.add(le, 2 * m);
@@ -468,7 +468,7 @@ int RoleReader::step(int16_t *lr, std::string &err)
     const bool whole = got_ == want_ && at_ == n;
     want_ = 0;
     if (!whole) { err = path_ + ": FLAC page length"; return -1; }
-    if (memcmp(sha, p.sha, 32)) { err = path_ + ": page checksum mismatch"; return -1; }
+    if (check_ && memcmp(sha, p.sha, 32)) { err = path_ + ": page checksum mismatch"; return -1; }
     return 0;
 }
 

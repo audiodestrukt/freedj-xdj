@@ -65,6 +65,10 @@ public:
     bool start(uint32_t i, std::string &err);
     int step(int16_t *lr, std::string &err);
     uint32_t got() const { return got_; }
+    // Check each page's PCM against its SHA-256 (on by default). Off, a
+    // page still has every FLAC frame's CRC-16 checked by the decoder: for
+    // a player that can't spare the hashing (the XDJ: most of a page's time).
+    void check_pages(bool on) { check_ = on; }
 
 private:
     struct Page { uint64_t offset; uint32_t compressed, expanded; uint8_t sha[32]; };
@@ -76,6 +80,7 @@ private:
     std::vector<uint8_t> buf_;                 // a page's compressed bytes
     // The page in progress (start/step).
     uint32_t cur_ = 0, at_ = 0, got_ = 0, want_ = 0;
+    bool check_ = true;
     alignas(8) uint8_t si_[24];                // its lossless_flac_stream_info
     alignas(8) uint8_t sha_[112];              // its SHA-256 so far
 };

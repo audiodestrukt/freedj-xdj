@@ -50,6 +50,7 @@ public:
     // The stems' level against our decode (OverCue's loudness policy puts
     // them lower): original - gain * stem takes a stem out.
     float gain() const { return gain_; }
+    void check_pages(bool on) { checkPages_ = on; }   // before open(): see RoleReader::check_pages
     // Time in feed (FLAC, checks) and pull (rate conversion), for the console.
     int64_t usFeed = 0, usPull = 0;
     int32_t offset() const { return offset_; }  // stem = track frame + offset (track frames)
@@ -99,6 +100,8 @@ private:
     float ncc_ = 0, gain_ = 1;
     uint8_t active_ = 0;
     bool restartAt_ = false;
+    size_t lead_ = 0;
+    bool checkPages_ = true;                           // where a restart starts, ahead of the playhead
     size_t winStart_ = 0, winEnd_ = 0;
 
     // Alignment, a step at a time.
