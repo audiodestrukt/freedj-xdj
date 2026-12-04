@@ -752,6 +752,11 @@ View view()
 }
 
 uint8_t peak(uint32_t i) { return stream.peak(i); }
+const uint8_t *preview(int *n)
+{
+    *n = d.loaded ? static_cast<int>(grid.preview.size()) : 0;
+    return *n ? grid.preview.data() : nullptr;
+}
 
 const uint16_t *colors_data() { return grid.color.empty() ? nullptr : grid.color.data(); }
 uint32_t colors_count() { return static_cast<uint32_t>(grid.color.size()); }

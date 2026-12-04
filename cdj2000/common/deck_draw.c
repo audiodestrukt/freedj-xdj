@@ -64,6 +64,8 @@ static const dd_layout *dd_L;
 static const sl_state *dd_st;
 static const sl_track *dd_tr;
 static const uint8_t *dd_peaks;
+static const uint8_t *dd_preview;
+static int dd_preview_n;
 static uint32_t dd_peaks_max;
 static const uint16_t *dd_color;
 static uint32_t dd_color_max, dd_color_per_sec;
@@ -332,8 +334,12 @@ static void draw_wave(uint32_t pos)
 static void overview_in(uint32_t pos, int X0, int X1, int Y0, int Y1, uint16_t bg, uint16_t head, int mark)
 {
     const int W = X1 - X0, mid = (Y0 + Y1) / 2, half = (Y1 - Y0) / 2 - 1;
-    if (!dd_tr->length_ms || !dd_tr->peaks) { fill(X0, Y0, X1, Y1, bg); return; }
-    const uint32_t total = dd_tr->peaks < dd_peaks_max ? dd_tr->peaks : dd_peaks_max;
+    if (!dd_tr->length_ms || (!dd_tr->peaks && !dd_preview_n)) { fill(X0, Y0, X1, Y1, bg); return; }
+    /* Columns over the whole track: those not decoded yet stay empty, so
+     * it fills in from the left (scaling the decoded part to the full
+     * width squeezed it leftwards as it grew). With rekordbox's preview
+     * there is nothing to wait for: it is all there at load. */
+    const uint32_t total = dd_tr->peaks, have = dd_peaks_max;
     const int here = (int)((uint64_t)pos * W / dd_tr->length_ms);
     /* Each column whole, ground and bar together: never cleared first, so a
      * strip redrawn while it is on screen (a flip not yet taken) shows no
@@ -341,8 +347,16 @@ static void overview_in(uint32_t pos, int X0, int X1, int Y0, int Y1, uint16_t b
     for (int x = 0; x < W; x++) {
         const uint32_t a = (uint32_t)((uint64_t)x * total / W), b = (uint32_t)((uint64_t)(x + 1) * total / W);
         unsigned v = 0;
-        for (uint32_t i = a; i < b; i += 4) if (dd_peaks[i] > v) v = dd_peaks[i];      /* every 4th: fast enough, close enough */
-        const int h = (int)(v * half / 255);
+        int h;
+        if (dd_preview_n) {
+            const int p0 = x * dd_preview_n / W, p1 = (x + 1) * dd_preview_n / W;
+            for (int i = p0; i <= p1 && i < dd_preview_n; i++) if ((dd_preview[i] & 31u) > v) v = dd_preview[i] & 31u;
+            h = (int)(v * half / 31);
+        } else {
+            if (b > have) { fill(X0 + x, Y0, X0 + x + 1, Y1, bg); continue; }
+            for (uint32_t i = a; i < b; i += 4) if (dd_peaks[i] > v) v = dd_peaks[i];      /* every 4th: fast enough, close enough */
+            h = (int)(v * half / 255);
+        }
         fill(X0 + x, Y0, X0 + x + 1, mid - h, bg);
         fill(X0 + x, mid - h, X0 + x + 1, mid + h + 1, x < here ? C_PLAYED : C_WAVE);
         fill(X0 + x, mid + h + 1, X0 + x + 1, Y1, bg);
@@ -698,7 +712,8 @@ static void xd_overview(const dd_xdj *x, uint32_t pos, int have_track)
     const int W = o.x1 - o.x0;
     const int here = have_track && dd_tr->length_ms ? (int)((uint64_t)pos * W / dd_tr->length_ms) : -1;
     /* the columns whose peaks are in: it fills in as the track decodes */
-    const uint32_t cols = dd_tr->peaks ? (uint32_t)((uint64_t)(dd_peaks_max < dd_tr->peaks ? dd_peaks_max : dd_tr->peaks) * W / dd_tr->peaks) : 0;
+    const uint32_t cols = dd_preview_n ? (uint32_t)W + 1u   /* rekordbox's: whole at once */
+                        : dd_tr->peaks ? (uint32_t)((uint64_t)(dd_peaks_max < dd_tr->peaks ? dd_peaks_max : dd_tr->peaks) * W / dd_tr->peaks) : 0;
     uint32_t h = mix(mix(mix(29, (uint32_t)here), cols), dd_st->cue_ms);
     for (int i = 0; i < x->mem_n; i++) h = mix(h, x->mem_ms[i]);
     for (int i = 0; i < 3; i++) h = mix(h, dd_st->hot_ms[i]);
@@ -850,6 +865,7 @@ void dd_overlay(const char *s)
 void dd_draw(const dd_frame *f, uint32_t pos)
 {
     dd_fb = f->fb; dd_L = f->l; dd_st = f->st; dd_tr = f->tr; dd_peaks = f->peaks; dd_peaks_max = f->peaks_max;
+    dd_preview = f->preview; dd_preview_n = f->preview_n;
     dd_color = f->colors; dd_color_max = f->colors_max; dd_color_per_sec = f->color_per_sec;
     dd_browsing = f->browsing; dd_browse_titles = f->browse_titles; dd_browse_keys = f->browse_keys;
     dd_browse_rows = f->browse_rows; dd_browse_sel = f->browse_sel;

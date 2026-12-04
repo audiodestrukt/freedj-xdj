@@ -44,7 +44,7 @@ int64_t next_frame;
 void start()
 {
     dd_frame f{fbs[0], &dd_xdj1000mk2, nullptr, nullptr, peaks, kPeaksMax, nullptr, 0, 0, 0,
-               0, nullptr, nullptr, 0, 0, 0, 0, 0, nullptr, 0, nullptr};
+               0, nullptr, nullptr, 0, 0, 0, 0, 0, nullptr, 0, nullptr, nullptr, 0};
     static const sl_state idle{};
     f.st = &idle; f.tr = &tr;
     dd_draw(&f, 0);                          // "no track", until one loads
@@ -87,7 +87,7 @@ void service()
     const int next = shown ^ 1;
     dd_frame f{fbs[next], &dd_xdj1000mk2, &st, &tr, peaks, peaks_have,
                engine::colors_data(), engine::colors_count(), tr.color_per_sec, have_track,
-               0, nullptr, nullptr, 0, 0, 0, 0, 0, nullptr, 0, nullptr};
+               0, nullptr, nullptr, 0, 0, 0, 0, 0, nullptr, 0, nullptr, nullptr, 0};
     // The XDJ skin's extras (common/xdj_skin.h): the keys, SYNC / MASTER, the
     // Link player, the track number, the memory cues.
     static dd_xdj xx;
@@ -97,6 +97,7 @@ void service()
     xx.track_no = v.track_no; xx.mem_n = v.mem_n;
     for (int i = 0; i < v.mem_n; i++) xx.mem_ms[i] = v.mem_ms[i];
     f.xdj = &xx;
+    f.preview = engine::preview(&f.preview_n);     // rekordbox's overview: whole at load, as stock draws it
     static const int zf[] = {1, 2, 6};              // zoom factor: ms/px = base / zf
     f.wave_ms_per_px = dd_xdj1000mk2.ms_per_px / zf[engine::wave_zoom() % static_cast<int>(sizeof zf / sizeof *zf)];
     f.time_elapsed = engine::time_elapsed();

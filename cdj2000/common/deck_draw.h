@@ -66,6 +66,8 @@ typedef struct {
     const char *list_title;                 /* browse/menu bar title (NULL = "BROWSE") */
     int time_elapsed;                       /* big readout: elapsed instead of remaining */
     const dd_xdj *xdj;                      /* the XDJ-1000MK2 skin (NULL: the plain layout) */
+    const uint8_t *preview;                 /* rekordbox's overview (PWAV, height in bits 0-4), drawn at once; NULL: the peaks */
+    int preview_n;                          /* its columns (400) */
 } dd_frame;
 
 /* The CDJ-2000's 480x234 and the XDJ-1000MK2's 800x480. */

@@ -46,6 +46,9 @@ struct View {
 };
 View view();
 uint8_t peak(uint32_t i);
+// rekordbox's overview waveform for the loaded track (PWAV: 400 columns, height
+// in the low 5 bits), or null with *n = 0 when the analysis has none.
+const uint8_t *preview(int *n);
 uint32_t peaks_decoded();               // peaks below this have been decoded
 const uint16_t *colors_data();          // the loaded track's PWV5 columns (NULL if none)
 uint32_t colors_count();                // how many colour columns
