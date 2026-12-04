@@ -50,6 +50,8 @@ struct dspx_job {
     uint32_t out_count;                 /* (ours) frames in OUT */
     uint32_t err;                       /* (ours) the decoder's status, or a line number */
     uint32_t cycles;                    /* (ours) TSCL cycles the job took */
-    uint32_t pad[7];
+    uint32_t in_sum;                    /* (ours) the sum of IN's words as we read them (a check) */
+    uint32_t err_at;                    /* (ours) the byte of IN a decode failed at */
+    uint32_t pad[5];
     uint8_t  streaminfo[36];            /* the role's STREAMINFO body (34 bytes) */
 };

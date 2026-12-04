@@ -179,7 +179,7 @@ static void step(int r)
             struct lossless_flac_frame_info fi;
             const uint8_t *in = (const uint8_t *)DSPX_IN(r);
             const uint32_t st = lossless_flac_decode_frame(&ro->si, in + ro->at, j->in_len - ro->at, L, R, kBlock, &fi);
-            if (st != LOSSLESS_FLAC_OK) { finish(r, DSPX_ERROR, st); return; }
+            if (st != LOSSLESS_FLAC_OK) { j->err_at = ro->at; finish(r, DSPX_ERROR, st); return; }
             if (fi.channels != 2 || ro->src_n + (int32_t)fi.block_size > kSrcFrames) { finish(r, DSPX_ERROR, 1000 + __LINE__); return; }
             int16_t *o = ro->src + 2 * ro->src_n;
             uint32_t k;
@@ -248,6 +248,12 @@ static void take(int r)
     if (lossless_flac_parse_stream_info(j->streaminfo, 34, &ro->si) != LOSSLESS_FLAC_OK) { finish(r, DSPX_ERROR, 1000 + __LINE__); return; }
     if (j->in_len > DSPX_IN_BYTES) { finish(r, DSPX_ERROR, 1000 + __LINE__); return; }
     invalidate((const void *)DSPX_IN(r), j->in_len);
+    {
+        const uint32_t *w = (const uint32_t *)DSPX_IN(r);
+        uint32_t s = 0, i;
+        for (i = 0; i < j->in_len / 4; i++) s += w[i];
+        j->in_sum = s;
+    }
     if (j->flags & DSPX_RESET) {
         ro->src_base = j->src_base;
         ro->src_n = 0;
@@ -320,6 +326,14 @@ int main(void)
         audio_poll();
         if (ctl[4] == 0x504F5453u) {             /* 'STOP': back to the monitor */
             REG(EECR) = 8;
+            /* Our dirty cache lines out now, while SDRAM still holds us: the
+               main board loads the next program over ours once the monitor
+               answers, and lines written back after that (the monitor's
+               own flush) landed on it (its CRC tables: every page refused). */
+            REG(0x01845044u) = 1;                /* L1DWBINV */
+            while (REG(0x01845044u)) { }
+            REG(0x01845004u) = 1;                /* L2WBINV */
+            while (REG(0x01845004u)) { }
             ((void (*)(void))DSPX_MONITOR)();    /* it turns the interrupts off */
         }
         busy = stems_poll();

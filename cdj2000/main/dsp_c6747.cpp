@@ -206,13 +206,16 @@ namespace {
 struct DspStems : StemOffload {
     void write(int role, uint32_t at, const uint8_t *p, uint32_t n) override
     {
+        if (at == 0) inSum[role] = 0;
         hpia() = DSPX_IN(role) + at;
         for (uint32_t i = 0; i < n; i += 4) {
             uint32_t w = 0;
             memcpy(&w, p + i, n - i < 4 ? n - i : 4);
+            if (i + 4 <= n) inSum[role] += w;        // (the DSP sums whole words of in_len)
             hpid_inc() = w;
         }
     }
+    uint32_t inSum[DSPX_ROLES] = {};
     void post(int role, const uint8_t *si, uint32_t len, uint32_t pageFrames, uint32_t flags, int32_t srcBase, int32_t outFirst) override
     {
         const uint32_t j = DSPX_JOB(role);
@@ -240,6 +243,10 @@ struct DspStems : StemOffload {
         }
         if (st == DSPX_ERROR) {
             err = rd(j + offsetof(dspx_job, err));
+            con_printf("dsp: role %d page error %u at byte %u of %u; words sum %08x here, %08x there\n", role,
+                       static_cast<unsigned>(err), static_cast<unsigned>(rd(j + offsetof(dspx_job, err_at))),
+                       static_cast<unsigned>(rd(j + offsetof(dspx_job, in_len))), static_cast<unsigned>(inSum[role]),
+                       static_cast<unsigned>(rd(j + offsetof(dspx_job, in_sum))));
             wr(j + offsetof(dspx_job, state), DSPX_IDLE);
             return -1;
         }
