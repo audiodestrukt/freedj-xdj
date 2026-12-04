@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FreeDJ for the XDJ-1000MK2</title>
+<style>
+  :root { --bg: #0d0f12; --panel: #161a20; --text: #e6e8eb; --dim: #8a929c; --accent: #2f7fe0; --good: #3cc850; --bad: #e05a4a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 48px 24px 64px; }
+  h1 { font-size: 28px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .sub { color: var(--dim); margin: 0 0 32px; }
+  section { background: var(--panel); border-radius: 10px; padding: 20px 24px; margin-bottom: 20px; }
+  h2 { font-size: 15px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--dim); margin: 0 0 12px; }
+  ol { margin: 0; padding-left: 20px; } li { margin: 6px 0; }
+  code { background: #0a0c0f; padding: 1px 5px; border-radius: 4px; font-size: 14px; }
+  button { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 12px 22px; font: 600 16px system-ui, sans-serif; cursor: pointer; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  .track { height: 6px; background: #0a0c0f; border-radius: 3px; margin: 18px 0 12px; overflow: hidden; }
+  #bar { height: 100%; width: 0; background: var(--accent); transition: width 0.2s; }
+  #log { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--dim); max-height: 220px; overflow-y: auto; white-space: pre-wrap; }
+  #log .good { color: var(--good); } #log .bad { color: var(--bad); }
+  .note { color: var(--dim); font-size: 14px; }
+  .warn { border-left: 3px solid var(--bad); padding-left: 12px; }
+  #nohid { color: var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <h1>FreeDJ for the XDJ-1000MK2</h1>
+  <p class="sub">Run the open FreeDJ firmware on your deck, from this page, over USB.</p>
+
+  <section>
+    <h2>What this does</h2>
+    <p>It loads FreeDJ into the deck's memory through the stock firmware's USB service shell and starts it.
+       <strong>Nothing is written to flash:</strong> switch the deck off and on and it boots the stock firmware again, unchanged.</p>
+    <p class="note">Build: <span id="build">…</span></p>
+  </section>
+
+  <section>
+    <h2>Before you start</h2>
+    <ol>
+      <li>The deck must run stock firmware <strong>1.45</strong> (the page checks, and stops if not).</li>
+      <li>Connect the deck's rear USB port (the one rekordbox uses) to this computer, and switch it on.</li>
+      <li>Use Chrome, Edge or another Chromium browser (WebHID). On Linux the browser needs access to the deck's <code>hidraw</code> device (a udev rule for vendor <code>2b73</code>).</li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>Run it</h2>
+    <p id="nohid" hidden>This browser has no WebHID. Open this page in Chrome or Edge.</p>
+    <button id="go">Connect and start FreeDJ</button>
+    <div class="track"><div id="bar"></div></div>
+    <div id="log"></div>
+  </section>
+
+  <section class="warn">
+    <h2>Please note</h2>
+    <p class="note">Experimental. FreeDJ is not made or supported by Pioneer DJ / AlphaTheta; this page uses the deck's own service
+       interface and leaves the flash alone, but you use it at your own risk. Keep the cable connected until the log says done.</p>
+  </section>
+</main>
+<script src="installer.js"></script>
+</body>
+</html>
