@@ -29,9 +29,12 @@ Renesas SH7763 manual describes it; our own notes for our own driver
 ARP (answers, a gratuitous announce at start, learns from every IPv4 frame),
 IPv4, UDP with checksums, six sockets. A datagram too big for one frame
 goes out in IP fragments (an NFS READ answers 8 or 32 KB); none are taken
-in (requests are small). Any TCP segment to us is answered with a reset,
-as a host with no listener does, so a peer asking for a dbserver on TCP
-12523 learns at once there is none. The address is
+in (requests are small). A socket queues 40 datagrams: a player's NFS
+client keeps 32 READs in flight, and the 8 we queued before dropped the
+rest, each drop a client timeout. TCP is the passive half only, for the
+dbserver (12523 and 1051, `main/dbserver.cpp`): six connections, in-order
+data, go-back-N from the oldest unacknowledged byte; a port nobody listens
+on answers with a reset. The address is
 link-local, **169.254.x.y from the MAC** (what a player on a cable with no
 DHCP server ends up with); ⚠ no clash probe or DHCP yet. ⚠ The MAC is made
 up (02:cd:20:00:20:01) until the deck's own is read from its flash.
@@ -61,7 +64,12 @@ from the start each time.
 The status names the loaded track by its rekordbox ID, which
 `main/pdb.cpp` reads from the stick's `PIONEER/rekordbox/export.pdb` (the
 track table: ID and analysis path, matched to rekordbox::scan's tracks).
-A peer reads the same export over NFS to find the track's path.
+A peer asks our dbserver for the track's path and beat grid (25 ms on the
+emulator), as from a player; one without dbserver support reads the same
+export over NFS for the path. The NFS task answers every waiting request
+for up to 6 ms a turn (one a turn was one 8 KB READ per main-loop pass,
+0.4 MB/s on the deck), and logs its READs, the time on the stick and any
+dropped datagrams every 5 s while it serves.
 `tools/test_nfs.py` checks it all from a peer on the segment;
 `tools/test_nfs_freedj.py` runs freedj-3000's own NFS client against it
 through a UDP relay.

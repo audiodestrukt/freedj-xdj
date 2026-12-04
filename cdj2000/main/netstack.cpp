@@ -90,10 +90,14 @@ uint16_t csum(const uint8_t *p, int n, uint32_t sum = 0)
 }
 
 // ── UDP sockets ──
-constexpr int kSockets = 6, kQueue = 8, kDgram = 1200, kMaxUdp = 33 * 1024;
+// kQueue: a player's NFS client keeps 32 READs in flight (freedj-3000's
+// WINDOW); a shorter queue dropped most of them, and each drop cost the
+// client a timeout.
+constexpr int kSockets = 6, kQueue = 40, kDgram = 1200, kMaxUdp = 33 * 1024;
 struct Dgram { uint32_t ip; uint16_t port; uint16_t len; uint8_t data[kDgram]; };
 struct Sock { bool open; uint16_t port; Dgram q[kQueue]; int head, count; };
 Sock socks[kSockets];
+uint32_t udp_dropped;                               // datagrams a full queue turned away
 uint16_t next_ephemeral = 0xC000;
 
 void udp_in(const uint8_t *ip, const uint8_t *u, int ulen)
@@ -103,7 +107,7 @@ void udp_in(const uint8_t *ip, const uint8_t *u, int ulen)
     if (n < 0 || n + 8 > ulen) return;
     for (auto &s : socks) {
         if (!s.open || s.port != __builtin_bswap16(dport)) continue;
-        if (s.count == kQueue) return;                  // full: drop, as a socket would
+        if (s.count == kQueue) { udp_dropped++; return; }  // full: drop, as a socket would
         Dgram &d = s.q[(s.head + s.count) % kQueue];
         d.ip = ld32(ip + 12);
         memcpy(&d.port, u, 2);
@@ -114,9 +118,9 @@ void udp_in(const uint8_t *ip, const uint8_t *u, int ulen)
     }
 }
 
-// No TCP here: answer a connection attempt with a reset (RFC 9293 §3.10.7.1,
-// a closed port), so a peer asking for our dbserver (TCP 12523) learns at
-// once that there is none instead of waiting out its connect timeout.
+// A connection attempt to a port nobody listens on: a reset (RFC 9293 §3.10.7.1,
+// a closed port), so a peer learns at once instead of waiting out its
+// connect timeout.
 void tcp_reset(const uint8_t *f, const uint8_t *ip, const uint8_t *t, int tlen)
 {
     if (tlen < 20 || !our_ip || ld32(ip + 16) != our_ip) return;
@@ -141,6 +145,179 @@ void tcp_reset(const uint8_t *f, const uint8_t *ip, const uint8_t *t, int tlen)
     const uint32_t ps = be16(oi + 12) + be16(oi + 14) + be16(oi + 16) + be16(oi + 18) + 6 + 20;
     put16(ot + 16, csum(ot, 20, ps));
     eth_send(o, 54);
+}
+
+
+// ── TCP: the passive half, for our servers ──
+// Few connections, all from peers on the segment: no congestion control, a
+// fixed retransmission timeout that backs off, go-back-N from the oldest
+// unacknowledged byte, out-of-order segments dropped (the peer resends).
+constexpr int kTcpConns = 6, kTcpListen = 4, kTcpRx = 4096, kTcpTx = 96 * 1024, kTcpMss = 1460;
+constexpr uint8_t FIN = 0x01, SYN = 0x02, RST = 0x04, PSH = 0x08, ACK = 0x10;
+enum class TcpSt : uint8_t { Free, SynRcvd, Open };
+struct TcpConn {
+    TcpSt st;
+    bool accepted, fin_in, closing, fin_sent;
+    uint32_t ip; uint16_t lport, rport; uint8_t mac[6];
+    uint32_t iss, snd_una, snd_nxt, rcv_nxt;
+    uint16_t wnd, mss;
+    uint32_t t_sent, rto, t_heard;
+    int rx_head, rx_n, tx_head, tx_n;               // tx: tx_n bytes from snd_una, a ring from tx_head
+    uint8_t rx[kTcpRx];
+    uint8_t tx[kTcpTx];
+};
+TcpConn tcp[kTcpConns];
+uint16_t tcp_ports[kTcpListen];
+
+inline uint32_t ld32be(const uint8_t *p) { return static_cast<uint32_t>(p[0]) << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+inline void put32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
+inline bool seq_lt(uint32_t a, uint32_t b) { return static_cast<int32_t>(a - b) < 0; }
+
+// One segment: `len` bytes of the send buffer from `off` past snd_una.
+void tcp_out(TcpConn &c, uint32_t seq, uint8_t flags, int off, int len)
+{
+    static uint8_t f[14 + 20 + 24 + kTcpMss];
+    const int opt = (flags & SYN) ? 4 : 0, tl = 20 + opt + len;
+    memcpy(f, c.mac, 6); memcpy(f + 6, our_mac, 6); put16(f + 12, 0x0800);
+    uint8_t *ip = f + 14, *t = ip + 20;
+    ip[0] = 0x45; ip[1] = 0; put16(ip + 2, static_cast<uint16_t>(20 + tl)); put16(ip + 4, 0); put16(ip + 6, 0x4000);
+    ip[8] = 64; ip[9] = 6; put16(ip + 10, 0);
+    memcpy(ip + 12, &our_ip, 4); memcpy(ip + 16, &c.ip, 4);
+    put16(ip + 10, csum(ip, 20));
+    put16(t, c.lport); put16(t + 2, c.rport); put32(t + 4, seq); put32(t + 8, c.rcv_nxt);
+    t[12] = static_cast<uint8_t>((20 + opt) / 4 << 4); t[13] = flags;
+    const int space = kTcpRx - c.rx_n;
+    put16(t + 14, static_cast<uint16_t>(space > 0xFFFF ? 0xFFFF : space)); put16(t + 16, 0); put16(t + 18, 0);
+    if (opt) { t[20] = 2; t[21] = 4; put16(t + 22, kTcpMss); }
+    for (int i = 0; i < len; i++) t[20 + opt + i] = c.tx[(c.tx_head + off + i) % kTcpTx];
+    const uint32_t ps = be16(ip + 12) + be16(ip + 14) + be16(ip + 16) + be16(ip + 18) + 6 + tl;
+    put16(t + 16, csum(t, tl, ps));
+    eth_send(f, 34 + tl);
+}
+
+// Send what the window allows, and the FIN once the buffer is out.
+void tcp_push(TcpConn &c)
+{
+    if (c.st != TcpSt::Open) return;
+    const uint32_t now = tmu_us();
+    for (;;) {
+        const int flight = static_cast<int>(c.snd_nxt - c.snd_una) - (c.fin_sent ? 1 : 0);
+        const int avail = c.tx_n - flight, room = static_cast<int>(c.wnd) - flight;
+        int n = avail < room ? avail : room;
+        if (n > c.mss) n = c.mss;
+        if (n <= 0) break;
+        if (c.snd_nxt == c.snd_una) c.t_sent = now;    // the timer runs from the oldest segment out
+        tcp_out(c, c.snd_nxt, ACK | PSH, flight, n);
+        c.snd_nxt += static_cast<uint32_t>(n);
+    }
+    if (c.closing && !c.fin_sent && c.tx_n == static_cast<int>(c.snd_nxt - c.snd_una)) {
+        if (c.snd_nxt == c.snd_una) c.t_sent = now;
+        tcp_out(c, c.snd_nxt, ACK | FIN, 0, 0);
+        c.snd_nxt++;
+        c.fin_sent = true;
+    }
+}
+
+void tcp_in(const uint8_t *f, const uint8_t *ip, const uint8_t *t, int tlen)
+{
+    if (tlen < 20 || !our_ip || ld32(ip + 16) != our_ip) return;
+    const uint32_t src = ld32(ip + 12);
+    const uint16_t sport = be16(t), dport = be16(t + 2);
+    const uint32_t seq = ld32be(t + 4), ack = ld32be(t + 8);
+    const uint8_t flags = t[13];
+    const int hl = (t[12] >> 4) * 4, len = tlen - hl;
+    if (hl < 20 || len < 0) return;
+    TcpConn *c = nullptr;
+    for (auto &k : tcp) if (k.st != TcpSt::Free && k.ip == src && k.rport == sport && k.lport == dport) { c = &k; break; }
+    if (!c) {
+        bool listening = false;
+        for (uint16_t p : tcp_ports) listening |= p && p == dport;
+        if (!listening || (flags & (SYN | ACK | RST)) != SYN) { tcp_reset(f, ip, t, tlen); return; }
+        for (auto &k : tcp) if (k.st == TcpSt::Free) { c = &k; break; }
+        if (!c) { tcp_reset(f, ip, t, tlen); return; }     // all busy: refuse
+        *c = TcpConn{};
+        c->st = TcpSt::SynRcvd;
+        c->ip = src; c->lport = dport; c->rport = sport; memcpy(c->mac, f + 6, 6);
+        c->iss = tmu_us() * 2654435761u;
+        c->snd_una = c->iss; c->snd_nxt = c->iss + 1;
+        c->rcv_nxt = seq + 1;
+        c->mss = 536;
+        for (int o = 20; o + 1 < hl; ) {                   // the peer's MSS
+            const uint8_t k = t[o];
+            if (k == 0) break;
+            if (k == 1) { o++; continue; }
+            if (k == 2 && o + 4 <= hl) { const uint16_t m = be16(t + o + 2); c->mss = m < kTcpMss ? m : kTcpMss; }
+            if (t[o + 1] < 2) break;
+            o += t[o + 1];
+        }
+        c->wnd = be16(t + 14);
+        c->rto = 300000; c->t_sent = c->t_heard = tmu_us();
+        tcp_out(*c, c->iss, SYN | ACK, 0, 0);
+        return;
+    }
+    c->t_heard = tmu_us();
+    if (flags & RST) { c->st = TcpSt::Free; return; }
+    if (flags & SYN) {                                      // its SYN again: our SYN-ACK was lost
+        if (c->st == TcpSt::SynRcvd) tcp_out(*c, c->iss, SYN | ACK, 0, 0);
+        return;
+    }
+    if (!(flags & ACK)) return;
+    if (c->st == TcpSt::SynRcvd) {
+        if (ack != c->iss + 1) return;
+        c->st = TcpSt::Open;
+        c->snd_una = ack;
+    }
+    c->wnd = be16(t + 14);
+    if (seq_lt(c->snd_una, ack) && !seq_lt(c->snd_nxt, ack)) {   // new data acknowledged
+        int n = static_cast<int>(ack - c->snd_una);
+        if (c->fin_sent && ack == c->snd_nxt) n--;          // our FIN is not in the buffer
+        if (n > c->tx_n) n = c->tx_n;
+        c->tx_head = (c->tx_head + n) % kTcpTx; c->tx_n -= n;
+        c->snd_una = ack;
+        c->rto = 300000; c->t_sent = tmu_us();
+    }
+    bool answer = false;
+    if (len > 0) {
+        answer = true;
+        if (seq == c->rcv_nxt && !c->fin_in) {
+            const int take = len < kTcpRx - c->rx_n ? len : kTcpRx - c->rx_n;
+            for (int i = 0; i < take; i++) c->rx[(c->rx_head + c->rx_n + i) % kTcpRx] = t[hl + i];
+            c->rx_n += take; c->rcv_nxt += static_cast<uint32_t>(take);
+            if (take < len) { tcp_out(*c, c->snd_nxt, ACK, 0, 0); tcp_push(*c); return; }   // full: the peer resends the rest
+        }
+    }
+    if ((flags & FIN) && seq + static_cast<uint32_t>(len) == c->rcv_nxt && !c->fin_in) {
+        c->fin_in = true; c->rcv_nxt++; answer = true;
+    }
+    if (c->fin_sent && c->fin_in && c->snd_una == c->snd_nxt) {   // both sides done
+        if (answer) tcp_out(*c, c->snd_nxt, ACK, 0, 0);
+        c->st = TcpSt::Free;
+        return;
+    }
+    const uint32_t before = c->snd_nxt;
+    tcp_push(*c);
+    if (answer && c->snd_nxt == before) tcp_out(*c, c->snd_nxt, ACK, 0, 0);   // nothing went out to carry the ACK
+}
+
+// Retransmission and the end of idle or abandoned connections.
+void tcp_tick()
+{
+    const uint32_t now = tmu_us();
+    for (auto &c : tcp) {
+        if (c.st == TcpSt::Free) continue;
+        // Silent a minute, or closed by us, all acknowledged, and its FIN
+        // not come in 5 s: free the slot.
+        const bool ours_done = c.fin_sent && c.snd_una == c.snd_nxt;
+        if (now - c.t_heard > 60000000u || (ours_done && now - c.t_heard > 5000000u)) { c.st = TcpSt::Free; continue; }
+        if (c.snd_nxt != c.snd_una && now - c.t_sent > c.rto) {
+            c.rto = c.rto < 1500000 ? c.rto * 2 : 3000000;
+            c.t_sent = now;
+            if (c.st == TcpSt::SynRcvd) { tcp_out(c, c.iss, SYN | ACK, 0, 0); continue; }
+            c.snd_nxt = c.snd_una;                          // go back to the oldest unacknowledged byte
+            c.fin_sent = false;
+            tcp_push(c);
+        }
+    }
 }
 
 
@@ -311,7 +488,7 @@ void frame_in(const uint8_t *f, int len)
         return;
     }
     if (ip[9] == 17) udp_in(ip, ip + ihl, tot - ihl);
-    if (ip[9] == 6) tcp_reset(f, ip, ip + ihl, tot - ihl);
+    if (ip[9] == 6) tcp_in(f, ip, ip + ihl, tot - ihl);
 }
 } // namespace
 
@@ -376,6 +553,7 @@ extern "C" void net_poll(void)
     reg(EESR) = 0xFFFFFFFFu;
     reg(EDRRR) = 1;
     dhcp_tick();
+    tcp_tick();
 }
 
 extern "C" int udp_open(void)
@@ -446,6 +624,60 @@ extern "C" int udp_recv(int s, void *buf, int max, uint32_t *ip, uint16_t *port)
     return n;
 }
 
+extern "C" int tcp_listen(uint16_t port)
+{
+    for (uint16_t &p : tcp_ports) if (!p || p == port) { p = port; return 0; }
+    return -1;
+}
+
+extern "C" int tcp_accept(uint16_t port)
+{
+    for (int i = 0; i < kTcpConns; i++)
+        if (tcp[i].st == TcpSt::Open && !tcp[i].accepted && tcp[i].lport == port) { tcp[i].accepted = true; return i; }
+    return -1;
+}
+
+extern "C" int tcp_recv(int i, void *buf, int max)
+{
+    if (i < 0 || i >= kTcpConns || tcp[i].st == TcpSt::Free) return -1;
+    TcpConn &c = tcp[i];
+    if (!c.rx_n) return c.fin_in ? -1 : 0;
+    const bool was_full = c.rx_n == kTcpRx;
+    const int n = c.rx_n < max ? c.rx_n : max;
+    uint8_t *b = static_cast<uint8_t *>(buf);
+    for (int k = 0; k < n; k++) b[k] = c.rx[(c.rx_head + k) % kTcpRx];
+    c.rx_head = (c.rx_head + n) % kTcpRx; c.rx_n -= n;
+    if (was_full && c.st == TcpSt::Open) tcp_out(c, c.snd_nxt, ACK, 0, 0);   // the window opens again
+    return n;
+}
+
+extern "C" int tcp_send(int i, const void *data, int len)
+{
+    if (i < 0 || i >= kTcpConns || tcp[i].st != TcpSt::Open || tcp[i].closing) return -1;
+    TcpConn &c = tcp[i];
+    const int n = len < kTcpTx - c.tx_n ? len : kTcpTx - c.tx_n;
+    const uint8_t *d = static_cast<const uint8_t *>(data);
+    for (int k = 0; k < n; k++) c.tx[(c.tx_head + c.tx_n + k) % kTcpTx] = d[k];
+    c.tx_n += n;
+    tcp_push(c);
+    return n;
+}
+
+extern "C" int tcp_unsent(int i)
+{
+    return i < 0 || i >= kTcpConns || tcp[i].st == TcpSt::Free ? 0 : tcp[i].tx_n;
+}
+
+extern "C" void tcp_close(int i)
+{
+    if (i < 0 || i >= kTcpConns || tcp[i].st == TcpSt::Free) return;
+    TcpConn &c = tcp[i];
+    if (c.st == TcpSt::SynRcvd) { c.st = TcpSt::Free; return; }
+    c.closing = true;
+    tcp_push(c);                                        // the slot frees when both FINs are acknowledged (tcp_in), or idles out
+}
+
+extern "C" uint32_t udp_drops(void) { return udp_dropped; }
 extern "C" int udp_ready(int s) { return s >= 0 && s < kSockets && socks[s].count > 0; }
 
 // freedj-esp's net:: (p4/deck/main/net.h) on this stack.

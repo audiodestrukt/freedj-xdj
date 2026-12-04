@@ -9,11 +9,14 @@ inline uint16_t le16(const uint8_t *p) { return static_cast<uint16_t>(p[0] | p[1
 inline uint32_t le32(const uint8_t *p) { return static_cast<uint32_t>(p[0] | p[1] << 8 | p[2] << 16) | static_cast<uint32_t>(p[3]) << 24; }
 
 constexpr uint32_t kTracks = 0;             // table type 0: tracks
+constexpr uint32_t kArtists = 2;            // table type 2: artists
+constexpr uint32_t kAlbums = 3;             // table type 3: albums
 constexpr uint32_t kKeys = 5;               // table type 5: musical keys
 constexpr uint32_t kPlTree = 7;             // table type 7: playlist tree (folders + playlists)
 constexpr uint32_t kPlEntries = 8;          // table type 8: playlist entries (playlist -> track)
 constexpr uint32_t kHeader = 0x28;          // the page header; the row heap follows
 constexpr int kAnalyzePath = 14;            // a track row's 21 string offsets (at 0x5e): 14 = the analysis path
+constexpr int kDateAdded = 10, kComment = 16, kTitle = 17, kFilePath = 20;
 constexpr int kKeyId = 0x20;                // a track row's key_id (u32); the keys table names it
 uint8_t page[8192];
 
@@ -43,6 +46,36 @@ bool str(const uint8_t *p, const uint8_t *end, char *out, int max)
     out[n] = 0;
     return true;
 }
+
+// The same, as UTF-8 (a UTF-16 string's other characters kept, not '?').
+bool str8(const uint8_t *p, const uint8_t *end, char *out, int max)
+{
+    if (p >= end) return false;
+    if ((p[0] & 1) || p[0] == 0x40) return str(p, end, out, max);
+    if (p[0] != 0x90 || p + 4 > end) return false;
+    const int len = le16(p + 1) - 4;
+    if (len < 0 || p + 4 + len > end) return false;
+    int n = 0;
+    for (int i = 0; i + 1 < len; i += 2) {
+        uint32_t c = le16(p + 4 + i);
+        if (c >= 0xD800 && c < 0xDC00 && i + 3 < len) {          // a surrogate pair
+            const uint32_t lo = le16(p + 6 + i);
+            if (lo >= 0xDC00 && lo < 0xE000) { c = 0x10000 + ((c - 0xD800) << 10) + (lo - 0xDC00); i += 2; }
+        }
+        const int need = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+        if (n + need >= max) break;
+        if (need == 1) out[n++] = static_cast<char>(c);
+        else if (need == 2) { out[n++] = static_cast<char>(0xC0 | c >> 6); out[n++] = static_cast<char>(0x80 | (c & 0x3F)); }
+        else if (need == 3) { out[n++] = static_cast<char>(0xE0 | c >> 12); out[n++] = static_cast<char>(0x80 | (c >> 6 & 0x3F)); out[n++] = static_cast<char>(0x80 | (c & 0x3F)); }
+        else { out[n++] = static_cast<char>(0xF0 | c >> 18); out[n++] = static_cast<char>(0x80 | (c >> 12 & 0x3F)); out[n++] = static_cast<char>(0x80 | (c >> 6 & 0x3F)); out[n++] = static_cast<char>(0x80 | (c & 0x3F)); }
+    }
+    out[n] = 0;
+    return true;
+}
+
+// Names by id, from the artists or albums table.
+struct Name { uint32_t id; char name[96]; };
+constexpr int kMaxNames = 2048;
 
 // The header's table list: a table's first and last page by its type.
 bool table(const uint8_t *h, uint32_t ntables, uint32_t type, uint32_t &first, uint32_t &last)
@@ -109,15 +142,55 @@ bool tracks(const char *path, const TrackFn &fn)
             if (str(row + 8, end, keys[nkeys].name, sizeof keys[nkeys].name)) nkeys++;
         });
 
+    // Artists: subtype (0x60, or 0x64 with a far name offset), shift, id,
+    // 0x03, then the name's offset (a byte at 0x09, or a u16 at 0x0a).
+    // Albums: subtype (0x80 / 0x84), shift, ?, artist id, id at 0x0c, ?,
+    // 0x03, the name's offset (a byte at 0x15, or a u16 at 0x16).
+    static Name artists[kMaxNames], albums[kMaxNames];
+    int nart = 0, nalb = 0;
+    uint32_t af = 0, al = 0;
+    if (table(h, ntables, kArtists, af, al))
+        forEachRow(f, page_size, kArtists, af, al, [&](const uint8_t *row, const uint8_t *end) {
+            if (nart >= kMaxNames || row + 0x0c > end) return;
+            const uint16_t ofs = le16(row) == 0x64 ? le16(row + 0x0a) : row[0x09];
+            artists[nart].id = le32(row + 4);
+            if (str8(row + ofs, end, artists[nart].name, sizeof artists[nart].name)) nart++;
+        });
+    if (table(h, ntables, kAlbums, af, al))
+        forEachRow(f, page_size, kAlbums, af, al, [&](const uint8_t *row, const uint8_t *end) {
+            if (nalb >= kMaxNames || row + 0x18 > end) return;
+            const uint16_t ofs = le16(row) == 0x84 ? le16(row + 0x16) : row[0x15];
+            albums[nalb].id = le32(row + 0x0c);
+            if (str8(row + ofs, end, albums[nalb].name, sizeof albums[nalb].name)) nalb++;
+        });
+    auto named = [](const Name *t, int n, uint32_t id) -> const char * {
+        if (!id) return "";
+        for (int i = 0; i < n; i++) if (t[i].id == id) return t[i].name;
+        return "";
+    };
+
     if (found)
         forEachRow(f, page_size, kTracks, tf, tl, [&](const uint8_t *row, const uint8_t *end) {
             if (row + 0x5e + 2 * 21 > end) return;
-            char anlz[256];
-            if (!str(row + le16(row + 0x5e + 2 * kAnalyzePath), end, anlz, sizeof anlz)) return;
+            auto at = [&](int i) { return row + le16(row + 0x5e + 2 * i); };
+            static char anlz[256], title[256], path[512], comment[256], added[32];
+            if (!str(at(kAnalyzePath), end, anlz, sizeof anlz)) return;
+            if (!str8(at(kTitle), end, title, sizeof title)) title[0] = 0;
+            if (!str8(at(kFilePath), end, path, sizeof path)) path[0] = 0;
+            if (!str8(at(kComment), end, comment, sizeof comment)) comment[0] = 0;
+            if (!str(at(kDateAdded), end, added, sizeof added)) added[0] = 0;
             const uint32_t kid = le32(row + kKeyId);
             const char *key = "";
             for (int i = 0; i < nkeys; i++) if (keys[i].id == kid) { key = keys[i].name; break; }
-            fn(le32(row + 0x48), anlz, key);
+            Track t{};
+            t.id = le32(row + 0x48);
+            t.anlz = anlz; t.key = key; t.title = title; t.path = path; t.comment = comment; t.date_added = added;
+            t.artist = named(artists, nart, le32(row + 0x44));
+            t.album = named(albums, nalb, le32(row + 0x40));
+            t.bpm100 = le32(row + 0x38);
+            t.duration_s = le16(row + 0x54);
+            t.bitrate = le32(row + 0x30);
+            fn(t);
         });
     fclose(f);
     return found;

@@ -10,10 +10,17 @@
 #include <functional>
 
 namespace pdb {
-// Every track row: its ID, the analysis path as stored ("/PIONEER/USBANLZ/...DAT")
-// and its musical key ("" if none), looked up in the export's keys table.
-// False when there is no export or it can't be read.
-using TrackFn = std::function<void(uint32_t id, const char *anlz, const char *key)>;
+// Every track row: its ID, the analysis path as stored ("/PIONEER/USBANLZ/...DAT"),
+// its musical key ("" if none, from the keys table), and what the dbserver
+// serves: title, artist and album (from their tables), the audio's path on
+// the stick ("/Contents/..."), comment, date added, tempo, length, bitrate.
+// Text is UTF-8. False when there is no export or it can't be read.
+struct Track {
+    uint32_t id;
+    const char *anlz, *key, *title, *artist, *album, *path, *comment, *date_added;
+    uint32_t bpm100, duration_s, bitrate;
+};
+using TrackFn = std::function<void(const Track &t)>;
 bool tracks(const char *path, const TrackFn &fn);
 
 // The playlist tree (folders and playlists) and the entries that fill them.

@@ -58,7 +58,7 @@ OBJS    := $(B)/start.o $(B)/main.o $(B)/scif.o $(B)/tmu.o $(B)/libc.o $(B)/prin
            $(B)/coop.o $(B)/coop_switch.o $(B)/netstack.o $(B)/usb.o $(B)/fat.o $(B)/files.o $(B)/runtime.o \
            $(BOARD_OBJS) $(B)/engine.o \
            $(B)/stream.o $(B)/wsola.o $(B)/mp3.o $(B)/mpeg_pow43.o \
-           $(B)/deck_event.o $(B)/prolink.o $(B)/rekordbox.o $(B)/pdb.o $(B)/nfsd.o
+           $(B)/deck_event.o $(B)/prolink.o $(B)/rekordbox.o $(B)/pdb.o $(B)/nfsd.o $(B)/dbserver.o
 
 all: $(B)/main.bin $(EXTRA)
 
@@ -186,6 +186,7 @@ test: $(B)/main.bin build/gui.flash test-hid
 	python3 tools/test_screen.py $(B)/main.bin
 	python3 tools/test_nfs.py $(B)/main.bin
 	python3 tools/test_nfs_freedj.py $(B)/main.bin
+	python3 tools/test_dbserver.py $(B)/main.bin
 else
 test: $(B)/main.bin test-hid
 	BOARD=$(BOARD) python3 tools/test_panel.py $(B)/main.bin
@@ -202,6 +203,7 @@ test: $(B)/main.bin test-hid
 	BOARD=$(BOARD) python3 tools/test_menu.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_nfs.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_nfs_freedj.py $(B)/main.bin
+	BOARD=$(BOARD) python3 tools/test_dbserver.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_screen.py $(B)/main.bin
 endif
 

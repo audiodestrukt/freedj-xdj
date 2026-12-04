@@ -17,7 +17,16 @@ int  udp_open(void);                    // -1 when all are taken
 int  udp_bind(int s, uint16_t port);    // 0 on success
 int  udp_send(int s, uint32_t ip, uint16_t port, const void *data, int len);
 int  udp_recv(int s, void *buf, int max, uint32_t *ip, uint16_t *port);  // -1 when nothing waits
+uint32_t udp_drops(void);             // datagrams dropped on a full socket queue, so far
 int  udp_ready(int s);                  // a datagram waits
+
+// TCP: listening ports and their connections, by index.  Host byte order.
+int  tcp_listen(uint16_t port);         // 0 on success
+int  tcp_accept(uint16_t port);         // a new connection on `port`, or -1
+int  tcp_recv(int c, void *buf, int max);   // bytes read; 0: none yet; -1: closed (the peer's FIN, read out) or gone
+int  tcp_send(int c, const void *data, int len);   // bytes queued (fewer when the buffer is full); -1: gone
+int  tcp_unsent(int c);                 // bytes queued and not yet acknowledged
+void tcp_close(int c);                  // FIN once everything queued is sent; the slot frees itself
 #ifdef __cplusplus
 }
 #endif

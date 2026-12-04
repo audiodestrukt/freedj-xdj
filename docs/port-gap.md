@@ -58,7 +58,7 @@ Deliberately not targeted for this port, by hardware reality or decision:
 | Master handoff (take/give master) | ✅ | **done** | `prolink` protocol + `engine`: MASTER request and auto-take-master when playing alone (`tools/test_perform.py`) |
 | Fader start (via DJM link) | ✅ parsed | **done** — actuated | `service()` plays-from-cue / back-to-cue on the mixer fader-start command |
 | Quantized sync nudge / phase | ✅ | **done** | Continuous phase correction in `syncUpdate()` |
-| dbserver (stock CDJs browse this deck) | ✅ | **missing** (TCP RST) | Add dbserver + TCP; needed for full link library interop |
+| dbserver (stock CDJs browse this deck) | ✅ | **partial** (`main/dbserver.cpp`: root menu TRACK / PLAYLIST / FILENAME, all tracks, playlists, metadata, track info + path, beat grid, overview waveform; emulator-tested with `tools/test_dbserver.py` and freedj-3000's FOLLOW) | Cue lists (served empty), detail / colour waveforms, artwork, ARTIST / ALBUM / KEY menus; check against a stock player on the deck |
 | Player number auto/fixed, NFS media serve | ✅ | **done** (NFS serve; FOLLOW proven) | Auto-number defends/collision tbc |
 
 ### Media & library

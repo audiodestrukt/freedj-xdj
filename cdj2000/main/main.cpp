@@ -23,6 +23,7 @@
 #endif
 #include "pdb.h"
 #include "nfsd.h"
+#include "dbserver.h"
 #include <string.h>
 #include <string>
 #include <vector>
@@ -78,7 +79,10 @@ extern "C" int main()
             // track by the ID a peer finds in the same export.pdb over NFS.
             struct Id { std::string anlz; uint32_t id; std::string key; };
             std::vector<Id> ids;
-            const bool pdb = pdb::tracks("/usb/PIONEER/rekordbox/export.pdb", [&](uint32_t id, const char *anlz, const char *key) { ids.push_back(Id{anlz, id, key}); });
+            const bool pdb = pdb::tracks("/usb/PIONEER/rekordbox/export.pdb", [&](const pdb::Track &t) {
+                ids.push_back(Id{t.anlz, t.id, t.key});
+                dbserver::add_track(t);                     // what the dbserver serves of it
+            });
             con_printf(pdb ? "usb: export.pdb, %d track%s\n" : "usb: no export.pdb\n", static_cast<int>(ids.size()), ids.size() == 1 ? "" : "s");
             int n = 0;
             rekordbox::scan("/usb", [&](const char *audio, const char *anlz, float bpm) {
@@ -94,10 +98,11 @@ extern "C" int main()
             // The playlist tree (folders + playlists) and their entries, for the touch browser.
             int pn = 0, pe = 0;
             pdb::playlists("/usb/PIONEER/rekordbox/export.pdb",
-                [&](uint32_t id, uint32_t parent, int sort, bool folder, const char *name) { engine::add_playlist_node(id, parent, sort, folder, name); ++pn; },
-                [&](uint32_t playlist, uint32_t track, int idx) { engine::add_playlist_entry(playlist, track, idx); ++pe; });
+                [&](uint32_t id, uint32_t parent, int sort, bool folder, const char *name) { engine::add_playlist_node(id, parent, sort, folder, name); dbserver::add_playlist_node(id, parent, sort, folder, name); ++pn; },
+                [&](uint32_t playlist, uint32_t track, int idx) { engine::add_playlist_entry(playlist, track, idx); dbserver::add_playlist_entry(playlist, track, idx); ++pe; });
             if (pn) con_printf("usb: %d playlist node%s, %d entr%s\n", pn, pn == 1 ? "" : "s", pe, pe == 1 ? "y" : "ies");
             nfsd::begin();
+            dbserver::begin();
         }
     }
 

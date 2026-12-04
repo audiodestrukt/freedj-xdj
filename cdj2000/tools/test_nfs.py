@@ -4,7 +4,8 @@ a stick with a rekordbox export.pdb (tools/pdbimage.py) and two tracks; the
 deck must name the loaded track by its export ID in its status, serve the
 stick over NFSv2 (portmap → mount "/C/" → LOOKUP in UTF-16LE → READ in 8 KB
 and 32 KB pieces, sent as IP fragments), list a folder, and refuse a TCP
-connection to its dbserver port at once.  This script is the peer: an
+connection to a port it doesn't serve at once (tools/test_dbserver.py
+talks to the dbserver it does serve).  This script is the peer: an
 XDJ-1000MK2's keep-alives, so our deck sends it status, and an NFS client
 on raw frames, so nothing leaves QEMU's private segment.
 
@@ -100,7 +101,10 @@ class Peer:
         return r[24:]
 
     def syn(self, port):
-        t = struct.pack("!HHIIBBHHH", 40000, port, 1000, 0, 5 << 4, 0x02, 8192, 0, 0)
+        self.tcp_seg(40000, port, 1000, 0, 0x02)
+
+    def tcp_seg(self, sport, port, seq, ack, flags, payload=b""):
+        t = struct.pack("!HHIIBBHHH", sport, port, seq, ack, 5 << 4, flags, 8192, 0, 0) + payload
         pseudo = PEER_IP + OUR_IP + struct.pack("!BBH", 0, 6, len(t))
         t = t[:16] + struct.pack("!H", csum(pseudo + t)) + t[18:]
         ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(t), 0, 0x4000, 64, 6, 0, PEER_IP, OUR_IP)
@@ -202,11 +206,11 @@ def main(image):
             n = struct.unpack("!I", r[at + 8:at + 12])[0]
             names.append(r[at + 12:at + 12 + n].decode("utf-16-le")); at += 12 + ((n + 3) & ~3) + 4
         check("READDIR lists the stick's top folder in UTF-16LE", {"Contents", "PIONEER"} <= set(names), ", ".join(names))
-        peer.syn(12523)
+        peer.syn(5000)
         t1 = time.time()
         while time.time() - t1 < 2 and not peer.tcp: peer.pump(0.02)
         rst = peer.tcp[0] if peer.tcp else b""
-        check("a TCP connection to the dbserver port is reset at once",
+        check("a TCP connection to a port it doesn't serve is reset at once",
               len(rst) >= 20 and rst[13] & 0x04 and struct.unpack("!I", rst[8:12])[0] == 1001, f"{(time.time() - t1) * 1000:.0f} ms")
         peer.pump(1.0)
         check("the deck keeps sending status while serving", len(peer.statuses) >= 10, f"{len(peer.statuses)}")

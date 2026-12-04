@@ -10,6 +10,7 @@
 #include "coop.h"
 #include "con.h"
 #include "fat.h"
+#include "tmu.h"
 #include <string.h>
 
 namespace nfsd {
@@ -124,6 +125,7 @@ void reply_head(Writer &w, uint32_t xid, uint32_t stat)
 // One reading position kept between READs, so a file read from the front
 // doesn't walk its cluster chain from the start for every 32 KB.
 fat::File cursor{};
+uint32_t stat_reads, stat_bytes, stat_read_us;      // since the last summary
 bool cursor_ok;
 
 int nfs_call(uint32_t proc, Reader &r, Writer &w)
@@ -156,7 +158,9 @@ int nfs_call(uint32_t proc, Reader &r, Writer &w)
         cursor.pos = off;
         w.u32(NFS_OK); fattr(w, h);
         w.u32(n);
+        const uint32_t t = tmu_us();
         const int got = n ? fat::read(cursor, w.p + w.n, n) : 0;
+        stat_reads++; stat_bytes += n; stat_read_us += tmu_us() - t;
         if (got != static_cast<int>(n)) { cursor_ok = false; w.n = 0; return -1; }   // a USB error: say nothing, the client retries
         w.n += got;
         while (w.n & 3) w.p[w.n++] = 0;
@@ -251,11 +255,32 @@ void serve(int sock)
     udp_send(sock, ip, port, out, w.n);
 }
 
+// Each turn answers what waits, and what arrives meanwhile, for up to
+// kBudgetUs: one request a turn was one 8 KB READ a main-loop pass (~20 ms
+// on the deck, the screen's), 0.4 MB/s however fast the stick.
+constexpr uint32_t kBudgetUs = 6000;
+
 void task(void *)
 {
+    uint32_t last = tmu_us(), drops = udp_drops();
     for (;;) {
-        if (udp_ready(pm_sock)) serve(pm_sock);
-        if (udp_ready(rpc_sock)) serve(rpc_sock);
+        if (tmu_us() - last >= 5000000) {              // what the reads cost, while there are any
+            last = tmu_us();
+            const uint32_t d = udp_drops();
+            if (stat_reads)
+                con_printf("nfsd: %u READs, %u KB in 5 s; stick %u ms; %u datagrams dropped\n",
+                           stat_reads, stat_bytes >> 10, stat_read_us / 1000, d - drops);
+            drops = d; stat_reads = stat_bytes = stat_read_us = 0;
+        }
+        const uint32_t t0 = tmu_us();
+        bool polled = false;
+        while (tmu_us() - t0 < kBudgetUs) {
+            if (udp_ready(pm_sock)) { serve(pm_sock); polled = false; continue; }
+            if (udp_ready(rpc_sock)) { serve(rpc_sock); polled = false; continue; }
+            if (polled) break;                        // nothing came in since the last look
+            net_poll();
+            polled = true;
+        }
         coop_yield();
     }
 }
