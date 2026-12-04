@@ -175,6 +175,49 @@ struct Mp3Source : TrackStream::Source {
     }
 
     bool pending() const override { return pendingSeek || (!complete && next >= nFrames); }
+    bool fresh = true;                               // the decoder starts again (a seek)
+
+    // Whole frames from `next` to the offload: their bytes, from the first's
+    // start to the last's plus a frame's worth (the decoder looks past a
+    // frame), and its decoder runs on from the last job unless fresh.
+    long offload(TrackOffload* o, size_t first, size_t want, bool reset) override
+    {
+        static uint8_t bytes[TrackOffload::kInBytes];
+        settle();
+        if (pendingSeek || out >= frames) return -1;
+        if (next + TrackOffload::kMaxFrames >= nFrames && !complete) indexMore(next + TrackOffload::kMaxFrames + 2, 64 * 1024);
+        if (next >= nFrames) return -1;
+        const uint32_t b0 = idx[next];
+        uint32_t k = 0, end = b0;
+        const uint32_t room = TrackOffload::kInBytes - 16;
+        while (k < TrackOffload::kMaxFrames && next + k < nFrames && (uint64_t)k * spf < want + spf) {
+            uint32_t e = idx[next + k] + MPEG_MP3_MAX_PAYLOAD_BYTES;
+            if (e > fileSize) e = fileSize;
+            if (e - b0 > room) break;
+            end = e; k++;
+        }
+        if (!k) return -1;
+        for (uint32_t at = b0; at < end;) {
+            uint32_t got;
+            const uint8_t* p = window(at, end - at < kBuf ? end - at : kBuf, got);
+            if (!p || !got) return -1;
+            if (got > end - at) got = end - at;
+            memcpy(bytes + (at - b0), p, got);
+            at += got;
+        }
+        uint32_t offs[TrackOffload::kMaxFrames];
+        for (uint32_t i = 0; i < k; i++) offs[i] = idx[next + i] - b0;
+        const uint64_t samples = (uint64_t)k * spf;
+        const uint32_t sk = (uint32_t)(skip < samples ? skip : samples);
+        uint64_t count = samples - sk;
+        if (count > frames - out) count = frames - out;
+        o->write(bytes, end - b0);
+        o->post(TrackOffload::kMp3 | (channels == 1 ? TrackOffload::kMono : 0) | (reset || fresh ? TrackOffload::kReset : 0),
+                offs, k, end - b0, sk, first, (uint32_t)count, spf);
+        fresh = false;
+        skip -= sk; next += k; out += count;
+        return (long)count;
+    }
     bool background() override { if (complete) return false; indexMore(UINT32_MAX, 64 * 1024); return true; }
 
     // A Layer III header: its frame length in bytes, 0 if it isn't one.
@@ -309,6 +352,7 @@ struct Mp3Source : TrackStream::Source {
             fill -= (int)len - 4 - (int)side - ((h[1] & 1) ? 0 : 2);
         }
         mpeg_mp3_init(st);
+        fresh = true;
         next = start;
         skip = pos - (uint64_t)start * spf;
         have = used = 0;
@@ -356,6 +400,20 @@ struct Mp3Source : TrackStream::Source {
 };
 
 } // namespace
+
+// PCM (a WAV): read here, its frames sent as they are.
+long TrackStream::Source::offload(TrackOffload* o, size_t first, size_t n, bool reset)
+{
+    static int16_t pcm[TrackOffload::kInBytes / 2];
+    const size_t most = TrackOffload::kInBytes / (2u * channels);
+    if (n > most) n = most;
+    const size_t got = read(pcm, n);
+    if (!got) return -1;
+    o->write(pcm, (uint32_t)(got * 2 * channels));
+    o->post(TrackOffload::kPcm | (channels == 1 ? TrackOffload::kMono : 0) | (reset ? TrackOffload::kReset : 0), nullptr, 0,
+            (uint32_t)(got * 2 * channels), 0, first, (uint32_t)got, 0);
+    return (long)got;
+}
 
 // --- window ------------------------------------------------------------------
 
@@ -411,6 +469,8 @@ bool TrackStream::open(const char* path)
     const char* base = strrchr(path, '/');
     snprintf(name_, sizeof name_, "%s", base ? base + 1 : path);
     winStart_ = winEnd_ = playhead_ = 0;
+    oreset_ = true; inflight_ = false;
+    if (off_) off_->length(frames_);
     size_t bins = frames_ / kPeakFrames + 1;
     if (bins > peakCap_) bins = peakCap_;
     if (bins) memset(peaks_, 0, bins);
@@ -420,9 +480,76 @@ bool TrackStream::open(const char* path)
     return true;
 }
 
+// Decoded elsewhere: a job in flight at a time; its frames are ours to
+// count once it is done.
+bool TrackStream::serviceOff()
+{
+    if (inflight_) {
+        const int k = off_->poll();
+        if (k == 0) return false;                   // the decoder's turn: nothing for us to do
+        inflight_ = false;
+        if (k < 0) {
+            ESP_LOGE(TAG, "the decoder refused frames from %u", (unsigned)jobFirst_);
+            oreset_ = true;
+            srcPos_ = (size_t)-1;                   // seek again: start over from the window's end
+            return true;
+        }
+        const size_t b0 = jobFirst_ / kPeakFrames;
+        if (jobCount_) {
+            static uint8_t pk[TrackOffload::kMaxFrames * 1152 / kPeakFrames + 4];
+            const size_t nb = (jobFirst_ + jobCount_ - 1) / kPeakFrames - b0 + 1;
+            off_->peaks(pk, (uint32_t)nb);
+            const size_t bins = peakBins_;
+            for (size_t i = 0; i < nb && b0 + i < bins; i++) if (pk[i] > peaks_[b0 + i]) peaks_[b0 + i] = pk[i];
+        }
+        winEnd_ = jobFirst_ + jobCount_;
+        return true;
+    }
+    const size_t behind = cap_ * 35 / 100;
+    const size_t ph = playhead_;
+    if (ph < winStart_ || ph > winEnd_ + kChunk) {
+        const size_t start = ph > 2048 ? ph - 2048 : 0;
+        winEnd_ = start;
+        winStart_ = start;
+    }
+    if (src_->frames != frames_) {
+        frames_ = src_->frames;
+        off_->length(frames_);
+        size_t bins = frames_ / kPeakFrames + 1;
+        if (bins > peakCap_) bins = peakCap_;
+        if (bins > peakBins_) memset(peaks_ + peakBins_, 0, bins - peakBins_);
+        peakBins_ = bins;
+    }
+    size_t end = ph + (cap_ - behind);
+    if (end > frames_) end = frames_;
+    const size_t we = winEnd_;
+    if (we >= end) return src_->background();
+    // The most a job makes, out of the window's back before it is written.
+    const size_t most = TrackOffload::kMaxFrames * 1152 + TrackOffload::kInBytes / 2;
+    if (we + most - winStart_ > cap_) winStart_ = we + most - cap_;
+    if (srcPos_ != we) {
+        if (!src_->seek(we)) { ESP_LOGE(TAG, "seek to %u failed", (unsigned)we); return false; }
+        srcPos_ = we;
+        oreset_ = true;
+    }
+    const long got = src_->offload(off_, we, end - we, oreset_);
+    if (got < 0) {
+        if (src_->pending()) return true;
+        frames_ = src_->frames = we;
+        off_->length(frames_);
+        return false;
+    }
+    oreset_ = false;
+    inflight_ = true;
+    jobFirst_ = we; jobCount_ = (size_t)got;
+    srcPos_ += (size_t)got;
+    return true;
+}
+
 bool TrackStream::service()
 {
     if (!open_ || !src_) return false;   // closed, or detached (source gone)
+    if (off_) return serviceOff();
     const size_t behind = cap_ * 35 / 100;   // keep ~25 s back for cue / jog
     const size_t ph = playhead_;
 
@@ -484,6 +611,7 @@ bool TrackStream::service()
 bool TrackStream::get(size_t frame, int16_t* lr, size_t n) const
 {
     if (frame < winStart_ || frame + n > winEnd_) return false;
+    if (off_) return off_->read(frame, lr, n);
     for (size_t i = 0; i < n; i++) {
         const int16_t* src = ring_ + ((frame + i) % cap_) * 2;
         lr[2 * i] = src[0];

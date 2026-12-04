@@ -13,8 +13,10 @@ uint32_t halves();
 const char *port_speed();
 }
 struct StemOffload;
+struct TrackOffload;
 namespace dsp {
-StemOffload *stem_offload();                    // the DSP decoding the stems' pages (XDJ), or null
+StemOffload *stem_offload();
+TrackOffload *track_offload();                  // the DSP decoding the track (XDJ, with the render engine), or null                    // the DSP decoding the stems' pages (XDJ), or null
 int load_pct();                                 // the DSP's load since the last call (%), or -1                       // ", host port w .. r .. KB/s" once measured (XDJ), else ""                              // 16-frame halves the DAC has been sent
 // The audio engine on the DSP (XDJ; docs/xdj-dsp-engine.md): a render
 // command per block instead of PCM, and the track and stems in rings there.

@@ -12,6 +12,7 @@
 #include "dsp.h"
 #include "../dsp/stems/shared.h"   // the stems program's addresses and jobs
 #include "stemstream.h"
+#include "stream.h"
 #include "tmu.h"
 #include "con.h"
 #include <string.h>
@@ -371,7 +372,70 @@ struct DspStems : StemOffload {
     }
     uint64_t jobCycles = 0;
 } dspStems;
+
+// The track's decode, by our DSP program (dsp/stems/track.c).
+struct DspTrack : TrackOffload {
+    static_assert(sizeof(dspx_tjob) == 64 + 4 * DSPX_TMAXFR && DSPX_TMAXFR == kMaxFrames && DSPX_TIN_BYTES == kInBytes, "the DSP's layout");
+    static_assert(DSPX_TFRAMES * 4 >= (32u << 20), "the ring holds engine.cpp's window");
+    void write(const void *p, uint32_t n) override
+    {
+        const uint8_t *b = static_cast<const uint8_t *>(p);
+        hpia() = DSPX_TIN;
+        for (uint32_t i = 0; i < n; i += 4) {
+            uint32_t w = 0;
+            memcpy(&w, b + i, n - i < 4 ? n - i : 4);
+            hpid_inc() = w;
+        }
+    }
+    void post(uint32_t flags, const uint32_t *offs, uint32_t nfr, uint32_t len, uint32_t skip, size_t first, uint32_t count,
+              uint32_t spf) override
+    {
+        const uint32_t w[8] = {DSPX_IDLE, flags, len, nfr, skip, static_cast<uint32_t>(first), count, spf};
+        hpia() = DSPX_TJOB;
+        for (uint32_t v : w) hpid_inc() = v;
+        hpia() = DSPX_TJOB + offsetof(dspx_tjob, off);
+        for (uint32_t i = 0; i < nfr; i++) hpid_inc() = offs[i];
+        wr(DSPX_TJOB, DSPX_POSTED);                                 // last: the job is whole
+        posted++;
+    }
+    int poll() override
+    {
+        const uint32_t st = rd(DSPX_TJOB);
+        if (st == DSPX_DONE) { cycles += rd(DSPX_TJOB + offsetof(dspx_tjob, cycles)); wr(DSPX_TJOB, DSPX_IDLE); return 1; }
+        if (st == DSPX_ERROR) {
+            con_printf("dsp: track job refused (%u)\n", static_cast<unsigned>(rd(DSPX_TJOB + offsetof(dspx_tjob, err))));
+            wr(DSPX_TJOB, DSPX_IDLE);
+            return -1;
+        }
+        return 0;
+    }
+    void peaks(uint8_t *out, uint32_t bins) override
+    {
+        hpia() = DSPX_TPEAKS;
+        for (uint32_t i = 0; i < bins; i += 4) {
+            const uint32_t w = hpid_inc();
+            memcpy(out + i, &w, bins - i < 4 ? bins - i : 4);
+        }
+    }
+    bool read(size_t frame, int16_t *lr, size_t n) const override
+    {
+        uint32_t slot = static_cast<uint32_t>(frame) & (DSPX_TFRAMES - 1);
+        hpia() = DSPX_TRACK + 4 * slot;
+        for (size_t i = 0; i < n; i++) {
+            const uint32_t w = hpid_inc();
+            lr[2 * i] = static_cast<int16_t>(w & 0xFFFF);
+            lr[2 * i + 1] = static_cast<int16_t>(w >> 16);
+            if (++slot == DSPX_TFRAMES) { slot = 0; hpia() = DSPX_TRACK; }
+        }
+        return true;
+    }
+    void length(size_t frames) override { track_frames(static_cast<uint32_t>(frames)); }
+    uint64_t cycles = 0;
+    uint32_t posted = 0;
+} dspTrack;
 } // namespace
+
+TrackOffload *track_offload() { return engine_on ? &dspTrack : nullptr; }
 
 int load_pct()
 {

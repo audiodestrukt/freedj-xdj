@@ -78,7 +78,7 @@ struct dspx_job {
 #define DSPX_NCMD       64u
 #define DSPX_CMD(i)     (DSPX_CMDS + 128u * ((i) & (DSPX_NCMD - 1)))
 #define DSPX_RFRAMES    (1u << 20)                      /* frames a ring holds (23.8 s at 44.1 kHz) */
-#define DSPX_RINGS      4                               /* 0 the track, 1-3 the stems (drums, vocal, harmonics) */
+#define DSPX_RINGS      4                               /* 0 the track (at DSPX_TRACK since stage 3), 1-3 the stems (drums, vocal, harmonics) */
 #define DSPX_RING_AT(k) (0xC1000000u + 0x400000u * (k)) /* stereo int16 frames, L in the low half */
 #define DSPX_BLOCK      256u                            /* frames a command renders */
 
@@ -112,4 +112,31 @@ struct dspx_cmd {
     float    a0, a1, c0[3], c1[3];      /* the mix at the block's start and end: a*track + sum c*stem */
     float    chase, max_speed;          /* scratch */
     uint32_t pad[3];
+};
+
+/* ---- the track's decode (docs/xdj-dsp-engine.md, stage 3) --------------
+   The main board reads the track's file and sends its bytes a job at a
+   time: whole MP3 frames (their offsets in TIN), or 16-bit PCM (a WAV).
+   We decode into the track ring, and give back a peak a 128 frames. */
+#define DSPX_TJOB       (DSPX_SHARED + 0x500u)          /* struct dspx_tjob */
+#define DSPX_TIN        0xC0A10000u                     /* the job's bytes */
+#define DSPX_TIN_BYTES  0x10000u
+#define DSPX_TPEAKS     0xC0A20000u                     /* the job's peaks: a byte per 128 frames from first / 128 */
+#define DSPX_TRACK      0xC2000000u                     /* the track ring: stereo int16 frames, L in the low half */
+#define DSPX_TFRAMES    (1u << 23)                      /* 32 MB: 190 s at 44.1 kHz */
+#define DSPX_TMAXFR     48u                             /* MP3 frames a job */
+enum { DSPX_T_RESET = 1, DSPX_T_MP3 = 2, DSPX_T_PCM = 4, DSPX_T_MONO = 8 };
+
+struct dspx_tjob {
+    uint32_t state;                     /* DSPX_IDLE .. DSPX_ERROR, as a stem job */
+    uint32_t flags;                     /* DSPX_T_* */
+    uint32_t len;                       /* bytes in TIN */
+    uint32_t nfr;                       /* MP3 frames */
+    uint32_t skip;                      /* decoded frames to drop first (a seek's pre-roll) */
+    int32_t  first;                     /* the track frame the first kept one is */
+    uint32_t count;                     /* frames to keep */
+    uint32_t spf;                       /* MP3: samples a frame (a lost frame is that much silence) */
+    uint32_t made, err, cycles;         /* (ours) */
+    uint32_t pad[5];
+    uint32_t off[DSPX_TMAXFR];          /* MP3: each frame's offset in TIN */
 };

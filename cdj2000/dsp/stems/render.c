@@ -22,24 +22,12 @@ static volatile uint32_t *const ctl = (volatile uint32_t *)DSPX_CTL;
 static struct dspx_eng_in *const ein = (struct dspx_eng_in *)DSPX_ENG_IN;
 static struct dspx_eng_out *const eout = (struct dspx_eng_out *)DSPX_ENG_OUT;
 
-/* The rings' ranges as we last saw them: what changed since is invalidated
-   before it is read (the main board writes SDRAM behind our caches). */
+/* The rings' ranges: the track's (track.c) and the stems' (main.c), all
+   made here, so read through our own caches. */
 static int32_t lo[DSPX_RINGS], hi[DSPX_RINGS], frames;
 
-static void inv_frames(int k, int32_t a, int32_t b)
-{
-    if (b <= a) return;
-    if (b - a > (int32_t)DSPX_RFRAMES) a = b - (int32_t)DSPX_RFRAMES;
-    const uint32_t s0 = (uint32_t)a & (DSPX_RFRAMES - 1), n = (uint32_t)(b - a);
-    const uint32_t first = n < DSPX_RFRAMES - s0 ? n : DSPX_RFRAMES - s0;
-    /* Whole cache lines: a frame is 4 bytes, a line 128. */
-    const uint32_t base = DSPX_RING_AT(k);
-    uint32_t p0 = (base + 4 * s0) & ~127u, p1 = (base + 4 * (s0 + first) + 127) & ~127u;
-    inv((const void *)p0, p1 - p0);
-    if (first < n) { p1 = (base + 4 * (n - first) + 127) & ~127u; inv((const void *)base, p1 - base); }
-}
-
-extern int32_t stem_lo[3], stem_hi[3];          /* main.c: the stems' rings, which we make here */
+extern int32_t stem_lo[3], stem_hi[3];
+extern int32_t track_lo, track_hi;
 
 static void sync_rings(void)
 {
@@ -47,16 +35,13 @@ static void sync_rings(void)
     frames = (int32_t)ein->frames;
     int k;
     for (k = 1; k < DSPX_RINGS; k++) { lo[k] = stem_lo[k - 1]; hi[k] = stem_hi[k - 1]; }
-    for (k = 0; k < 1; k++) {                   /* the track's, from the main board */
-        const int32_t nl = ein->lo[k], nh = ein->hi[k];
-        if (nl == lo[k] && nh == hi[k]) continue;
-        if (nh < lo[k] || nl > hi[k] || nl > lo[k] + (int32_t)DSPX_RFRAMES) inv_frames(k, nl, nh);   /* a new range */
-        else { inv_frames(k, nh > hi[k] ? hi[k] : nh, nh); inv_frames(k, nl, nl < lo[k] ? lo[k] : nl); }
-        lo[k] = nl; hi[k] = nh;
-    }
+    lo[0] = track_lo; hi[0] = track_hi;
 }
 
-static inline uint32_t ring_word(int k, int32_t f) { return ((const uint32_t *)DSPX_RING_AT(k))[(uint32_t)f & (DSPX_RFRAMES - 1)]; }
+static inline uint32_t ring_word(int k, int32_t f)
+{
+    return k ? ((const uint32_t *)DSPX_RING_AT(k))[(uint32_t)f & (DSPX_RFRAMES - 1)] : ((const uint32_t *)DSPX_TRACK)[(uint32_t)f & (DSPX_TFRAMES - 1)];
+}
 static inline int held(int k, int32_t f) { return f >= lo[k] && f < hi[k]; }
 
 /* The mix at frame f: a*track + sum c[s]*stem[s] over the stems in `mask`;

@@ -69,3 +69,25 @@ phase (k + rem / track_rate, rem += mid_rate a frame) instead of a double
 product, into DSPX_RING_AT(1 + role); the job's t_next tells the SH-4 how
 far, which becomes StemStream's window. The full-mix role (alignment)
 still reads back as before.
+
+## Stage 3: the track decoded on the DSP
+
+The SH-4 keeps the MP3's frame index, seeks and the file reads, and sends
+whole frames (up to 48, with a frame's worth of bytes past the last: the
+decoder looks past a frame) as a job to dsp/stems/track.c, which decodes
+them with the same decoder (backspin-dj/mpeg-decoders) into a 32 MB track
+ring at 0xC2000000 (2^23 frames: engine.cpp's 3-minute window) and hands
+back a peak a 128 frames for the waveform. A WAV goes the same way as
+16-bit PCM jobs. The job says how many frames to drop (a seek's pre-roll)
+and keep, so the SH-4 knows the window without the samples. The DSP writes
+the frames back to SDRAM after each job, so the SH-4 can read some back
+(stem alignment: TrackStream::get through TrackOffload::read).
+
+Emulator: test_audio bit-exact (the WAV through PCM jobs); the stems align
+to the DSP's MP3 decode at the same +1137 frames, correlation 0.9999, as
+to the SH-4's. Deck, playing with three stems and AES67: SH-4 30-32 %, DSP
+37-41 %, 30 fps; a needle seek plays on with stems served 100 %.
+
+A trap met on the way: with commandBlock() inlined into engine::service(),
+GCC's SH-4 FPU mode switching left FPSCR.PR set before an fldi1 (illegal
+in double mode): a reset on PLAY. It is kept out of line.

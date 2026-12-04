@@ -49,9 +49,25 @@
 #define MAR_C1  0x01848304u
 
 void render_poll(void);                          /* dsp/stems/render.c */
+int track_poll(void);                            /* dsp/stems/track.c */
+#define MAR_C2  0x01848308u
+#define MAR_C3  0x0184830Cu
 
-void *memset(void *d, int c, uint32_t n) { uint8_t *p = d; while (n--) *p++ = (uint8_t)c; return d; }
-void *memcpy(void *d, const void *s, uint32_t n) { uint8_t *p = d; const uint8_t *q = s; while (n--) *p++ = *q++; return d; }
+/* (Words where both ends allow: the MP3 decoder clears and copies kilobytes a frame.) */
+void *memset(void *d, int c, uint32_t n)
+{
+    uint8_t *p = d;
+    if (!(((uint32_t)p | n) & 3)) { uint32_t *w = d, v = (uint8_t)c * 0x01010101u; n >>= 2; while (n--) *w++ = v; return d; }
+    while (n--) *p++ = (uint8_t)c;
+    return d;
+}
+void *memcpy(void *d, const void *s, uint32_t n)
+{
+    if (!(((uint32_t)d | (uint32_t)s | n) & 3)) { uint32_t *p = d; const uint32_t *q = s; n >>= 2; while (n--) *p++ = *q++; return d; }
+    uint8_t *p = d; const uint8_t *q = s;
+    while (n--) *p++ = *q++;
+    return d;
+}
 void *memmove(void *d, const void *s, uint32_t n)
 {
     uint8_t *p = d; const uint8_t *q = s;
@@ -393,7 +409,8 @@ int main(void)
     REG(ICR) = 0xFFFFFFFFu; REG(ICRH) = 0xFFFFFFFFu;
     for (p = __bss_start; p < __bss_end; p += 4) *(uint32_t *)p = 0;   /* (8-aligned, link.ld) */
     REG(MAR_C0) = 1;                             /* our SDRAM through the caches */
-    REG(MAR_C1) = 1;                             /* and the track and stem rings (render.c invalidates what the main board writes) */
+    REG(MAR_C1) = 1;
+    REG(MAR_C2) = 1; REG(MAR_C3) = 1;            /* the track ring (track.c writes it back for the main board) */                             /* and the track and stem rings (render.c invalidates what the main board writes) */
     __asm__ volatile("mvc .S2 %0, TSCL" : : "b"(0));
 
     struct dspx_hdr *h = (struct dspx_hdr *)DSPX_HDR;
@@ -430,6 +447,7 @@ int main(void)
             ((void (*)(void))DSPX_MONITOR)();    /* it turns the interrupts off */
         }
         busy = stems_poll();
+        busy |= track_poll();
         /* The load meter: cycles on anything but waiting, and the clock,
            published every few ms (a write back of the header's line). */
         h->work += tscl() - t0;

@@ -59,6 +59,7 @@ uint32_t halves() { return word(kCtl + 12); }
 const char *port_speed() { return ""; }
 StemOffload *stem_offload() { return nullptr; }
 int load_pct() { return -1; }
+TrackOffload *track_offload() { return nullptr; }
 bool render_engine() { return false; }
 int render_room() { return 0; }
 void render(void *) {}

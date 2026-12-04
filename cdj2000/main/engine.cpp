@@ -142,6 +142,7 @@ bool load(int i)
     stemsWas = -1;
     for (bool &on : d.stemOn) on = true;
     for (bool &on : d.stemHeard) on = true;
+    stream.setOffload(dsp::track_offload());     // the XDJ's DSP decodes it, if it runs our render engine
     if (!stream.open(t.audio.c_str())) return false;
     if (t.id) {                                  // OverCue-prepared stems on the stick (CDJMODS/)
         stems::Entry e;
@@ -267,70 +268,24 @@ bool fetch(size_t frame, int16_t *lr, size_t n, double t)
 }
 
 // ---- the audio engine on the DSP (dsp::render_engine(); docs/xdj-dsp-engine.md)
-// The DSP renders each block from rings of the track and the stems we keep
-// filled around the playhead; we send a command per block and move the
-// playhead by the same arithmetic as the render functions below, without
-// the samples.
+// The DSP decodes the track (TrackOffload) and the stems into rings of its
+// own and renders each block from them; we send a command per block and
+// move the playhead by the same arithmetic as the render functions below,
+// without the samples.
 float speed();
-int32_t ringLo[DSPX_RINGS], ringHi[DSPX_RINGS];   // what each of the DSP's rings holds
-uint32_t ringGen = ~0u;                            // the track they hold (generation)
 uint32_t dspHits0, dspMisses0;                     // the DSP's stem counts at the last summary
-
-// One ring towards [wantLo, wantHi) around the playhead p, from `get`, in
-// chunks; `urgent` frames past p first, whatever the budget.
-template <typename Get>
-bool keepRing(int k, int32_t p, int32_t wantLo, int32_t wantHi, int32_t urgent, int &budget, Get get)
-{
-    constexpr int32_t kChunk = 4096, kMax = static_cast<int32_t>(DSPX_RFRAMES) - 2 * kChunk;
-    static int16_t buf[2 * kChunk];
-    int32_t &lo = ringLo[k], &hi = ringHi[k];
-    bool changed = false;
-    if (p < lo || p > hi) { lo = hi = p; changed = true; }      // a jump out of it: start again at the playhead
-    while (hi < wantHi && (budget > 0 || hi < p + urgent)) {
-        int32_t n = wantHi - hi < kChunk ? wantHi - hi : kChunk;
-        while (n > 0 && !get(hi, buf, n)) n = n > 256 ? n / 4 : 0;  // as far as it's there
-        if (n <= 0) break;
-        dsp::ring_write(k, hi, buf, n);
-        hi += n; budget--; changed = true;
-        if (hi - lo > kMax) lo = hi - kMax;
-    }
-    while (lo > wantLo && budget > 0 && hi - lo + kChunk <= kMax) {
-        int32_t n = lo - wantLo < kChunk ? lo - wantLo : kChunk;
-        if (!get(lo - n, buf, n)) break;
-        dsp::ring_write(k, lo - n, buf, n);
-        lo -= n; budget--; changed = true;
-    }
-    if (changed) dsp::ring_publish(k, lo, hi);
-    return changed;
-}
-
-void keepRings()
-{
-    if (ringGen != generation) {                   // a new track: empty rings
-        ringGen = generation;
-        for (int k = 0; k < DSPX_RINGS; k++) { ringLo[k] = ringHi[k] = 0; dsp::ring_publish(k, 0, 0); }
-        dsp::track_frames(static_cast<uint32_t>(stream.frames()));
-    }
-    const int32_t total = static_cast<int32_t>(stream.frames()), r = static_cast<int32_t>(rate());
-    const int32_t p = static_cast<int32_t>(d.pos);
-    auto clampf = [total](int32_t f) { return f < 0 ? 0 : f > total ? total : f; };
-    int budget = 3;                                // chunks (16 KB) a pass, past the urgent half second
-    keepRing(0, p, clampf(p - 6 * r), clampf(p + 10 * r), r / 2, budget,
-             [](int32_t at, int16_t *lr, int32_t n) { return stream.get(static_cast<size_t>(at), lr, static_cast<size_t>(n)); });
-    // The stems the DSP makes into its rings itself (StemOffload::direct).
-}
 
 bool held(int32_t a, int32_t b)                    // the track's ring holds [a, b) (clamped to the track)
 {
     const int32_t total = static_cast<int32_t>(stream.frames());
     if (a < 0) a = 0;
     if (b > total) b = total;
-    return a >= ringLo[0] && b <= ringHi[0];
+    return static_cast<size_t>(a) >= stream.windowStart() && static_cast<size_t>(b) <= stream.windowEnd();   // decoded there (TrackOffload)
 }
 
 // The next block's command, the playhead moved past it. False: nothing to
 // render (paused, or the track not in the DSP's ring yet).
-bool commandBlock(dspx_cmd &c)
+__attribute__((noinline)) bool commandBlock(dspx_cmd &c)   // (inlined into service(), GCC left the FPU in double mode for an fldi1: an illegal instruction)
 {
     c = dspx_cmd{};
     c.a0 = static_cast<float>(a0); c.a1 = static_cast<float>(a1);
@@ -923,7 +878,6 @@ void service()
     static int16_t out[2 * kBlock];
     const int64_t r0 = tmu_us64();
     if (dsp::render_engine() && d.loaded) {       // the DSP renders: a command a block
-        keepRings();
         while (dsp::render_room() >= kBlock) {
             dspx_cmd c;
             if (!commandBlock(c)) break;

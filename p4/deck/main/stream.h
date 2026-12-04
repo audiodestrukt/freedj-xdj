@@ -10,8 +10,27 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// Something that decodes the track in our place, into a ring of its own
+// (the XDJ's DSP: cdj2000/main/dsp_c6747.cpp, dsp/stems/track.c). A job at
+// a time: the file's bytes (whole MP3 frames, or 16-bit PCM) in, frames
+// [first, first + count) of the track out, and a peak a kPeakFrames back.
+struct TrackOffload {
+    enum { kReset = 1, kMp3 = 2, kPcm = 4, kMono = 8 };
+    static constexpr uint32_t kInBytes = 65536, kMaxFrames = 48;
+    virtual void write(const void* p, uint32_t n) = 0;          // the job's bytes (from 0)
+    virtual void post(uint32_t flags, const uint32_t* offs, uint32_t nfr, uint32_t len, uint32_t skip,
+                      size_t first, uint32_t count, uint32_t spf) = 0;
+    virtual int poll() = 0;                                      // 1 done, 0 not yet, -1 failed
+    virtual void peaks(uint8_t* out, uint32_t bins) = 0;         // the last job's, from bin first / kPeakFrames
+    virtual bool read(size_t frame, int16_t* lr, size_t n) const = 0;   // decoded frames back
+    virtual void length(size_t frames) = 0;                      // the track's length, as it firms up
+};
+
 class TrackStream {
 public:
+    // Decoded elsewhere (before open()); null: here.
+    void setOffload(TrackOffload* o) { off_ = o; }
+    bool offloaded() const { return off_ != nullptr; }
     bool begin(size_t windowBytes);   // allocate the PSRAM window once
 
     // Loader-task side.
@@ -57,12 +76,20 @@ public:
         virtual bool pending() const { return false; }
         // Work to do with spare time (an MP3's index walk); true if it did some.
         virtual bool background() { return false; }
+        // A job for an offload from where the source is (track frame
+        // `first`), up to about `n` frames: the frames it will make, or -1
+        // if there is nothing to send (pending(), or the end).
+        virtual long offload(TrackOffload* o, size_t first, size_t n, bool reset);
         uint16_t channels = 2;
         uint32_t rate = 0;
         size_t   frames = 0;
     };
 
 private:
+    bool serviceOff();
+    TrackOffload* off_ = nullptr;
+    bool oreset_ = true, inflight_ = false;
+    size_t jobFirst_ = 0, jobCount_ = 0;
     int16_t* ring_ = nullptr;         // interleaved stereo, cap_ frames
     size_t   cap_ = 0;
     Source*  src_ = nullptr;
