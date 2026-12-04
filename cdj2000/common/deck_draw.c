@@ -332,16 +332,20 @@ static void draw_wave(uint32_t pos)
 static void overview_in(uint32_t pos, int X0, int X1, int Y0, int Y1, uint16_t bg, uint16_t head, int mark)
 {
     const int W = X1 - X0, mid = (Y0 + Y1) / 2, half = (Y1 - Y0) / 2 - 1;
-    fill(X0, Y0, X1, Y1, bg);
-    if (!dd_tr->length_ms || !dd_tr->peaks) return;
+    if (!dd_tr->length_ms || !dd_tr->peaks) { fill(X0, Y0, X1, Y1, bg); return; }
     const uint32_t total = dd_tr->peaks < dd_peaks_max ? dd_tr->peaks : dd_peaks_max;
     const int here = (int)((uint64_t)pos * W / dd_tr->length_ms);
+    /* Each column whole, ground and bar together: never cleared first, so a
+     * strip redrawn while it is on screen (a flip not yet taken) shows no
+     * blank band, only the old columns turning into the new. */
     for (int x = 0; x < W; x++) {
         const uint32_t a = (uint32_t)((uint64_t)x * total / W), b = (uint32_t)((uint64_t)(x + 1) * total / W);
         unsigned v = 0;
         for (uint32_t i = a; i < b; i += 4) if (dd_peaks[i] > v) v = dd_peaks[i];      /* every 4th: fast enough, close enough */
         const int h = (int)(v * half / 255);
+        fill(X0 + x, Y0, X0 + x + 1, mid - h, bg);
         fill(X0 + x, mid - h, X0 + x + 1, mid + h + 1, x < here ? C_PLAYED : C_WAVE);
+        fill(X0 + x, mid + h + 1, X0 + x + 1, Y1, bg);
     }
     const int cx = (int)((uint64_t)dd_st->cue_ms * W / dd_tr->length_ms);
     fill(X0 + cx, Y0, X0 + cx + 1, Y1, C_CUE);
@@ -703,8 +707,13 @@ static void xd_overview(const dd_xdj *x, uint32_t pos, int have_track)
     /* Its strip only, y 401..454: the info row ends at 400 and NEEDLE SEARCH
      * starts at 455. (Clearing into them made the two buffers differ there,
      * and the screen flicker as they alternated.) */
-    fill(o.x0 - 6, o.y0 - 5, o.x1 + 6, o.y1 + 7, X_BG);
-    if (!have_track) return;
+    if (!have_track) { fill(o.x0 - 6, o.y0 - 5, o.x1 + 6, o.y1 + 7, X_BG); return; }
+    /* The margins round it (the playhead's overhang, the cue triangles);
+     * the strip itself paints every pixel (overview_in). */
+    fill(o.x0 - 6, o.y0 - 5, o.x1 + 6, o.y0, X_BG);
+    fill(o.x0 - 6, o.y1, o.x1 + 6, o.y1 + 7, X_BG);
+    fill(o.x0 - 6, o.y0, o.x0, o.y1, X_BG);
+    fill(o.x1, o.y0, o.x1 + 6, o.y1, X_BG);
     overview_in(pos, o.x0, o.x1, o.y0, o.y1, X_BG, X_RED, 3);
     /* memory cues: orange triangles under it; hot cues: green, over it */
     for (int i = 0; i < x->mem_n; i++)

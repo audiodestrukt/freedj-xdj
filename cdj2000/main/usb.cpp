@@ -282,7 +282,10 @@ bool scsi(const uint8_t *cdb, int cdb_len, uint8_t *data, uint32_t data_len)
 bool open_stick(uint32_t ms)
 {
     con_printf("usb: before SYSCFG %04x SYSSTS0 %04x DVSTCTR0 %04x\n", r16(SYSCFG), r16(SYSSTS0), r16(DVSTCTR0));
-    r16(SYSCFG) = 0x0461;                       // SCKE | DCFM (host) | DRPD (pull-downs) | USBE ⚠ bits per the R8A66597 layout
+    // SCKE | HSE | DCFM (host) | DRPD (pull-downs) | USBE (the R8A66597 layout).
+    // HSE lets the reset's chirp pick high speed: without it the stick ran
+    // at full speed, 12 Mbit/s, about 1 MB/s read (stock reads it at high).
+    r16(SYSCFG) = 0x04E1;
     r16(INTSTS1) = 0;
     // BCHG tells us when a device comes or goes; SACK / SIGN end a setup
     // stage. Enabled so the real controller latches them (Linux's driver
