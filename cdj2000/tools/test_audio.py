@@ -25,7 +25,7 @@ from test_link import QEMU, MACHINE, IMAGE, BOARD
 # dump at exit (CDJ_HPI_DUMP), with the deck playing.
 XDJ = BOARD == "xdj1000mk2"
 IDLE_FILE, IDLE_ENV = ("build/dsp_c6747.idle", "CDJ_C6747_IDLE") if XDJ else ("build/dsp.idle", "CDJ_C6727_IDLE")
-PP_DSP, L2_BASE = 0x11806000, 0x11800000
+PP_DSP, L2_BASE = 0x11818800, 0x11800000
 
 AUDIO = "/Contents/Tones/440 and 660.wav"
 SECONDS = 45

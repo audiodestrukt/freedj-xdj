@@ -24,7 +24,8 @@ volatile uint32_t &hpid_inc() { return *reinterpret_cast<volatile uint32_t *>(kH
 volatile uint32_t &hpid() { return *reinterpret_cast<volatile uint32_t *>(kHpi + 0xC0000); }
 constexpr uint32_t kHwob = 0x00010001u, kDspint = 0x00020002u;
 
-constexpr uint32_t kBoot = 0x11800000u, kLoad = 0x11802000u, kCtl = 0x11807F00u, kRing = 0x11808000u;
+constexpr uint32_t kBoot = 0x11800000u, kLoad = 0x11818000u, kCtl = 0x11818F00u, kRing = 0x11819000u;
+constexpr uint32_t kInt15Vec = 0x118001E0u, kStockVecMvkh = 0x006002EAu;   // stock's ISTP + 15 * 32; its MVKH 0xC005 (at +8)
 constexpr uint32_t kMagic = 0x314A4446u, kMask = 8191;
 
 uint32_t rd(uint32_t a) { hpia() = a; return hpid(); }
@@ -60,6 +61,13 @@ constexpr int kSinkFrames = (kMask + 1) / 2 - 1;
 bool boot()
 {
     hpic() = kHwob;                             // half-words in order, as the firmware sets it
+    // After a takeover the DSP still runs stock's program; from the boot
+    // ROM (power-on, the emulator) nothing does. Stock's INT15 vector says
+    // which (MVKH 0xC005 of its handler's address at its +8).
+    const bool stock = rd(kInt15Vec + 8) == kStockVecMvkh;
+    // Our program goes where stock leaves L2 unused (dsp/audio_c6747.s):
+    // all of L2 below 0x11818000 is stock's live state, and loading over it
+    // wrecked stock's program and then locked up the host port.
     const uint32_t n = static_cast<uint32_t>(dsp_image_end - dsp_image);
     hpia() = kLoad;
     for (uint32_t i = 0; i < n; i += 4) {
@@ -67,32 +75,26 @@ bool boot()
         memcpy(&w, dsp_image + i, n - i < 4 ? n - i : 4);
         hpid_inc() = w;
     }
-    wr(kCtl, 0);                                // no stale magic from before a reset
-    wr(kBoot, kLoad);                           // from the boot ROM (power-on, the emulator): start here
-    // After a takeover the DSP is still running stock's program, which
-    // ignores the boot word: it takes DSPINT as its INT15 (INTMUX3 event
-    // 0x22), through its vector table in L2 (ISTP 0x00800000 = 0x11800000,
-    // set at 0xC0051498 in stock 1.45's DSP program). Point INT15's vector
-    // at our entry, so the same DSPINT starts us either way: MVK/MVKH our
-    // entry into B0, B B0, NOP 5 (stock's own vector saves B0 and branches
-    // to its handler at 0xC0051274). Our program sets its own ISTP, IER and
-    // GIE. Resetting the chip from the host port instead hangs MAIN's bus.
-    // ⚠ Bring-up (DSP_REDIRECT=1): on the deck this locks up the host port
-    // (HPIA stops taking writes), and with the automatic DSPINT below it hung
-    // MAIN's bus. Off by default: then a deck plays nothing but runs.
-#if XDJ_DSP_REDIRECT
-    {
-        static const uint32_t vec[8] = {
+    wr(kCtl, 0);                                // no stale magic from before
+    if (!stock) {
+        wr(kBoot, kLoad);                       // the boot ROM starts us here
+    } else {
+        // Stock takes DSPINT as its INT15 (INTMUX3 event 0x22), through its
+        // vector table at ISTP 0x11800000. Point INT15's vector at our entry
+        // (MVK/MVKH into B0, B B0, NOP 5), so DSPINT starts us; we set our
+        // own ISTP, IER and GIE and never go back. Checked on the deck with
+        // host/xdj_dsp.py probe. (Resetting the chip from the host port
+        // hangs MAIN's bus.)
+        const uint32_t vec[8] = {
             0x0000002Au | (kLoad & 0xFFFFu) << 7,   // mvk  .S2 entry, b0
             0x0000006Au | (kLoad >> 16) << 7,       // mvkh .S2 entry, b0
             0x00000362u,                            // b    .S2 b0
             0x00008000u,                            // nop  5
             0, 0, 0, 0,                             // nop
         };
-        hpia() = 0x118001E0u;                   // ISTP + 15 * 32
+        hpia() = kInt15Vec;
         for (uint32_t w : vec) hpid_inc() = w;
     }
-#endif
     hpic() = kHwob | kDspint;
     const int64_t until = tmu_us64() + 500000;
     while (tmu_us64() < until) if (rd(kCtl) == kMagic) return running = true;

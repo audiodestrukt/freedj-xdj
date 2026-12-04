@@ -42,8 +42,7 @@ else ifeq ($(BOARD),xdj1000mk2)
 B       := build-xdj1000mk2
 ARCH    += -DBOARD_XDJ1000MK2
 CFLAGS  += -DBOARD_XDJ1000MK2
-DSP_REDIRECT ?= 0    # 1: bring-up, take the C6747 from stock through its INT15 vector (main/dsp_c6747.cpp)
-CXXFLAGS += -DBOARD_XDJ1000MK2 -DXDJ_DSP_REDIRECT=$(DSP_REDIRECT)
+CXXFLAGS += -DBOARD_XDJ1000MK2
 BOARD_OBJS := $(B)/dsp_c6747.o $(B)/dsp_blob.o $(B)/screen_lcdc.o $(B)/deck_draw.o $(B)/hidshell.o
 # Linked at the cached P1 alias: start.S is entered at P2 (0xA8000800, by
 # the takeover or the emulator), turns the instruction cache on and jumps up.
@@ -82,7 +81,7 @@ build/dsp.bin: dsp/audio.s | build
 # The XDJ-1000MK2's C6747 program, at its L2 load address.
 build/dsp_c6747.bin: dsp/audio_c6747.s | build
 	$(C6X) sh -c "tic6x-elf-as -mlittle-endian -march=c674x dsp/audio_c6747.s -o build/dsp_c6747.o && \
-	  tic6x-elf-ld -EL -Ttext 0x11802000 -e _start build/dsp_c6747.o -o build/dsp_c6747.elf && \
+	  tic6x-elf-ld -EL -Ttext 0x11818000 -e _start build/dsp_c6747.o -o build/dsp_c6747.elf && \
 	  tic6x-elf-objcopy -O binary build/dsp_c6747.elf build/dsp_c6747.bin && \
 	  tic6x-elf-nm build/dsp_c6747.elf | awk '\$$3 == \"loop\" { print \"0x\" \$$1 }' > build/dsp_c6747.idle"
 ifeq ($(BOARD),cdj2000)

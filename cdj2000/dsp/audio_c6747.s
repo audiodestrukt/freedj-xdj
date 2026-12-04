@@ -13,14 +13,19 @@
 ; count says which one is free.  The EDMA's interrupt (INT8) is enabled with
 ; a handler that only returns, as on the C6727.
 ;
-; Memory (L2; the main board loads us through the host port and starts us
-; at the boot word, 0x11800000):
-;   0x11802000  this program: its interrupt vectors first (ISTP), entered at the
+; Memory: the part of L2 stock's DSP program leaves unused (0x11818000 to
+; 0x11821000: on the deck it holds power-on garbage, stock zeroing what it
+; uses on either side), so that we can be loaded with stock's still running
+; (after a takeover) and take the DSP from it. The main board loads us
+; through the host port and starts us at the boot word (0x11800000, from the
+; boot ROM: the emulator) or through stock's INT15 vector (the deck: see
+; main/dsp_c6747.cpp).
+;   0x11818000  this program: its interrupt vectors first (ISTP), entered at the
 ;               reset vector, which jumps to _start
-;   0x11806000  ping-pong buffer for McASP1: half 0, then half 1 at +0x80
-;   0x11807F00  control: +0 magic 'FDJ1' once running, +4 write index (main
+;   0x11818800  ping-pong buffer for McASP1: half 0, then half 1 at +0x80
+;   0x11818F00  control: +0 magic 'FDJ1' once running, +4 write index (main
 ;               board), +8 read index (ours), +12 halves played
-;   0x11808000  the ring: 8192 words, 4096 frames (93 ms)
+;   0x11819000  the ring: 8192 words, 4096 frames (93 ms), to 0x11821000
 ;
 ; Register addresses are TI's for the C6747 (SPRS377, SPRUGP9 for the
 ; EDMA3, SPRUFM1 for the McASP).
@@ -39,9 +44,9 @@
         .equ    OPT, 0x00103000         ; TCINTEN, TCC 3, A-synchronised
         .equ    ABCNT, 0x00200004       ; BCNT 32 words, ACNT 4 bytes
         .equ    LINKRLD, 0x00200000     ; BCNTRLD 32 (the LINK field is or-ed in)
-        .equ    PP, 0x11806000
-        .equ    CTL, 0x11807F00
-        .equ    RING, 0x11808000
+        .equ    PP, 0x11818800
+        .equ    CTL, 0x11818F00
+        .equ    RING, 0x11819000
 
         .text
         .global _start
