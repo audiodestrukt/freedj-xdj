@@ -125,7 +125,7 @@ void reply_head(Writer &w, uint32_t xid, uint32_t stat)
 // One reading position kept between READs, so a file read from the front
 // doesn't walk its cluster chain from the start for every 32 KB.
 fat::File cursor{};
-uint32_t stat_reads, stat_bytes, stat_read_us;      // since the last summary
+uint32_t stat_reads, stat_bytes, stat_read_us, stat_stale;      // since the last summary
 bool cursor_ok;
 
 int nfs_call(uint32_t proc, Reader &r, Writer &w)
@@ -258,7 +258,7 @@ void serve(int sock)
 // Each turn answers what waits, and what arrives meanwhile, for up to
 // kBudgetUs: one request a turn was one 8 KB READ a main-loop pass (~20 ms
 // on the deck, the screen's), 0.4 MB/s however fast the stick.
-constexpr uint32_t kBudgetUs = 6000;
+constexpr uint32_t kBudgetUs = 6000, kStaleUs = 300000;
 
 void task(void *)
 {
@@ -268,14 +268,18 @@ void task(void *)
             last = tmu_us();
             const uint32_t d = udp_drops();
             if (stat_reads)
-                con_printf("nfsd: %u READs, %u KB in 5 s; stick %u ms; %u datagrams dropped\n",
-                           stat_reads, stat_bytes >> 10, stat_read_us / 1000, d - drops);
-            drops = d; stat_reads = stat_bytes = stat_read_us = 0;
+                con_printf("nfsd: %u READs, %u KB in 5 s; stick %u ms; %u datagrams dropped, %u stale\n",
+                           stat_reads, stat_bytes >> 10, stat_read_us / 1000, d - drops, stat_stale);
+            drops = d; stat_reads = stat_bytes = stat_read_us = stat_stale = 0;
         }
         const uint32_t t0 = tmu_us();
         bool polled = false;
         while (tmu_us() - t0 < kBudgetUs) {
             if (udp_ready(pm_sock)) { serve(pm_sock); polled = false; continue; }
+            // A request that has waited past kStaleUs has been sent again
+            // (freedj-3000 resends after 400 ms, as a new xid): reading the
+            // stick for it would only delay the copy the client waits for.
+            if (udp_ready(rpc_sock) && udp_age_us(rpc_sock) > kStaleUs) { udp_recv(rpc_sock, in, sizeof in, nullptr, nullptr); stat_stale++; continue; }
             if (udp_ready(rpc_sock)) { serve(rpc_sock); polled = false; continue; }
             if (polled) break;                        // nothing came in since the last look
             net_poll();

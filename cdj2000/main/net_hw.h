@@ -19,6 +19,7 @@ int  udp_send(int s, uint32_t ip, uint16_t port, const void *data, int len);
 int  udp_recv(int s, void *buf, int max, uint32_t *ip, uint16_t *port);  // -1 when nothing waits
 uint32_t udp_drops(void);             // datagrams dropped on a full socket queue, so far
 int  udp_ready(int s);                  // a datagram waits
+uint32_t udp_age_us(int s);           // how long the oldest waiting datagram has waited (0: none)
 
 // TCP: listening ports and their connections, by index.  Host byte order.
 int  tcp_listen(uint16_t port);         // 0 on success

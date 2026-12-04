@@ -94,7 +94,7 @@ uint16_t csum(const uint8_t *p, int n, uint32_t sum = 0)
 // WINDOW); a shorter queue dropped most of them, and each drop cost the
 // client a timeout.
 constexpr int kSockets = 6, kQueue = 40, kDgram = 1200, kMaxUdp = 33 * 1024;
-struct Dgram { uint32_t ip; uint16_t port; uint16_t len; uint8_t data[kDgram]; };
+struct Dgram { uint32_t ip; uint32_t t_us; uint16_t port; uint16_t len; uint8_t data[kDgram]; };
 struct Sock { bool open; uint16_t port; Dgram q[kQueue]; int head, count; };
 Sock socks[kSockets];
 uint32_t udp_dropped;                               // datagrams a full queue turned away
@@ -110,6 +110,7 @@ void udp_in(const uint8_t *ip, const uint8_t *u, int ulen)
         if (s.count == kQueue) { udp_dropped++; return; }  // full: drop, as a socket would
         Dgram &d = s.q[(s.head + s.count) % kQueue];
         d.ip = ld32(ip + 12);
+        d.t_us = tmu_us();
         memcpy(&d.port, u, 2);
         d.len = static_cast<uint16_t>(n > kDgram ? kDgram : n);
         memcpy(d.data, u + 8, d.len);
@@ -678,6 +679,11 @@ extern "C" void tcp_close(int i)
 }
 
 extern "C" uint32_t udp_drops(void) { return udp_dropped; }
+extern "C" uint32_t udp_age_us(int s)
+{
+    return s >= 0 && s < kSockets && socks[s].count ? tmu_us() - socks[s].q[socks[s].head].t_us : 0;
+}
+
 extern "C" int udp_ready(int s) { return s >= 0 && s < kSockets && socks[s].count > 0; }
 
 // freedj-esp's net:: (p4/deck/main/net.h) on this stack.
