@@ -46,6 +46,9 @@
 #define L2IBAR  0x01844018u
 #define L2IWC   0x0184401Cu
 #define MAR_C0  0x01848300u
+#define MAR_C1  0x01848304u
+
+void render_poll(void);                          /* dsp/stems/render.c */
 
 void *memset(void *d, int c, uint32_t n) { uint8_t *p = d; while (n--) *p++ = (uint8_t)c; return d; }
 void *memcpy(void *d, const void *s, uint32_t n) { uint8_t *p = d; const uint8_t *q = s; while (n--) *p++ = *q++; return d; }
@@ -302,6 +305,7 @@ int main(void)
     REG(ICR) = 0xFFFFFFFFu; REG(ICRH) = 0xFFFFFFFFu;
     for (p = __bss_start; p < __bss_end; p += 4) *(uint32_t *)p = 0;   /* (8-aligned, link.ld) */
     REG(MAR_C0) = 1;                             /* our SDRAM through the caches */
+    REG(MAR_C1) = 1;                             /* and the track and stem rings (render.c invalidates what the main board writes) */
     __asm__ volatile("mvc .S2 %0, TSCL" : : "b"(0));
 
     struct dspx_hdr *h = (struct dspx_hdr *)DSPX_HDR;
@@ -324,6 +328,7 @@ int main(void)
         if (!busy && ctl[3] != seen) { seen = ctl[3]; wait_half(); }
         const uint32_t t0 = tscl();
         audio_poll();
+        render_poll();
         if (ctl[4] == 0x504F5453u) {             /* 'STOP': back to the monitor */
             REG(EECR) = 8;
             /* Our dirty cache lines out now, while SDRAM still holds us: the

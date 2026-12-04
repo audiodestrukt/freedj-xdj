@@ -55,3 +55,55 @@ struct dspx_job {
     uint32_t pad[5];
     uint8_t  streaminfo[36];            /* the role's STREAMINFO body (34 bytes) */
 };
+
+/* ---- the audio engine (docs/xdj-dsp-engine.md) ----------------------------
+ * The main board sends a render command per 256-frame block instead of
+ * PCM; we render it (varispeed, scratch or key lock, the stems mixed in)
+ * into the PCM ring (DSPX_RING) the DAC is fed from. The track and the
+ * stems sit in rings here, indexed by track frame (slot = frame & mask),
+ * uploaded by the main board; it publishes the range each holds, after the
+ * frames (we invalidate what changed before reading). What the main board
+ * writes and what we write are on separate cache lines: a write-back of a
+ * line of ours never carries a stale copy of its words over them. */
+#define DSPX_VERSION    2u                              /* in dspx_eng_out.version: render commands */
+#define DSPX_ENG_IN     (DSPX_SHARED + 0x400u)          /* struct dspx_eng_in: the main board writes */
+#define DSPX_ENG_OUT    (DSPX_SHARED + 0x480u)          /* struct dspx_eng_out: we write */
+#define DSPX_CMDS       0xC0A00000u                     /* DSPX_NCMD x 128 bytes */
+#define DSPX_NCMD       64u
+#define DSPX_CMD(i)     (DSPX_CMDS + 128u * ((i) & (DSPX_NCMD - 1)))
+#define DSPX_RFRAMES    (1u << 20)                      /* frames a ring holds (23.8 s at 44.1 kHz) */
+#define DSPX_RINGS      4                               /* 0 the track, 1-3 the stems (drums, vocal, harmonics) */
+#define DSPX_RING_AT(k) (0xC1000000u + 0x400000u * (k)) /* stereo int16 frames, L in the low half */
+#define DSPX_BLOCK      256u                            /* frames a command renders */
+
+enum { DSPX_M_SILENCE = 0, DSPX_M_PITCH = 1, DSPX_M_SCRATCH = 2, DSPX_M_KEYLOCK = 3 };
+enum { DSPX_C_KLSYNC = 1, DSPX_C_LOOP = 2, DSPX_C_REVERSE = 4 };
+
+struct dspx_eng_in {
+    uint32_t cmd_w;                     /* commands written (the next goes to DSPX_CMD(cmd_w)) */
+    uint32_t frames;                    /* the track's length */
+    int32_t  lo[DSPX_RINGS], hi[DSPX_RINGS];   /* each ring holds frames [lo, hi) */
+    uint32_t flush_to;                  /* a cue: commands before this one are dropped, and the PCM queued */
+    uint32_t pad[21];
+};
+
+struct dspx_eng_out {
+    uint32_t version;                   /* DSPX_VERSION */
+    uint32_t cmd_r;                     /* commands rendered */
+    uint32_t hits, misses;              /* stem reads served / missed (the original played) */
+    double   kl_pos;                    /* key lock's input cursor after the last command */
+    int32_t  kl_held;                   /* frames key lock holds (input and output), for sync */
+    uint32_t render_cycles;             /* TSCL spent rendering (the console) */
+    uint32_t pad[24];
+};
+
+struct dspx_cmd {
+    uint32_t seq, mode, flags, mask;    /* mask: the stems the mix takes */
+    double   pos, step;                 /* the block's first frame; frames per output frame */
+    double   loop_start, loop_end;      /* DSPX_C_LOOP */
+    double   target;                    /* scratch: where the playhead chases to */
+    float    speed;                     /* key lock */
+    float    a0, a1, c0[3], c1[3];      /* the mix at the block's start and end: a*track + sum c*stem */
+    float    chase, max_speed;          /* scratch */
+    uint32_t pad[3];
+};

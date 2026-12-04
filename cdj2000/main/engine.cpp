@@ -16,6 +16,7 @@
 #include "rekordbox.h"
 #include "prolink.h"
 #include "dsp.h"
+#include "../dsp/stems/shared.h"   // the DSP render engine's commands
 namespace stems { struct BgRead; }
 stems::BgRead *files_bg_read();   // main/files.cpp
 #include "tmu.h"
@@ -98,6 +99,7 @@ int stemsWas = -1;               // stems.state() last reported
 wsola::Wsola ws;
 rekordbox::Grid grid;
 double wsolaLag;
+bool klSync = true;              // the DSP's key lock starts again from the playhead (a seek, a mode change)
 
 double rate() { return stream.sampleRate() ? stream.sampleRate() : kRate; }
 double beatOf(double frame) { return grid.beatAt(frame * 1000.0 / rate()); }
@@ -109,7 +111,7 @@ void seek(double frame)
     if (frame < 0) frame = 0;
     d.pos = frame;
     stream.setPlayhead(static_cast<size_t>(frame));
-    ws.reset();
+    ws.reset(); klSync = true;
     dsp::flush();                                // heard at once, not after the ring
 }
 
@@ -262,6 +264,138 @@ bool fetch(size_t frame, int16_t *lr, size_t n, double t)
         lr[2 * i + ch] = static_cast<int16_t>(v > 32767.0 ? 32767.0 : v < -32768.0 ? -32768.0 : v);
     }
     return true;
+}
+
+// ---- the audio engine on the DSP (dsp::render_engine(); docs/xdj-dsp-engine.md)
+// The DSP renders each block from rings of the track and the stems we keep
+// filled around the playhead; we send a command per block and move the
+// playhead by the same arithmetic as the render functions below, without
+// the samples.
+float speed();
+int32_t ringLo[DSPX_RINGS], ringHi[DSPX_RINGS];   // what each of the DSP's rings holds
+uint32_t ringGen = ~0u;                            // the track they hold (generation)
+uint32_t dspHits0, dspMisses0;                     // the DSP's stem counts at the last summary
+
+// One ring towards [wantLo, wantHi) around the playhead p, from `get`, in
+// chunks; `urgent` frames past p first, whatever the budget.
+template <typename Get>
+bool keepRing(int k, int32_t p, int32_t wantLo, int32_t wantHi, int32_t urgent, int &budget, Get get)
+{
+    constexpr int32_t kChunk = 4096, kMax = static_cast<int32_t>(DSPX_RFRAMES) - 2 * kChunk;
+    static int16_t buf[2 * kChunk];
+    int32_t &lo = ringLo[k], &hi = ringHi[k];
+    bool changed = false;
+    if (p < lo || p > hi) { lo = hi = p; changed = true; }      // a jump out of it: start again at the playhead
+    while (hi < wantHi && (budget > 0 || hi < p + urgent)) {
+        int32_t n = wantHi - hi < kChunk ? wantHi - hi : kChunk;
+        while (n > 0 && !get(hi, buf, n)) n = n > 256 ? n / 4 : 0;  // as far as it's there
+        if (n <= 0) break;
+        dsp::ring_write(k, hi, buf, n);
+        hi += n; budget--; changed = true;
+        if (hi - lo > kMax) lo = hi - kMax;
+    }
+    while (lo > wantLo && budget > 0 && hi - lo + kChunk <= kMax) {
+        int32_t n = lo - wantLo < kChunk ? lo - wantLo : kChunk;
+        if (!get(lo - n, buf, n)) break;
+        dsp::ring_write(k, lo - n, buf, n);
+        lo -= n; budget--; changed = true;
+    }
+    if (changed) dsp::ring_publish(k, lo, hi);
+    return changed;
+}
+
+void keepRings()
+{
+    if (ringGen != generation) {                   // a new track: empty rings
+        ringGen = generation;
+        for (int k = 0; k < DSPX_RINGS; k++) { ringLo[k] = ringHi[k] = 0; dsp::ring_publish(k, 0, 0); }
+        dsp::track_frames(static_cast<uint32_t>(stream.frames()));
+    }
+    const int32_t total = static_cast<int32_t>(stream.frames()), r = static_cast<int32_t>(rate());
+    const int32_t p = static_cast<int32_t>(d.pos);
+    auto clampf = [total](int32_t f) { return f < 0 ? 0 : f > total ? total : f; };
+    int budget = 3;                                // chunks (16 KB) a pass, past the urgent half second
+    keepRing(0, p, clampf(p - 6 * r), clampf(p + 10 * r), r / 2, budget,
+             [](int32_t at, int16_t *lr, int32_t n) { return stream.get(static_cast<size_t>(at), lr, static_cast<size_t>(n)); });
+    // The stems (stage 1: from our ring of them), those the mix may take.
+    if (stems.state() != StemStream::kReady) return;
+    for (int s = 0; s < 3; s++) {
+        int sb = 1;
+        keepRing(1 + s, p, clampf(p - r), clampf(p + 8 * r), 0, sb, [s](int32_t at, int16_t *lr, int32_t n) {
+            static int16_t six[6 * 4096];
+            if (n > 4096 || !stems.get(static_cast<size_t>(at), six, static_cast<size_t>(n), static_cast<uint8_t>(1 << s))) return false;
+            for (int32_t i = 0; i < n; i++) { lr[2 * i] = six[6 * i + 2 * s]; lr[2 * i + 1] = six[6 * i + 2 * s + 1]; }
+            return true;
+        });
+    }
+}
+
+bool held(int32_t a, int32_t b)                    // the track's ring holds [a, b) (clamped to the track)
+{
+    const int32_t total = static_cast<int32_t>(stream.frames());
+    if (a < 0) a = 0;
+    if (b > total) b = total;
+    return a >= ringLo[0] && b <= ringHi[0];
+}
+
+// The next block's command, the playhead moved past it. False: nothing to
+// render (paused, or the track not in the DSP's ring yet).
+bool commandBlock(dspx_cmd &c)
+{
+    c = dspx_cmd{};
+    c.a0 = static_cast<float>(a0); c.a1 = static_cast<float>(a1);
+    for (int s = 0; s < 3; s++) { c.c0[s] = static_cast<float>(c0[s]); c.c1[s] = static_cast<float>(c1[s]); }
+    c.mask = mixMask;
+    if (d.looping) { c.flags |= DSPX_C_LOOP; c.loop_start = d.loopStart; c.loop_end = d.loopEnd; }
+    if (d.reverse) c.flags |= DSPX_C_REVERSE;
+    c.pos = d.pos;
+    const double total = static_cast<double>(stream.frames());
+    if (d.playing && d.keylock && !d.reverse) {
+        const double step = rate() / kRate, sp = speed();
+        const int32_t p = static_cast<int32_t>(d.pos);
+        if (!held(p, p + static_cast<int32_t>(kBlock * sp * step) + 8192)) return false;
+        c.mode = DSPX_M_KEYLOCK; c.step = step; c.speed = static_cast<float>(sp);
+        if (klSync) { c.flags |= DSPX_C_KLSYNC; klSync = false; }
+        d.pos += kBlock * sp * step;
+        if (d.looping && d.pos >= d.loopEnd) d.pos -= d.loopEnd - d.loopStart;
+        if (d.pos + 1 >= total) d.playing = false;
+        return true;
+    }
+    klSync = true;                                 // key lock, when it comes, starts from here
+    if (d.playing) {
+        const double step = (d.reverse ? -1 : 1) * speed() * rate() / kRate;
+        const int32_t p = static_cast<int32_t>(d.pos), span = static_cast<int32_t>(kBlock * fabs(step)) + 2;
+        if (!(d.reverse ? held(p - span, p + 2) : held(p, p + span))) return false;
+        c.mode = DSPX_M_PITCH; c.step = step;
+        for (int i = 0; i < kBlock; i++) {         // renderPitched's playhead
+            if (d.pos < 0) { d.pos = 0; d.playing = false; break; }
+            if (static_cast<size_t>(d.pos) + 1 >= stream.frames()) { d.playing = false; break; }
+            d.pos += step;
+            if (d.looping && !d.reverse && d.pos >= d.loopEnd) d.pos -= d.loopEnd - d.loopStart;
+            else if (d.looping && d.reverse && d.pos < d.loopStart) d.pos += d.loopEnd - d.loopStart;
+        }
+        return true;
+    }
+    if (d.scratching) {
+        const double lo = std::min(d.pos, d.scratchTarget), hi = std::max(d.pos, d.scratchTarget);
+        if (!held(static_cast<int32_t>(lo) - 2, static_cast<int32_t>(hi) + 2)) return false;
+        c.mode = DSPX_M_SCRATCH; c.target = d.scratchTarget;
+        c.chase = static_cast<float>(kScratchChase); c.max_speed = static_cast<float>(kScratchMaxSpeed);
+        bool moving = false;
+        for (int i = 0; i < kBlock; i++) {         // renderScratch's playhead
+            double step = (d.scratchTarget - d.pos) / kScratchChase;
+            if (step > kScratchMaxSpeed) step = kScratchMaxSpeed;
+            if (step < -kScratchMaxSpeed) step = -kScratchMaxSpeed;
+            if (fabs(d.scratchTarget - d.pos) < 0.5) step = 0;
+            if (step != 0) moving = true;
+            if (step == 0) continue;
+            d.pos += step;
+            if (d.pos < 0) d.pos = 0;
+        }
+        if (!moving) { d.scratching = false; return false; }
+        return true;
+    }
+    return false;
 }
 
 // Varispeed: linear interpolation at a fractional step; pitch follows speed.
@@ -648,14 +782,14 @@ void apply(const deck::Event &e)
         if (e.pressed) { d.tempoReset = !d.tempoReset; tempoFromFader(); }
         break;
     case Type::KeyLock:
-        if (e.pressed) { d.keylock = !d.keylock; ws.reset(); }
+        if (e.pressed) { d.keylock = !d.keylock; ws.reset(); klSync = true; }
         break;
     case Type::Reverse:                          // the DIRECTION lever: down = REV
         if (d.loaded) {
             const bool was = d.reverse;
             d.reverse = e.pressed;
             if (was && !d.reverse && d.slip) { seek(d.slipPos); con_printf("deck: slip release to %u ms\n", static_cast<unsigned>(d.slipPos * 1000.0 / rate())); }   // slip: resume where forward play would be
-            else ws.reset();
+            else { ws.reset(); klSync = true; }
         }
         break;
     case Type::Master:                           // take the Pro DJ Link tempo master
@@ -755,7 +889,7 @@ void apply(const deck::Event &e)
             if (d.nudge > kNudgeMax) d.nudge = kNudgeMax;
             if (d.nudge < -kNudgeMax) d.nudge = -kNudgeMax;
         } else if (d.loaded) {
-            if (!d.scratching) { d.scratching = true; d.scratchTarget = d.pos; ws.reset(); }
+            if (!d.scratching) { d.scratching = true; d.scratchTarget = d.pos; ws.reset(); klSync = true; }
             d.scratchTarget += e.delta * kScrubFramesPerCount;
             if (d.scratchTarget < 0) d.scratchTarget = 0;
             if (d.scratchTarget > stream.frames()) d.scratchTarget = stream.frames();
@@ -798,7 +932,34 @@ void service()
     // Feed the DSP first, a block at a time while its ring has room.
     static int16_t out[2 * kBlock];
     const int64_t r0 = tmu_us64();
-    while (d.loaded && dsp::room() >= kBlock) {
+    if (dsp::render_engine() && d.loaded) {       // the DSP renders: a command a block
+        keepRings();
+        while (dsp::render_room() >= kBlock) {
+            dspx_cmd c;
+            if (!commandBlock(c)) break;
+            dsp::render(&c);
+            rampTargets();
+            stream.setPlayhead(static_cast<size_t>(d.pos));
+            if (d.slip && d.playing) {
+                d.slipPos += kBlock * static_cast<double>(speed()) * rate() / kRate;
+                const double fr = static_cast<double>(stream.frames());
+                if (d.slipPos > fr) d.slipPos = fr;
+            }
+            d.nudge *= kNudgeDecay;
+        }
+        dsp::RenderState rs;
+        if (dsp::render_state(rs)) {
+            if (d.keylock) wsolaLag += (rs.kl_held - wsolaLag) * 0.02;
+            stemHits += rs.hits - dspHits0; stemMisses += rs.misses - dspMisses0;
+            dspHits0 = rs.hits; dspMisses0 = rs.misses;
+        }
+        if (aes67::running()) {                    // what the DSP rendered, to the network
+            static int16_t pcm[2 * 4096];
+            const int n = dsp::pcm_read(pcm, 4096);
+            if (n) aes67::tap(pcm, n);
+        }
+    }
+    while (!dsp::render_engine() && d.loaded && dsp::room() >= kBlock) {
         bool ok;
         if (d.playing) ok = d.keylock && !d.reverse ? renderKeylock(speed(), out) : renderPitched(speed(), out);
         else if (d.scratching) { ok = true; if (!renderScratch(out)) { d.scratching = false; break; } }

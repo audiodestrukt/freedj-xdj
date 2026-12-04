@@ -48,6 +48,8 @@ void wr(uint32_t a, uint32_t v) { hpia() = a; hpid() = v; }
 // time, just without sound.
 namespace {
 bool running;
+bool engine_on;                                 // the render engine (render_engine())
+uint32_t cmd_w;                                 // commands written
 struct Sink {
     int q = 0;                                  // frames queued
     uint64_t played = 0;                        // frames taken
@@ -156,9 +158,20 @@ bool boot()
     wr(DSPX_HDR, 0);
     hpia() = DSPX_HDR + 16;
     for (int32_t t : taps) hpid_inc() = static_cast<uint32_t>(t);
+    hpia() = DSPX_ENG_IN;                       // the engine's blocks from zero: no commands, empty rings
+    for (int i = 0; i < 64; i++) hpid_inc() = 0;
+    cmd_w = 0; engine_on = false;
     wr(kMbox + 4, kLoad);                       // go
     const int64_t until = tmu_us64() + 500000;
-    while (tmu_us64() < until) if (rd(kCtl) == kMagic) { measure(); return running = true; }
+    while (tmu_us64() < until) {
+        if (rd(kCtl) != kMagic) continue;
+        // The render engine answers once its first poll has run.
+        while (tmu_us64() < until && rd(DSPX_ENG_OUT) != DSPX_VERSION) {}
+        engine_on = rd(DSPX_ENG_OUT) == DSPX_VERSION;
+        con_printf("dsp: %s\n", engine_on ? "the audio engine runs on the DSP" : "the DSP plays the PCM we send");
+        measure();
+        return running = true;
+    }
     return running = false;
 }
 
@@ -169,11 +182,18 @@ int room()
     return static_cast<int>(((r - w - 1) & kMask) / 2);
 }
 
+// The render engine (render_engine()): commands we have written, the
+// DSP's count of those it rendered.
+namespace {
+int pending() { return static_cast<int>(cmd_w - rd(DSPX_ENG_OUT + offsetof(dspx_eng_out, cmd_r))); }
+}
+
 int queued()
 {
     if (!running) { sink.tick(); return sink.q; }
     const uint32_t w = rd(kCtl + 4), r = rd(kCtl + 8);
-    return static_cast<int>(((w - r) & kMask) / 2);
+    const int pcm = static_cast<int>(((w - r) & kMask) / 2);
+    return engine_on ? pcm + pending() * static_cast<int>(DSPX_BLOCK) : pcm;
 }
 
 void push(const int16_t *lr, int frames)
@@ -189,7 +209,87 @@ void push(const int16_t *lr, int frames)
     wr(kCtl + 4, w);                            // after the samples: the DSP sees them whole
 }
 
-void flush() { if (!running) { sink.q = 0; return; } wr(kCtl + 4, rd(kCtl + 8)); }
+void flush()
+{
+    if (!running) { sink.q = 0; return; }
+    if (engine_on) { wr(DSPX_ENG_IN + offsetof(dspx_eng_in, flush_to), cmd_w); return; }   // the DSP drops them
+    wr(kCtl + 4, rd(kCtl + 8));
+}
+
+static_assert(sizeof(dspx_cmd) <= 128 && offsetof(dspx_cmd, pos) == 16 && offsetof(dspx_cmd, speed) == 56, "the DSP's layout");
+static_assert(sizeof(dspx_eng_in) == 128 && sizeof(dspx_eng_out) == 128 && offsetof(dspx_eng_out, kl_pos) == 16, "the DSP's layout");
+
+bool render_engine() { return engine_on; }
+
+int render_room()
+{
+    if (!engine_on) return 0;
+    const uint32_t w = rd(kCtl + 4), r = rd(kCtl + 8);
+    const int pcm_room = static_cast<int>(((r - w - 1) & kMask) / 2);
+    const int p = pending();
+    if (p >= static_cast<int>(DSPX_NCMD) - 1) return 0;
+    return pcm_room - p * static_cast<int>(DSPX_BLOCK);
+}
+
+void render(void *cmd)
+{
+    dspx_cmd &c = *static_cast<dspx_cmd *>(cmd);
+    c.seq = cmd_w;
+    const uint32_t *w = reinterpret_cast<const uint32_t *>(&c);
+    hpia() = DSPX_CMD(cmd_w);
+    for (size_t i = 0; i < sizeof c / 4; i++) hpid_inc() = w[i];
+    cmd_w++;
+    wr(DSPX_ENG_IN + offsetof(dspx_eng_in, cmd_w), cmd_w);     // after the command: the DSP sees it whole
+}
+
+void ring_write(int k, int32_t first, const int16_t *lr, int n)
+{
+    uint32_t slot = static_cast<uint32_t>(first) & (DSPX_RFRAMES - 1);
+    hpia() = DSPX_RING_AT(k) + 4 * slot;
+    for (int i = 0; i < n; i++) {
+        hpid_inc() = static_cast<uint32_t>(static_cast<uint16_t>(lr[2 * i])) | static_cast<uint32_t>(static_cast<uint16_t>(lr[2 * i + 1])) << 16;
+        if (++slot == DSPX_RFRAMES) { slot = 0; hpia() = DSPX_RING_AT(k); }
+    }
+}
+
+void ring_publish(int k, int32_t lo, int32_t hi)
+{
+    hpia() = DSPX_ENG_IN + offsetof(dspx_eng_in, lo) + 4 * k;
+    hpid() = static_cast<uint32_t>(lo);
+    hpia() = DSPX_ENG_IN + offsetof(dspx_eng_in, hi) + 4 * k;
+    hpid() = static_cast<uint32_t>(hi);
+}
+
+void track_frames(uint32_t n) { if (engine_on) wr(DSPX_ENG_IN + offsetof(dspx_eng_in, frames), n); }
+
+bool render_state(RenderState &st)
+{
+    if (!engine_on) return false;
+    dspx_eng_out o{};
+    uint32_t *w = reinterpret_cast<uint32_t *>(&o);
+    hpia() = DSPX_ENG_OUT;
+    for (size_t i = 0; i < 8; i++) w[i] = hpid_inc();          // up to render_cycles
+    st.kl_pos = o.kl_pos; st.kl_held = o.kl_held; st.hits = o.hits; st.misses = o.misses; st.cycles = o.render_cycles;
+    return true;
+}
+
+int pcm_read(int16_t *lr, int max)
+{
+    static uint32_t at;
+    static bool primed;
+    if (!engine_on) return 0;
+    const uint32_t w = rd(kCtl + 4);
+    if (!primed) { at = w; primed = true; return 0; }
+    int n = static_cast<int>(((w - at) & kMask) / 2);
+    if (n > max) { at = (w - 2 * static_cast<uint32_t>(max)) & kMask; n = max; }
+    hpia() = kRing + 4 * at;
+    for (int i = 0; i < 2 * n; i++) {
+        lr[i] = static_cast<int16_t>(hpid_inc() >> 16);
+        at = (at + 1) & kMask;
+        if (at == 0) hpia() = kRing;
+    }
+    return n;
+}
 
 const char *port_speed()
 {

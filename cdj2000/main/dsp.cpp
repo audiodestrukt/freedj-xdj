@@ -59,4 +59,12 @@ uint32_t halves() { return word(kCtl + 12); }
 const char *port_speed() { return ""; }
 StemOffload *stem_offload() { return nullptr; }
 int load_pct() { return -1; }
+bool render_engine() { return false; }
+int render_room() { return 0; }
+void render(void *) {}
+void ring_write(int, int32_t, const int16_t *, int) {}
+void ring_publish(int, int32_t, int32_t) {}
+void track_frames(uint32_t) {}
+bool render_state(RenderState &) { return false; }
+int pcm_read(int16_t *, int) { return 0; }
 } // namespace dsp
