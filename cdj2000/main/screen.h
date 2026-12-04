@@ -4,4 +4,5 @@
 
 namespace screen {
 void service();         // call every pass: a state ~30 times a second, a track's title and peaks as they come
+void summary(char *line, int len);   // the frame's cost by part, for the console
 } // namespace screen

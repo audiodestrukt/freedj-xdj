@@ -120,7 +120,8 @@ extern "C" int main()
     // The worst pass of each stage in the last 5 s (us): panel, engine,
     // screen, shell, the other tasks (coop_yield).
     uint32_t worst[5] = {}, t_stage = tmu_us();
-    auto stage = [&](int i) { const uint32_t t = tmu_us(); if (t - t_stage > worst[i]) worst[i] = t - t_stage; t_stage = t; };
+    uint32_t sum[6] = {};          // and in all (us): the same, and AES67 (part of the engine's)
+    auto stage = [&](int i) { const uint32_t t = tmu_us(); if (t - t_stage > worst[i]) worst[i] = t - t_stage; sum[i] += t - t_stage; t_stage = t; };
     int64_t meter_at = tmu_us64() + 1000000, waited = 0;   // the load meters (main/meter.h)
     for (;;) {
         if (tmu_us64() >= meter_at) {
@@ -158,7 +159,7 @@ extern "C" int main()
         }
         stage(0);
         engine::service();
-        aes67::service();
+        { const uint32_t a0 = tmu_us(); aes67::service(); sum[5] += tmu_us() - a0; }
         stage(1);
         screen::service();
         stage(2);
@@ -174,11 +175,19 @@ extern "C" int main()
             engine::summary(line, sizeof line);
             con_printf("deck: %s\n", line);
             con_printf("dsp: %u halves sent to the DAC, at %u ms%s\n", dsp::halves(), engine::position_ms(), dsp::port_speed());
+            {
+                char sl[320];
+                screen::summary(sl, sizeof sl);
+                con_printf("screen: %s\n", sl);
+            }
             usb::stats(line, sizeof line);
             con_printf("usb: %s\n", line);
-            con_printf("loop: worst us panel %u engine %u screen %u shell %u tasks %u\n",
-                       worst[0], worst[1], worst[2], worst[3], worst[4]);
+            con_printf("loop: worst us panel %u engine %u screen %u shell %u tasks %u; cpu %d%% dsp %d%%\n",
+                       worst[0], worst[1], worst[2], worst[3], worst[4], meter::cpu_pct, meter::dsp_pct);
+            con_printf("loop: in all ms panel %u engine %u (aes67 %u) screen %u shell %u tasks %u\n", sum[0] / 1000, sum[1] / 1000,
+                       sum[5] / 1000, sum[2] / 1000, sum[3] / 1000, sum[4] / 1000);
             for (uint32_t &w : worst) w = 0;
+            for (uint32_t &w : sum) w = 0;
         }
         // A panel exchange every 10 ms. The other tasks (the network is
         // polled here too) run at least once every pass: when a pass runs

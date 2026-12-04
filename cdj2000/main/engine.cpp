@@ -196,7 +196,8 @@ bool load(int i)
 double a0 = 1, a1 = 1, c0[3], c1[3];
 uint8_t mixMask;                 // the stems this block's mix takes
 uint32_t stemHits, stemMisses;   // reads the stems served / missed (the original played), for the console
-int64_t stemUs, stemMaxUs;       // time spent in stems.service since the last summary line
+int64_t stemUs, stemMaxUs;
+int64_t renderUs, mp3Us;       // the real-time render (speed, key lock, mix, to the DSP) and the MP3 decode, since the last summary       // time spent in stems.service since the last summary line
 size_t stemMade;                 // stem frames made since then
 
 // The stems a mix takes: the one muted, or (two muted) the one left.
@@ -796,6 +797,7 @@ void service()
 
     // Feed the DSP first, a block at a time while its ring has room.
     static int16_t out[2 * kBlock];
+    const int64_t r0 = tmu_us64();
     while (d.loaded && dsp::room() >= kBlock) {
         bool ok;
         if (d.playing) ok = d.keylock && !d.reverse ? renderKeylock(speed(), out) : renderPitched(speed(), out);
@@ -818,6 +820,7 @@ void service()
             wsolaLag += (raw - wsolaLag) * 0.02;
         }
     }
+    renderUs += tmu_us64() - r0;
     // Then decode ahead, for as long as the budget allows.
     // A muted stem has to be made in real time: a longer slice then (the
     // DSP ring holds 85 ms; the loop is ~25 ms with the screen).
@@ -834,7 +837,9 @@ void service()
         stemUs += took;
         if (took > stemMaxUs) stemMaxUs = took;
         stemMade += stems.made - e0;
+        const int64_t m0 = tmu_us64();
         const bool a = urgent && b ? true : stream.service();
+        mp3Us += tmu_us64() - m0;
         if (!a && !b) break;
     }
     if (stems.state() != stemsWas) {
@@ -988,5 +993,9 @@ void summary(char *out, int n)
                  static_cast<unsigned>(stems.usFeed / 1000), static_cast<unsigned>(stems.usPull / 1000), static_cast<unsigned>(stemMaxUs / 1000));
         stemUs = 0; stemMade = 0; stemMaxUs = 0; stems.usFeed = stems.usPull = 0;
     }
+    const size_t k = strlen(out);
+    snprintf(out + k, n - k, "; render %u ms, mp3 %u ms (%.0f s ahead)", static_cast<unsigned>(renderUs / 1000),
+             static_cast<unsigned>(mp3Us / 1000), static_cast<double>(stream.ahead()) / rate());
+    renderUs = mp3Us = 0;
 }
 } // namespace engine

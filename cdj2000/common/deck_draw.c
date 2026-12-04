@@ -831,8 +831,16 @@ static void xd_list(void)
     }
 }
 
+/* Time spent per part of the XDJ frame (us, summed until the caller clears
+ * them), with the clock the caller supplies: none, no timing. */
+uint32_t (*dd_clock)(void);
+uint32_t dd_xprof[DD_XPROF_N];
+static uint32_t xp_t;
+static void xp(int i) { if (dd_clock) { const uint32_t t = dd_clock(); dd_xprof[i] += t - xp_t; xp_t = t; } }
+
 static void draw_xdj(const dd_xdj *x, uint32_t pos)
 {
+    if (dd_clock) xp_t = dd_clock();
     /* Which buffer: a new one is drawn whole, from the ground up. */
     if (dd_fb == xd_bufs[0]) xd_b = 0;
     else if (dd_fb == xd_bufs[1]) xd_b = 1;
@@ -851,14 +859,17 @@ static void draw_xdj(const dd_xdj *x, uint32_t pos)
         xd_sig[xd_b][RG_BAND] = 0;                   /* and the list draws itself next */
         xd_sig[xd_b][RG_STEMS] = 0;
     }
+    xp(0);
     xd_left(x);
     xd_keys(x);
     xd_title(x, have, listing);
     xd_right(dd_mspp < dd_L->ms_per_px);
+    xp(1);
     if (listing) xd_list();
     else {
         xd_phase(x, pos);
         xd_stems(x);
+        xp(2);
         if (have) {
             dd_wx0 = xdj_wave.x0; dd_wx1 = xdj_wave.x1; dd_wy0 = xdj_wave.y0; dd_wy1 = xdj_wave.y1;
             dd_whx = (xdj_wave.x0 + xdj_wave.x1) / 2;
@@ -866,9 +877,13 @@ static void draw_xdj(const dd_xdj *x, uint32_t pos)
             draw_wave(pos);
         } else rfill(xdj_wave, X_BG);
     }
+    xp(3);
     xd_info(x, pos, have);
+    xp(4);
     xd_overview(x, pos, have);
+    xp(5);
     xd_bottom(x);
+    xp(6);
 }
 #endif /* FONT_XDJ */
 

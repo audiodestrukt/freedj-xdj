@@ -31,7 +31,8 @@ constexpr int kOut = 1, kIn = 2;
 uint8_t addr_, ep_out_, ep_in_;
 uint16_t mps0_ = 8, mps_out_ = 64, mps_in_ = 64;
 uint32_t blocks_, block_size_ = 512, tag_ = 1;
-uint32_t stat_us, stat_bytes;                   // data phases since the last stats(): time and bytes
+uint32_t stat_us, stat_bytes;
+const char *scsi_why = "";                     // where the last SCSI command failed, for the console                   // data phases since the last stats(): time and bytes
 
 bool wait(uint32_t reg, uint16_t mask, uint32_t ms)
 {
@@ -326,10 +327,12 @@ bool dma_in(uint8_t *dst, uint32_t len)
 bool csw_ok(uint32_t tag)
 {
     uint8_t csw[13];
-    if (bulk_in(csw, 13) != 13) return false;
+    if (bulk_in(csw, 13) != 13) { scsi_why = "no CSW"; return false; }
     uint32_t sig, ctag;
     memcpy(&sig, csw, 4); memcpy(&ctag, csw + 4, 4);
-    return sig == 0x53425355u && ctag == tag && csw[12] == 0;
+    if (sig != 0x53425355u || ctag != tag) { scsi_why = "CSW out of step"; return false; }
+    if (csw[12]) { scsi_why = "command failed (status 1)"; return false; }
+    return true;
 }
 
 // A read in the background (read_begin / read_poll): the command sent and
@@ -366,7 +369,7 @@ bool scsi(const uint8_t *cdb, int cdb_len, uint8_t *data, uint32_t data_len)
     cbw[12] = data_len ? 0x80 : 0x00;
     cbw[14] = static_cast<uint8_t>(cdb_len);
     memcpy(cbw + 15, cdb, cdb_len);
-    if (!bulk_out(cbw, 31)) return false;
+    if (!bulk_out(cbw, 31)) { scsi_why = "CBW"; return false; }
     // The data phase in pieces bulk_in takes (≤ 1024 bytes; the toggle
     // carries on between them), one command for all of it.
 #if BOARD_XDJ1000MK2
@@ -384,21 +387,31 @@ bool scsi(const uint8_t *cdb, int cdb_len, uint8_t *data, uint32_t data_len)
     const int64_t t0 = tmu_us64();
     for (uint32_t got = 0; got < data_len;) {
         const int k = static_cast<int>(data_len - got > 1024 ? 1024 : data_len - got);
-        if (bulk_in(data + got, k) != k) return false;
+        if (bulk_in(data + got, k) != k) { scsi_why = "data"; return false; }
         got += static_cast<uint32_t>(k);
     }
     stat_us += static_cast<uint32_t>(tmu_us64() - t0); stat_bytes += data_len;
     uint8_t csw[13];
-    if (bulk_in(csw, 13) != 13) return false;
+    if (bulk_in(csw, 13) != 13) { scsi_why = "no CSW"; return false; }
     uint32_t sig, ctag;
     memcpy(&sig, csw, 4); memcpy(&ctag, csw + 4, 4);
-    return sig == 0x53425355u && ctag == tag && csw[12] == 0;
+    if (sig != 0x53425355u || ctag != tag) { scsi_why = "CSW out of step"; return false; }
+    if (csw[12]) { scsi_why = "command failed (status 1)"; return false; }
+    return true;
 }
 } // namespace
 
 bool open_stick(uint32_t ms)
 {
     con_printf("usb: before SYSCFG %04x SYSSTS0 %04x DVSTCTR0 %04x\n", r16(SYSCFG), r16(SYSSTS0), r16(DVSTCTR0));
+#if BOARD_XDJ1000MK2
+    // A program before us (a reload mid-read) may have left the DMA running
+    // and the IN pipe on D0FIFO: a pipe on one FIFO port can't be selected
+    // on another, and every read by the CPU then failed (READ CAPACITY).
+    p32(CHCR0) = 0;
+    r16(D0FIFOSEL) = 0;
+    r16(0x2C) = 0;                              // D1FIFOSEL
+#endif
     // SCKE | HSE | DCFM (host) | DRPD (pull-downs) | USBE (the R8A66597 layout).
     // HSE lets the reset's chirp pick high speed: without it the stick ran
     // at full speed, 12 Mbit/s, about 1 MB/s read (stock reads it at high).
@@ -473,7 +486,18 @@ bool open_stick(uint32_t ms)
     for (int i = 0; i < 10 && !scsi(tur, 6, nullptr, 0); i++) { reset_recovery(); tmu_delay_us(100000); }
     const uint8_t cap_cmd[10] = {0x25};
     uint8_t cap[8];
-    if (!scsi(cap_cmd, 10, cap, 8)) { con_printf("usb: READ CAPACITY failed\n"); return false; }
+    // A stick left mid-command (a reload during a read) may answer with a
+    // pending condition first: REQUEST SENSE clears it, then try again.
+    bool cap_ok = false;
+    for (int i = 0; i < 5 && !(cap_ok = scsi(cap_cmd, 10, cap, 8)); i++) {
+        con_printf("usb: READ CAPACITY failed (%s), sense and retry\n", scsi_why);
+        reset_recovery();
+        const uint8_t rs[6] = {0x03, 0, 0, 0, 18, 0};
+        uint8_t sense[18];
+        if (scsi(rs, 6, sense, 18)) con_printf("usb: sense key %x asc %02x ascq %02x\n", sense[2] & 15, sense[12], sense[13]);
+        tmu_delay_us(100000);
+    }
+    if (!cap_ok) { con_printf("usb: READ CAPACITY failed\n"); return false; }
     blocks_ = (static_cast<uint32_t>(cap[0]) << 24 | cap[1] << 16 | cap[2] << 8 | cap[3]) + 1;
     block_size_ = static_cast<uint32_t>(cap[4]) << 24 | cap[5] << 16 | cap[6] << 8 | cap[7];
     con_printf("usb: stick ready, %u blocks of %u bytes (%u MB)\n", blocks_, block_size_,

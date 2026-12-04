@@ -10,6 +10,7 @@
 #include "tmu.h"
 #include "con.h"
 #include <string.h>
+#include <stdio.h>
 
 namespace screen {
 namespace {
@@ -92,4 +93,5 @@ void service()
         colors_sent += cc.count;
     }
 }
+void summary(char *line, int len) { if (len > 0) snprintf(line, static_cast<size_t>(len), "drawn by the Blackfin"); }
 } // namespace screen

@@ -27,7 +27,7 @@ meters added in 0215acc).
 
 | What | SH-4 time | Notes |
 |---|---|---|
-| Screen redraw | 18.5 ms/frame x 30 fps = **~56 %** | same when paused; 9.5 ms measured for a full redraw in isolation, so roughly half is recoverable |
+| Screen redraw | **wrong**: worst pass x 30 fps; really ~3.5 ms of drawing + a vsync spin (see the correction above) | |
 | Stems: page in from USB + host port both ways | 1037 ms / 5 s = **~21 %** | about half each |
 | Stems: decoded audio into the stem buffers | 389 ms / 5 s = **~8 %** | block copies (this commit series) cut it from frame-at-a-time |
 | MP3 decode, varispeed, key lock, mix | the rest | still on the SH-4 |
@@ -35,6 +35,28 @@ meters added in 0215acc).
 
 DSP (C6747 at 300 MHz): ~0 % idle (it only feeds the DAC), and the stems'
 FLAC decode on top of that while playing.
+
+## Correction and update (2026-12-04): the screen was the vsync spin
+
+The table below overstated the screen. Timing each part of a frame on
+the deck (console `screen:` line) shows the drawing itself is ~3.5 ms a
+frame (waveform 1.7, info row 1.1, overview 0.45): ~10 % at 30 fps. The
+other ~1 s in 5 was a busy wait after every page flip, for the scan line
+to wrap (up to a whole 16.9 ms panel frame), so the next frame wouldn't
+be drawn into the buffer still on screen. Frames are 33 ms apart, so the
+flip has always latched by then: the wait is now a check (skip the pass
+if less than a panel frame has passed since the flip), never a spin.
+Frames are also kept on a fixed 30 fps cadence (they had slipped to 24-25).
+
+MXK - Time Out playing, all three stems on the DSP, AES67 on, steady
+state: **CPU 45-47 % (was 61-71 %), 29.6 fps (was 23-25)**. Per 5 s:
+engine 1.6 s (stems' page and host-port work 1.2, render 0.3, AES67
+0.09), screen 0.5 s, panel 0.17 s, idle 2.6 s. Idle with no track: 6 %
+(was 28 %). Drawing through the operand cache was tried and gained
+nothing (the waveform cost the same), so the framebuffers stay uncached.
+
+What's left is mostly the stems' data over the host port and the
+SH-4-side rate step: the audio engine on the DSP removes both.
 
 ## Update: USB by DMA (c696f15)
 

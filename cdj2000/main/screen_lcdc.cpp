@@ -42,6 +42,35 @@ sl_track tr;
 bool started, have_track;
 int shown;
 int64_t next_frame;
+// A buffer switch latches at the panel's next frame start: until then the
+// other buffer is still on screen, and drawing into it showed old and new
+// frames by turns (the waveform jumping back and forth). We used to spin
+// for the scan line (LDSR bits 24:16) to wrap after every switch -- up to a
+// whole panel frame, ~20 % of the CPU. Now the next frame is only held
+// back until a panel frame period has passed since the switch; at 30 fps
+// it always has.
+uint32_t flipped_at, panel_us = 25000;
+
+// The panel's frame period, once: the time between two wraps of the scan
+// line (25 ms if it doesn't move: the emulator).
+void measure_panel()
+{
+    auto wrap = [](uint32_t limit) {
+        const uint32_t t0 = tmu_us();
+        uint32_t last = reg(LDSR) >> 16 & 0x1FF;
+        while (tmu_us() - t0 < limit) {
+            const uint32_t line = reg(LDSR) >> 16 & 0x1FF;
+            if (line < last) return true;
+            last = line;
+        }
+        return false;
+    };
+    if (!wrap(50000)) return;
+    const uint32_t t0 = tmu_us();
+    if (!wrap(50000)) return;
+    panel_us = tmu_us() - t0;
+    con_printf("screen: panel frame %u us\n", static_cast<unsigned>(panel_us));
+}
 
 void start()
 {
@@ -62,14 +91,38 @@ void start()
     reg(LDCNTR) = reg(LDCNTR) | 3u;
     shown = 0;
     started = true;
+    measure_panel();
+    flipped_at = tmu_us();
     con_printf("screen: LCDC on, %dx%d RGB565\n", W, H);
 }
 } // namespace
 
+// Time per part of a pass (us, summed over the summary's 5 s): the view,
+// the peaks, the frame's parts (dd_xprof), the overlay, the write-back.
+uint32_t prof[6], frames_drawn;
+uint32_t clock_us() { return tmu_us(); }
+
+void summary(char *line, int len)
+{
+    const uint32_t n = frames_drawn ? frames_drawn : 1;
+    snprintf(line, static_cast<size_t>(len),
+             "%u frames, us each: view %u peaks %u state %u; mode %u keys %u phase %u wave %u info %u overview %u bottom %u; overlay %u",
+             static_cast<unsigned>(frames_drawn), static_cast<unsigned>(prof[0] / n), static_cast<unsigned>(prof[1] / n),
+             static_cast<unsigned>(prof[2] / n), static_cast<unsigned>(dd_xprof[0] / n), static_cast<unsigned>(dd_xprof[1] / n),
+             static_cast<unsigned>(dd_xprof[2] / n), static_cast<unsigned>(dd_xprof[3] / n), static_cast<unsigned>(dd_xprof[4] / n),
+             static_cast<unsigned>(dd_xprof[5] / n), static_cast<unsigned>(dd_xprof[6] / n), static_cast<unsigned>(prof[3] / n));
+    for (uint32_t &p : prof) p = 0;
+    for (uint32_t &p : dd_xprof) p = 0;
+    frames_drawn = 0;
+}
+
 void service()
 {
     if (!started) start();
+    dd_clock = clock_us;
+    uint32_t t0 = tmu_us();
     const engine::View v = engine::view();
+    prof[0] += tmu_us() - t0; t0 = tmu_us();
     if (v.loaded && v.generation != generation) {   // a new track: its title, length and grid; its peaks from 0
         tr = track_of(v);
         generation = v.generation;
@@ -82,10 +135,18 @@ void service()
         if (ready > kPeaksMax) ready = kPeaksMax;
         for (; peaks_have < ready; peaks_have++) peaks[peaks_have] = engine::peak(peaks_have);
     }
+    prof[1] += tmu_us() - t0; t0 = tmu_us();
     const int64_t now = tmu_us64();
     if (now < next_frame) return;
-    next_frame = now + 33333;                       // 30 frames a second
+    if (tmu_us() - flipped_at < panel_us + 1000) return;   // the last switch may not have latched yet
+    frames_drawn++;
+    // 30 frames a second, on a fixed cadence: from the last frame's due
+    // time, not from when it was drawn (that lost the loop's lateness every
+    // frame: 24-25 fps). Fallen a whole frame behind, start again from now.
+    next_frame += 33333;
+    if (next_frame < now) next_frame = now + 33333;
     const sl_state st = state_of(v);
+    prof[2] += tmu_us() - t0;
     const int next = shown ^ 1;
     dd_frame f{fbs[next], &dd_xdj1000mk2, &st, &tr, peaks, peaks_have,
                engine::colors_data(), engine::colors_count(), tr.color_per_sec, have_track,
@@ -122,6 +183,7 @@ void service()
         f.browse_sel = engine::browse_sel() - base; f.browse_total = total; f.browse_base = base;
     }
     dd_draw(&f, v.pos_ms);
+    t0 = tmu_us();
     {   // the frame rate, counted over each second, and the load meters
         // (main/meter.h), bottom right: "30 fps  CPU 62%  DSP 14%"
         static uint32_t t0, frames;
@@ -138,23 +200,10 @@ void service()
         }
         dd_overlay(line);
     }
+    prof[3] += tmu_us() - t0;
     reg(next ? LDSA1R_2 : LDSA1R) = bus(fbs[next]);
     reg(LDRCNTR) = next ? 2u : 0u;                  // scan out the one just drawn
     shown = next;
-    // The switch latches at the next frame start: until then the other
-    // buffer is still on screen, and drawing the next frame into it showed
-    // old and new frames by turns (the waveform jumping back and forth once
-    // the cached build drew faster than 60 Hz). Wait for the scan line
-    // (LDSR bits 24:16) to wrap: a new frame, the switch taken. 25 ms at
-    // most (the emulator's line may not move).
-    {
-        const uint32_t t0 = tmu_us();
-        uint32_t last = reg(LDSR) >> 16 & 0x1FF;
-        while (tmu_us() - t0 < 25000) {
-            const uint32_t line = reg(LDSR) >> 16 & 0x1FF;
-            if (line < last) break;
-            last = line;
-        }
-    }
+    flipped_at = tmu_us();
 }
 } // namespace screen
