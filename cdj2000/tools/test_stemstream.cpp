@@ -23,7 +23,7 @@ static double cpu_ms() { return 1000.0 * clock() / CLOCKS_PER_SEC; }
 static double sum_match(TrackStream &ts, StemStream &ss, size_t at, size_t n, double *gain)
 {
     std::vector<int16_t> a(2 * n), s(6 * n);
-    if (!ts.get(at, a.data(), n) || !ss.get(at, s.data(), n)) return -2;
+    if (!ts.get(at, a.data(), n) || !ss.get(at, s.data(), n, 7)) return -2;
     double ab = 0, aa = 0, bb = 0;
     for (size_t i = 0; i < n; i++) for (int c = 0; c < 2; c++) {
         const double x = a[2 * i + c], y = s[6 * i + c] + s[6 * i + 2 + c] + s[6 * i + 4 + c];
@@ -75,7 +75,7 @@ int main(int argc, char **argv)
         ts.setPlayhead(at);
         const double f0 = cpu_ms();
         int16_t probe[6];
-        for (int i = 0; i < 100000 && !(ss.get(at + 3 * ts.sampleRate(), probe, 1) && ts.windowEnd() > at + 4 * ts.sampleRate()); i++) {
+        for (int i = 0; i < 100000 && !(ss.get(at + 3 * ts.sampleRate(), probe, 1, 7) && ts.windowEnd() > at + 4 * ts.sampleRate()); i++) {
             ts.service(); ss.service(ts);
         }
         double gain = 0;
@@ -88,7 +88,7 @@ int main(int argc, char **argv)
         size_t start = at + 3 * ts.sampleRate(), made = 0;
         for (int i = 0; i < 400; i++) { ss.service(ts); }
         int16_t x[6];
-        while (ss.get(start + made + 1, x, 1)) made++;
+        while (ss.get(start + made + 1, x, 1, 7)) made++;
         const double ms = cpu_ms() - g0;
         snprintf(d, sizeof d, "%.1f s of stems in %.0f ms CPU: %.1f%% of real time here", made / double(ts.sampleRate()), ms,
                  100.0 * ms / (1000.0 * made / ts.sampleRate()));

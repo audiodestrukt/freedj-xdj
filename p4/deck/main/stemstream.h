@@ -39,13 +39,9 @@ public:
 
     State state() const { return state_; }
     const char *error() const { return err_.c_str(); }
-    // Stems ready ahead of `frame` (0 if it isn't in the window).
-    size_t ahead(size_t frame) const { return state_ == kReady && frame >= winStart_ && frame < winEnd_ ? winEnd_ - frame : 0; }
-    size_t windowEnd() const { return winEnd_; }
-    // Which stems to make (bit per stem): only the muted ones are needed,
-    // as the original less them. None: no work at all. Adding one starts
-    // the window again at the playhead.
-    void setActive(uint8_t mask) { if (mask & ~active_) restartAt_ = true; active_ = mask; }
+    size_t made = 0;                            // stem frames made (for the console)
+    // Which stems to make (bit per stem). None: no work at all.
+    void setActive(uint8_t mask) { active_ = mask; }
     uint8_t active() const { return active_; }
     // The stems' level against our decode (OverCue's loudness policy puts
     // them lower): original - gain * stem takes a stem out.
@@ -56,8 +52,10 @@ public:
     int32_t offset() const { return offset_; }  // stem = track frame + offset (track frames)
     float match() const { return ncc_; }        // the alignment's correlation
     // Stems for track frames [frame, frame + n): 6 int16 a frame (drums L R,
-    // vocal L R, harmonics L R). False if any isn't in the window.
-    bool get(size_t frame, int16_t *out, size_t n) const;
+    // vocal L R, harmonics L R), of which those in `mask` are good. False if
+    // any of those isn't in its window.
+    bool get(size_t frame, int16_t *out, size_t n, uint8_t mask) const;
+    bool has(uint8_t mask, size_t frame, size_t n) const;   // the same, without the copy
 
     // One role from page to track-rate frames, streaming.
     struct Conv {
@@ -87,6 +85,7 @@ public:
 
 private:
     void restart(size_t at);
+    void restartRole(int r, size_t at);
     bool alignStep(const TrackStream &track);
 
     int16_t *ring_ = nullptr;                   // 6 int16 a frame
@@ -99,10 +98,9 @@ private:
     int32_t offset_ = 0;
     float ncc_ = 0, gain_ = 1;
     uint8_t active_ = 0;
-    bool restartAt_ = false;
-    size_t lead_ = 0;
-    bool checkPages_ = true;                           // where a restart starts, ahead of the playhead
-    size_t winStart_ = 0, winEnd_ = 0;
+    bool checkPages_ = true;
+    size_t lead_[stems::kStems] = {};          // where a restart starts, ahead of the playhead
+    size_t ws_[stems::kStems] = {}, we_[stems::kStems] = {};   // each stem's window: [ws, we)
 
     // Alignment, a step at a time.
     int aPhase_ = 0, aWin_ = 0, aWins_ = 0;

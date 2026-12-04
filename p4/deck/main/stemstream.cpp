@@ -173,7 +173,7 @@ void StemStream::close()
     full_.r.close();
     state_ = kNone;
     active_ = 0;
-    winStart_ = winEnd_ = 0;
+    for (int r = 0; r < stems::kStems; r++) ws_[r] = we_[r] = 0;
     aA_.clear(); aB_.clear(); aA8_.clear(); aB8_.clear();
     aA_.shrink_to_fit(); aB_.shrink_to_fit(); aA8_.shrink_to_fit(); aB8_.shrink_to_fit();
 }
@@ -203,20 +203,33 @@ bool StemStream::open(const char *root, const stems::Entry &e, const TrackStream
     for (double s : at) if (s * trackRate_ > aL_ + 32 && (s + 1.5) * trackRate_ < track.frames()) aAt_[aWins_++] = static_cast<size_t>(s * trackRate_);
     if (!aWins_) { err = "too short to align"; close(); return false; }
     aWin_ = 0; aPhase_ = 0;
-    lead_ = trackRate_ / 2;
+    for (auto &l : lead_) l = trackRate_ / 2;
     state_ = kAligning;
     return true;
 }
 
 void StemStream::restart(size_t at)
 {
-    winStart_ = winEnd_ = at;
-    for (auto &c : conv_) c.reset(static_cast<int64_t>(at), offset_);
+    for (int r = 0; r < stems::kStems; r++) restartRole(r, at);
 }
 
-bool StemStream::get(size_t frame, int16_t *out, size_t n) const
+void StemStream::restartRole(int r, size_t at)
 {
-    if (state_ != kReady || frame < winStart_ || frame + n > winEnd_) return false;
+    ws_[r] = we_[r] = at;
+    conv_[r].reset(static_cast<int64_t>(at), offset_);
+}
+
+bool StemStream::has(uint8_t mask, size_t frame, size_t n) const
+{
+    if (state_ != kReady) return false;
+    for (int r = 0; r < stems::kStems; r++)
+        if ((mask >> r & 1) && (frame < ws_[r] || frame + n > we_[r])) return false;
+    return true;
+}
+
+bool StemStream::get(size_t frame, int16_t *out, size_t n, uint8_t mask) const
+{
+    if (!has(mask, frame, n)) return false;
     for (size_t i = 0; i < n; i++) memcpy(out + 6 * i, ring_ + ((frame + i) % cap_) * 6, 12);
     return true;
 }
@@ -225,56 +238,56 @@ bool StemStream::service(const TrackStream &track)
 {
     if (state_ == kAligning) return alignStep(track);
     if (state_ != kReady || !active_) return false;
-    const size_t ph = track.playhead(), total = track.frames();
-    // Start where the playhead will be once the first stretch is made, not
-    // where it is: starting at the playhead, a deck slower than the music
-    // for the first page never got ahead of it, and started over forever.
-    // A start the playhead passes anyway doubles the lead (up to 8 s).
-    if (restartAt_) { restartAt_ = false; restart(ph + lead_); }
-    const bool waiting = ph < winStart_ && winStart_ - ph <= lead_;          // the window is ahead: fine
-    if (ph < winStart_ && !waiting) restart(ph + lead_);                    // a seek back
-    else if (ph > winEnd_) {                                                // behind the playhead
-        if (winEnd_ > winStart_ && ph - winEnd_ < trackRate_ / 2) { /* close: let it catch up */ }
-        else {
-            if (winEnd_ == winStart_ || ph > winStart_) lead_ = lead_ * 2 > 8 * trackRate_ ? 8 * trackRate_ : lead_ * 2;
-            restart(ph + lead_);
-        }
-    }
-    size_t target = ph + cap_ * 3 / 4;
-    if (target > total) target = total;
-    if (target > winEnd_ + 2048) target = winEnd_ + 2048;
-    if (winEnd_ >= target) return false;
-    if (target > winStart_ + cap_) winStart_ = target - cap_;
-    // Each role up to target, straight into its slots of the ring.
-    size_t end = target;
+    const size_t ph = track.playhead(), total = track.frames(), T = trackRate_;
+    bool did = false;
+    int feed = -1;
+    size_t feedAhead = static_cast<size_t>(-1);
+    // Each stem in a window of its own: a stem starting doesn't cost the
+    // others theirs, and one let go keeps its window while it lasts (taken
+    // up again, it is there at once).
     for (int r = 0; r < stems::kStems; r++) {
         if (!(active_ >> r & 1)) continue;
         Conv &c = conv_[r];
-        while (static_cast<size_t>(c.t) < target) {
-            const size_t slot = static_cast<size_t>(c.t) % cap_;
-            size_t n = target - static_cast<size_t>(c.t);
-            if (n > cap_ - slot) n = cap_ - slot;
-            const int64_t p0 = tmu_us64();
-            const int got = c.pull(ring_ + slot * 6 + 2 * r, 6, static_cast<int>(n));
-            usPull += tmu_us64() - p0;
-            if (got < static_cast<int>(n)) break;
+        size_t &ws = ws_[r], &we = we_[r], &lead = lead_[r];
+        // Start where the playhead will be once the first stretch is made:
+        // starting at it, a deck slower than the music over the first page
+        // never got ahead, and started over for good. A start the playhead
+        // passes anyway doubles the lead (up to 8 s).
+        if (ph < ws && ws - ph > lead) restartRole(r, ph + lead);           // a seek back, or a stale window
+        else if (ph > we && !(we > ws && ph - we < T / 2)) {                // behind, not just catching up
+            if (we == ws || ph > ws) lead = lead * 2 > 8 * T ? 8 * T : lead * 2;
+            restartRole(r, ph + lead);
         }
-        if (static_cast<size_t>(c.t) < end) end = static_cast<size_t>(c.t);
-    }
-    if (end > winEnd_) winEnd_ = end;
-    if (ph >= winStart_ && ph < winEnd_) lead_ = trackRate_ / 4;   // caught up: a short lead next time
-    // The role furthest behind gets a step more of its next page.
-    for (int r = 0; r < stems::kStems; r++) {
-        if (!(active_ >> r & 1)) continue;
-        Conv &c = conv_[r];
-        if (static_cast<size_t>(c.t) == end && (c.needs || c.decoding)) {
-            const int64_t f0 = tmu_us64();
-            if (!c.feed(err_)) { state_ = kFailed; winStart_ = winEnd_ = 0; }
-            usFeed += tmu_us64() - f0;
-            return true;
+        size_t target = ph + cap_ * 3 / 4;
+        if (target > total) target = total;
+        if (target > we + 2048) target = we + 2048;
+        if (we < target) {
+            if (target > ws + cap_) ws = target - cap_;
+            while (static_cast<size_t>(c.t) < target) {
+                const size_t slot = static_cast<size_t>(c.t) % cap_;
+                size_t n = target - static_cast<size_t>(c.t);
+                if (n > cap_ - slot) n = cap_ - slot;
+                const int64_t p0 = tmu_us64();
+                const int got = c.pull(ring_ + slot * 6 + 2 * r, 6, static_cast<int>(n));
+                usPull += tmu_us64() - p0;
+                made += static_cast<size_t>(got);
+                if (got) did = true;
+                if (got < static_cast<int>(n)) break;
+            }
+            we = static_cast<size_t>(c.t);
+            const size_t ahead = we > ph ? we - ph : 0;
+            if ((c.needs || c.decoding) && ahead < feedAhead) { feed = r; feedAhead = ahead; }
         }
+        if (ph >= ws && ph < we) lead = T / 4;                              // caught up: a short lead next time
     }
-    return true;
+    // The stem least far ahead gets a step more of its next page.
+    if (feed >= 0) {
+        const int64_t f0 = tmu_us64();
+        if (!conv_[feed].feed(err_)) { state_ = kFailed; for (int r = 0; r < stems::kStems; r++) ws_[r] = we_[r] = 0; }
+        usFeed += tmu_us64() - f0;
+        did = true;
+    }
+    return did;
 }
 
 // Alignment: per place, 0 = our second in, 1 = the full mix in, 2 = coarse

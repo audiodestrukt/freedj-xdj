@@ -84,7 +84,8 @@ struct Deck {
     bool timeElapsed = false;     // big readout shows elapsed, not remaining (Utility)
     bool jogBright = true;        // jog-ring brightness (Utility; display only)
     bool perform = false;         // PERFORM: the stem pads are up (XDJ)
-    bool stemOn[3] = {true, true, true};   // drums, vocal, harmonics playing
+    bool stemOn[3] = {true, true, true};   // drums, vocal, harmonics playing (as the pads ask)
+    bool stemHeard[3] = {true, true, true};   // ... as the mix has them: it follows stemOn once the stems that takes are made
     int64_t aloneSince = 0;                     // playing with no tempo master since (us); 0 = n/a
 };
 Deck d;
@@ -136,6 +137,7 @@ bool load(int i)
     stems.close();
     stemsWas = -1;
     for (bool &on : d.stemOn) on = true;
+    for (bool &on : d.stemHeard) on = true;
     if (!stream.open(t.audio.c_str())) return false;
     if (t.id) {                                  // OverCue-prepared stems on the stick (CDJMODS/)
         stems::Entry e;
@@ -185,30 +187,52 @@ bool load(int i)
 // last block left them (*0) to the targets (*1); `t` is how far into the
 // block the frames are. A stem not made yet: the original plays.
 double a0 = 1, a1 = 1, c0[3], c1[3];
+uint8_t mixMask;                 // the stems this block's mix takes
 uint32_t stemHits, stemMisses;   // reads the stems served / missed (the original played), for the console
 int64_t stemUs, stemMaxUs;       // time spent in stems.service since the last summary line
 size_t stemMade;                 // stem frames made since then
 
+// The stems a mix takes: the one muted, or (two muted) the one left.
+uint8_t stemsFor(const bool on[3])
+{
+    const int off = !on[0] + !on[1] + !on[2];
+    uint8_t m = 0;
+    for (int s = 0; s < 3; s++) if (off == 1 ? !on[s] : off == 2 ? on[s] : false) m |= static_cast<uint8_t>(1 << s);
+    return m;
+}
+
+// A pad changes the mix only once the stems the new mix takes are made a
+// little past the playhead: until then the mix heard stays as it was (a
+// late change, never a blip of the full track). Both sets are made
+// meanwhile.
 void rampTargets()
 {
     a0 = a1;
     for (int s = 0; s < 3; s++) { c0[s] = c1[s]; c1[s] = 0; }
     a1 = 1;
-    if (stems.state() == StemStream::kReady) {
-        const double k = stems.gain();
-        const int off = !d.stemOn[0] + !d.stemOn[1] + !d.stemOn[2];
-        if (off == 1) { for (int s = 0; s < 3; s++) if (!d.stemOn[s]) c1[s] = -k; }
-        else if (off >= 2) { a1 = 0; for (int s = 0; s < 3; s++) if (d.stemOn[s]) c1[s] = k; }
+    const bool ready = stems.state() == StemStream::kReady;
+    if (!ready) for (bool &on : d.stemHeard) on = true;
+    else if (memcmp(d.stemHeard, d.stemOn, sizeof d.stemOn)) {
+        const uint8_t want = stemsFor(d.stemOn);
+        const size_t ph = static_cast<size_t>(d.pos);
+        if (!want || stems.has(want, ph, static_cast<size_t>(rate() / 10))) memcpy(d.stemHeard, d.stemOn, sizeof d.stemOn);
     }
-    uint8_t need = 0;
-    for (int s = 0; s < 3; s++) if (c0[s] != 0 || c1[s] != 0) need |= static_cast<uint8_t>(1 << s);
-    stems.setActive(need);
+    if (ready) {
+        const double k = stems.gain();
+        const int off = !d.stemHeard[0] + !d.stemHeard[1] + !d.stemHeard[2];
+        if (off == 1) { for (int s = 0; s < 3; s++) if (!d.stemHeard[s]) c1[s] = -k; }
+        else if (off >= 2) { a1 = 0; for (int s = 0; s < 3; s++) if (d.stemHeard[s]) c1[s] = k; }
+    }
+    uint8_t mix = 0;
+    for (int s = 0; s < 3; s++) if (c0[s] != 0 || c1[s] != 0) mix |= static_cast<uint8_t>(1 << s);
+    mixMask = mix;
+    stems.setActive(ready ? static_cast<uint8_t>(mix | stemsFor(d.stemOn)) : 0);
 }
 
 bool fetch(size_t frame, int16_t *lr, size_t n, double t)
 {
     if (!stream.get(frame, lr, n)) return false;
-    const uint8_t need = stems.active();
+    const uint8_t need = mixMask;
     if (!need && a0 == 1 && a1 == 1) return true;
     if (t > 1) t = 1;
     const double a = a0 + (a1 - a0) * t;
@@ -217,7 +241,7 @@ bool fetch(size_t frame, int16_t *lr, size_t n, double t)
     constexpr size_t kMax = 1600;
     static int16_t st[6 * kMax];
     if (need) {
-        if (n > kMax || !stems.get(frame, st, n)) { stemMisses++; return true; }   // not there yet: the original
+        if (n > kMax || !stems.get(frame, st, n, need)) { stemMisses++; return true; }   // (a seek ahead of them) the original
         stemHits++;
     } else {
         for (size_t i = 0; i < 6 * n && i < 6 * kMax; i++) st[i] = 0;
@@ -793,14 +817,14 @@ void service()
     // playhead and the track isn't (it keeps minutes ahead).
     while (tmu_us64() < until) {
         const size_t ph = static_cast<size_t>(d.pos);
-        const bool urgent = stems.state() == StemStream::kReady && stems.ahead(ph) < 4 * rate() && stream.ahead() > 10 * rate();
+        const bool urgent = stems.active() && !stems.has(stems.active(), ph, static_cast<size_t>(4 * rate())) && stream.ahead() > 10 * rate();
         const int64_t s0 = tmu_us64();
-        const size_t e0 = stems.windowEnd();
+        const size_t e0 = stems.made;
         const bool b = stems.service(stream);
         const int64_t took = tmu_us64() - s0;
         stemUs += took;
         if (took > stemMaxUs) stemMaxUs = took;
-        if (stems.windowEnd() > e0 && stems.windowEnd() - e0 < 100000) stemMade += stems.windowEnd() - e0;
+        stemMade += stems.made - e0;
         const bool a = urgent && b ? true : stream.service();
         if (!a && !b) break;
     }
