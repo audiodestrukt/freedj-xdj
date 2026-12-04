@@ -63,6 +63,11 @@ public:
     // `lr` (the page's frames from 0): 1 = more to come, 0 = the page is
     // whole and checked (got() frames), -1 = it failed (err).
     bool start(uint32_t i, std::string &err);
+    // The same in steps, for a caller that can't stop for a whole page's
+    // read (50 KB off a stick: 37 ms on the XDJ): 16 KB a call, 1 = more,
+    // 0 = read and started (as start()), -1 = failed.
+    int startStep(uint32_t i, std::string &err);
+    void abandonStep() { rd_ = 0; }            // a part-read page not wanted after all
     int step(int16_t *lr, std::string &err);
     uint32_t got() const { return got_; }
     // After start(): the page's FLAC frames (past its metadata), its
@@ -79,6 +84,8 @@ public:
 private:
     struct Page { uint64_t offset; uint32_t compressed, expanded; uint8_t sha[32]; };
     FILE *f_ = nullptr;
+    uint32_t rd_ = 0;                          // startStep: bytes of the page read so far
+    bool parse(uint32_t i, std::string &err);  // start()'s checks, on the page read into buf_
     std::string path_;
     uint32_t rate_ = 0;
     uint64_t frames_ = 0;

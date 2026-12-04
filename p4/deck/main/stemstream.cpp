@@ -57,6 +57,7 @@ void StemStream::Conv::reset(int64_t t0, int32_t off)
     src.clear(); mid.clear();
     if (this->off) {                            // (the member, not the offset) the job in flight is for the old place
         if (ostage == 3) ostale = true; else ostage = 0;
+        r.abandonStep();
         oreset = true;
         decoding = ostage != 0;
     }
@@ -66,9 +67,11 @@ bool StemStream::Conv::feedOff(std::string &err)
 {
     waiting = false;
     switch (ostage) {
-    case 0: {                                   // the page in from the stick
+    case 0: {                                   // the page in from the stick, 16 KB a step
         if (ended) return true;
-        if (!r.start(page, err)) return false;
+        const int k = r.startStep(page, err);
+        if (k < 0) return false;
+        if (k > 0) { decoding = true; return true; }
         r.frames(olen);
         oat = 0;
         ostage = 1;
@@ -203,6 +206,17 @@ int StemStream::Conv::pull(int16_t *out, int stride, int max)
     makeMid(static_cast<int64_t>(floor((t + max - 1 + offset) * ratio)) + 3);
     int n = 0;
     if (ratio == 1.0) {                         // the track's own rate (48 kHz from 96): a copy
+        // In blocks from mid (as many frames as it holds from here on);
+        // midAt's frame at a time cost the XDJ a sixth of its stems time.
+        const int64_t end = midBase + static_cast<int64_t>(mid.size() / 2);
+        while (n < max && t + offset >= midBase && t + offset < end) {
+            int64_t k = end - (t + offset);
+            if (k > max - n) k = max - n;
+            const int16_t *p = &mid[2 * (t + offset - midBase)];
+            if (stride == 2) memcpy(out + 2 * n, p, 4 * static_cast<size_t>(k));
+            else for (int64_t i = 0; i < k; i++) { out[(n + i) * stride] = p[2 * i]; out[(n + i) * stride + 1] = p[2 * i + 1]; }
+            n += static_cast<int>(k); t += k;
+        }
         for (; n < max; n++) {
             int16_t l, r2;
             if (!midAt(t + offset, l, r2)) { needs = !ended; break; }

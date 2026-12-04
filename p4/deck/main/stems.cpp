@@ -414,6 +414,26 @@ bool RoleReader::start(uint32_t i, std::string &err)
     if (!f_ || i >= pages_.size()) { err = "page out of range"; return false; }
     const Page &p = pages_[i];
     if (fseek(f_, (long)p.offset, SEEK_SET) || fread(buf_.data(), 1, p.compressed, f_) != p.compressed) { err = path_ + ": read failed"; return false; }
+    return parse(i, err);
+}
+
+int RoleReader::startStep(uint32_t i, std::string &err)
+{
+    if (!f_ || i >= pages_.size()) { err = "page out of range"; return -1; }
+    const Page &p = pages_[i];
+    if (rd_ == 0 && fseek(f_, (long)p.offset, SEEK_SET)) { err = path_ + ": read failed"; return -1; }
+    const uint32_t k = p.compressed - rd_ < 16384 ? p.compressed - rd_ : 16384;
+    if (fread(buf_.data() + rd_, 1, k, f_) != k) { rd_ = 0; err = path_ + ": read failed"; return -1; }
+    rd_ += k;
+    if (rd_ < p.compressed) return 1;
+    rd_ = 0;
+    return parse(i, err) ? 0 : -1;
+}
+
+bool RoleReader::parse(uint32_t i, std::string &err)
+{
+    got_ = want_ = 0;
+    const Page &p = pages_[i];
     const uint8_t *d = buf_.data();
     const uint32_t n = p.compressed, want = p.expanded / 4;
     // fLaC, then STREAMINFO (pgz.rs: rate, stereo, 16-bit, the exact frame count), then any other blocks.
