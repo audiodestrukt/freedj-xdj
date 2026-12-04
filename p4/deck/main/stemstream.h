@@ -41,6 +41,15 @@ public:
     const char *error() const { return err_.c_str(); }
     // Stems ready ahead of `frame` (0 if it isn't in the window).
     size_t ahead(size_t frame) const { return state_ == kReady && frame >= winStart_ && frame < winEnd_ ? winEnd_ - frame : 0; }
+    size_t windowEnd() const { return winEnd_; }
+    // Which stems to make (bit per stem): only the muted ones are needed,
+    // as the original less them. None: no work at all. Adding one starts
+    // the window again at the playhead.
+    void setActive(uint8_t mask) { if (mask & ~active_) restartAt_ = true; active_ = mask; }
+    uint8_t active() const { return active_; }
+    // The stems' level against our decode (OverCue's loudness policy puts
+    // them lower): original - gain * stem takes a stem out.
+    float gain() const { return gain_; }
     int32_t offset() const { return offset_; }  // stem = track frame + offset (track frames)
     float match() const { return ncc_; }        // the alignment's correlation
     // Stems for track frames [frame, frame + n): 6 int16 a frame (drums L R,
@@ -85,13 +94,16 @@ private:
     std::string err_;
     uint32_t trackRate_ = 0;
     int32_t offset_ = 0;
-    float ncc_ = 0;
+    float ncc_ = 0, gain_ = 1;
+    uint8_t active_ = 0;
+    bool restartAt_ = false;
     size_t winStart_ = 0, winEnd_ = 0;
 
     // Alignment, a step at a time.
     int aPhase_ = 0, aWin_ = 0, aWins_ = 0;
     size_t aAt_[2] = {};
     int32_t aLag_[2] = {};
+    float aGain_[2] = {}, aBestGain_ = 1;
     float aNcc_[2] = {};
     size_t aW_ = 0, aL_ = 0;
     std::vector<float> aA_, aB_, aA8_, aB8_;    // ours, the full mix, both at 1/8

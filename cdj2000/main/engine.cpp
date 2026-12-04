@@ -172,21 +172,29 @@ bool load(int i)
     return true;
 }
 
-// The track as it plays: the original, or (a stem muted) the stems' mix,
-// formed here, before varispeed or keylock read it (freedj-3000's mixer).
-// Gains and the original/stems blend move over one block, from where the
-// last block left them (g0, m0) to the targets (g1, m1); `t` is how far
-// into the block the frames are.
+// The track as it plays: the original, less the stems muted, formed here,
+// before varispeed or keylock read it. (freedj-3000 sums the stems kept;
+// taking out the muted ones instead decodes only those: the deck can't
+// make all three in real time, and with nothing muted it decodes none.)
+// Gains move over one block, from where the last block left them (g0) to
+// the targets (g1); `t` is how far into the block the frames are.
 // (In double: the FPU's mode at rest here, so no single/double switch for
 // GCC to get wrong; a float version hit fldi1 in double mode: illegal.)
 double g0[3] = {1, 1, 1}, g1[3] = {1, 1, 1}, m0, m1;
-uint32_t stemHits, stemMisses;   // reads the stems served / missed (the original played), for the console
+uint32_t stemHits, stemMisses;
+int64_t stemUs, stemMaxUs;                  // time spent in stems.service since the last summary line
+size_t stemMade;                // stem frames made since then   // reads the stems served / missed (the original played), for the console
 
 void rampTargets()
 {
-    for (int s = 0; s < 3; s++) { g0[s] = g1[s]; g1[s] = d.stemOn[s] ? 1.0 : 0.0; }
+    uint8_t need = 0;
+    for (int s = 0; s < 3; s++) {
+        g0[s] = g1[s]; g1[s] = d.stemOn[s] ? 1.0 : 0.0;
+        if (g0[s] < 1 || g1[s] < 1) need |= static_cast<uint8_t>(1 << s);
+    }
+    stems.setActive(stems.state() == StemStream::kReady ? need : 0);
     m0 = m1;
-    m1 = stems.state() == StemStream::kReady && !(d.stemOn[0] && d.stemOn[1] && d.stemOn[2]) ? 1.0 : 0.0;
+    m1 = need ? 1.0 : 0.0;
 }
 
 bool fetch(size_t frame, int16_t *lr, size_t n, double t)
@@ -198,12 +206,12 @@ bool fetch(size_t frame, int16_t *lr, size_t n, double t)
     if (n > kMax || !stems.get(frame, st, n)) { stemMisses++; return true; }   // not there yet: the original
     stemHits++;
     if (t > 1) t = 1;
-    const double m = m0 + (m1 - m0) * t;
-    double g[3];
-    for (int s = 0; s < 3; s++) g[s] = g0[s] + (g1[s] - g0[s]) * t;
+    const double k = stems.gain();
+    double cut[3];                               // how much of each stem to take out
+    for (int s = 0; s < 3; s++) cut[s] = (stems.active() >> s & 1) ? k * (1 - (g0[s] + (g1[s] - g0[s]) * t)) : 0;
     for (size_t i = 0; i < n; i++) for (int c = 0; c < 2; c++) {
         const int16_t *p = st + 6 * i + c;
-        const double v = (1 - m) * lr[2 * i + c] + m * (g[0] * p[0] + g[1] * p[2] + g[2] * p[4]);
+        const double v = lr[2 * i + c] - (cut[0] * p[0] + cut[1] * p[2] + cut[2] * p[4]);
         lr[2 * i + c] = static_cast<int16_t>(v > 32767.0 ? 32767.0 : v < -32768.0 ? -32768.0 : v);
     }
     return true;
@@ -770,14 +778,21 @@ void service()
     while (tmu_us64() < until) {
         const size_t ph = static_cast<size_t>(d.pos);
         const bool urgent = stems.state() == StemStream::kReady && stems.ahead(ph) < 4 * rate() && stream.ahead() > 10 * rate();
+        const int64_t s0 = tmu_us64();
+        const size_t e0 = stems.windowEnd();
         const bool b = stems.service(stream);
+        const int64_t took = tmu_us64() - s0;
+        stemUs += took;
+        if (took > stemMaxUs) stemMaxUs = took;
+        if (stems.windowEnd() > e0 && stems.windowEnd() - e0 < 100000) stemMade += stems.windowEnd() - e0;
         const bool a = urgent && b ? true : stream.service();
         if (!a && !b) break;
     }
     if (stems.state() != stemsWas) {
         stemsWas = stems.state();
         if (stemsWas == StemStream::kReady)
-            con_printf("stems: ready, %+d frames against our decode (correlation %.4f)\n", static_cast<int>(stems.offset()), static_cast<double>(stems.match()));
+            con_printf("stems: ready, %+d frames against our decode (correlation %.4f, level x%.2f)\n", static_cast<int>(stems.offset()),
+                       static_cast<double>(stems.match()), static_cast<double>(stems.gain()));
         else if (stemsWas == StemStream::kFailed) con_printf("stems: refused: %s\n", stems.error());
         else if (stemsWas == StemStream::kAligning) con_printf("stems: found, aligning\n");
     }
@@ -916,6 +931,13 @@ void summary(char *out, int n)
         const size_t k = strlen(out);
         snprintf(out + k, n - k, "  stems %u%%", static_cast<unsigned>(100ull * stemHits / (stemHits + stemMisses)));
         stemHits = stemMisses = 0;
+    }
+    if (stemUs) {                                // how fast the stems fill, and what it costs
+        const size_t k = strlen(out);
+        snprintf(out + k, n - k, "  fill %u.%02u s in %u ms, step max %u ms", static_cast<unsigned>(stemMade / static_cast<size_t>(rate())),
+                 static_cast<unsigned>(stemMade % static_cast<size_t>(rate()) * 100 / static_cast<size_t>(rate())), static_cast<unsigned>(stemUs / 1000),
+                 static_cast<unsigned>(stemMaxUs / 1000));
+        stemUs = 0; stemMade = 0; stemMaxUs = 0;
     }
 }
 } // namespace engine

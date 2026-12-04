@@ -159,6 +159,7 @@ void StemStream::close()
     for (auto &c : conv_) c.r.close();
     full_.r.close();
     state_ = kNone;
+    active_ = 0;
     winStart_ = winEnd_ = 0;
     aA_.clear(); aB_.clear(); aA8_.clear(); aB8_.clear();
     aA_.shrink_to_fit(); aB_.shrink_to_fit(); aA8_.shrink_to_fit(); aB8_.shrink_to_fit();
@@ -208,8 +209,9 @@ bool StemStream::get(size_t frame, int16_t *out, size_t n) const
 bool StemStream::service(const TrackStream &track)
 {
     if (state_ == kAligning) return alignStep(track);
-    if (state_ != kReady) return false;
+    if (state_ != kReady || !active_) return false;
     const size_t ph = track.playhead(), total = track.frames();
+    if (restartAt_) { restartAt_ = false; restart(ph); }
     // Outside the window (a seek, a jump), or so far ahead of its end that
     // filling up to it would take longer than starting again: restart a
     // quarter second behind the playhead.
@@ -223,6 +225,7 @@ bool StemStream::service(const TrackStream &track)
     // Each role up to target, straight into its slots of the ring.
     size_t end = target;
     for (int r = 0; r < stems::kStems; r++) {
+        if (!(active_ >> r & 1)) continue;
         Conv &c = conv_[r];
         while (static_cast<size_t>(c.t) < target) {
             const size_t slot = static_cast<size_t>(c.t) % cap_;
@@ -236,6 +239,7 @@ bool StemStream::service(const TrackStream &track)
     if (end > winEnd_) winEnd_ = end;
     // The role furthest behind gets a step more of its next page.
     for (int r = 0; r < stems::kStems; r++) {
+        if (!(active_ >> r & 1)) continue;
         Conv &c = conv_[r];
         if (static_cast<size_t>(c.t) == end && (c.needs || c.decoding)) {
             if (!c.feed(err_)) { state_ = kFailed; winStart_ = winEnd_ = 0; }
@@ -313,7 +317,7 @@ bool StemStream::alignStep(const TrackStream &track)
             ea += static_cast<double>(aA_[i]) * aA_[i]; ab += static_cast<double>(aA_[i]) * b[i]; eb += static_cast<double>(b[i]) * b[i];
         }
         const double r = ea > 0 && eb > 0 ? ab / sqrt(ea * eb) : -1;
-        if (r > aBest_) { aBest_ = r; aFineLag_ = lag; }
+        if (r > aBest_) { aBest_ = r; aFineLag_ = lag; aBestGain_ = eb > 0 ? static_cast<float>(sqrt(ea / eb)) : 1.f; }
         if (aC_ < 12) return true;
         aPhase_ = 4;
         return true;
@@ -321,6 +325,7 @@ bool StemStream::alignStep(const TrackStream &track)
     default: {
         aLag_[aWin_] = aFineLag_;
         aNcc_[aWin_] = static_cast<float>(aBest_);
+        aGain_[aWin_] = aBestGain_;
         if (++aWin_ < aWins_) { aPhase_ = 0; return true; }
         // The verdict.
         ncc_ = aNcc_[0];
@@ -332,6 +337,7 @@ bool StemStream::alignStep(const TrackStream &track)
         if (ncc_ < 0.9f) { err_ = "the stems don't match this decode (correlation under 0.9)"; state_ = kFailed; return true; }
         if (drift > 1) { err_ = "the stems drift against this decode"; state_ = kFailed; return true; }
         offset_ = aLag_[0];
+        gain_ = aGain_[0];
         state_ = kReady;
         restart(track.playhead());
         return true;
