@@ -78,12 +78,19 @@ build/dsp.bin: dsp/audio.s | build
 	  tic6x-elf-ld -EL -Ttext 0x10002000 -e _start build/dsp_audio.o -o build/dsp.elf && \
 	  tic6x-elf-objcopy -O binary build/dsp.elf build/dsp.bin && \
 	  tic6x-elf-nm build/dsp.elf | awk '\$$3 == \"loop\" { print \"0x\" \$$1 }' > build/dsp.idle"
-# The XDJ-1000MK2's C6747 program, at its L2 load address.
-build/dsp_c6747.bin: dsp/audio_c6747.s | build
-	$(C6X) sh -c "tic6x-elf-as -mlittle-endian -march=c674x dsp/audio_c6747.s -o build/dsp_c6747.o && \
-	  tic6x-elf-ld -EL -Ttext 0x11818400 -e _start build/dsp_c6747.o -o build/dsp_c6747.elf && \
-	  tic6x-elf-objcopy -O binary build/dsp_c6747.elf build/dsp_c6747.bin && \
-	  tic6x-elf-nm build/dsp_c6747.elf | awk '\$$3 == \"loop\" { print \"0x\" \$$1 }' > build/dsp_c6747.idle"
+# The XDJ-1000MK2's C6747 program (dsp/stems: audio out and the stems'
+# FLAC), in C: GCC for the C6000 (tools/Dockerfile.c6x-gcc), at 0xC0100000.
+C6XGCC_IMG ?= freedj-c6x-gcc
+C6XGCC  := docker run --rm -u $(shell id -u):$(shell id -g) -v $(abspath ..):/w -w /w/cdj2000 $(C6XGCC_IMG)
+C6XCF   := -march=c674x -mlittle-endian -O3 -std=c11 -ffreestanding -msdata=none -I../p4/deck/main/third_party/lossless-decoders/include -Idsp/stems
+build/dsp_stems.bin: dsp/stems/main.c dsp/stems/start.s dsp/stems/shared.h dsp/stems/link.ld ../p4/deck/main/third_party/lossless-decoders/src/lossless_flac.c | build
+	$(C6XGCC) sh -c "tic6x-elf-gcc $(C6XCF) -fno-builtin -c dsp/stems/main.c -o build/dsp_stems_main.o && \
+	  tic6x-elf-gcc $(C6XCF) -c ../p4/deck/main/third_party/lossless-decoders/src/lossless_flac.c -o build/dsp_stems_flac.o && \
+	  tic6x-elf-as -mlittle-endian -march=c674x dsp/stems/start.s -o build/dsp_stems_start.o && \
+	  tic6x-elf-gcc -march=c674x -mlittle-endian -nostdlib -Wl,--no-warn-rwx-segments -T dsp/stems/link.ld build/dsp_stems_start.o \
+	    build/dsp_stems_main.o build/dsp_stems_flac.o -lgcc -o build/dsp_stems.elf && \
+	  tic6x-elf-objcopy -O binary build/dsp_stems.elf build/dsp_stems.bin"
+	$(C6XGCC) sh -c "tic6x-elf-nm build/dsp_stems.elf" | awk '$$3 == "loop" { print "0x" $$1 }' > build/dsp_c6747.idle
 build/dsp_monitor.bin: dsp/monitor_c6747.s | build
 	$(C6X) sh -c "tic6x-elf-as -mlittle-endian -march=c674x dsp/monitor_c6747.s -o build/dsp_monitor.o && \
 	  tic6x-elf-ld -EL -Ttext 0x11818000 -e _start build/dsp_monitor.o -o build/dsp_monitor.elf && \
@@ -91,7 +98,7 @@ build/dsp_monitor.bin: dsp/monitor_c6747.s | build
 ifeq ($(BOARD),cdj2000)
 DSP_BIN := build/dsp.bin
 else
-DSP_BIN := build/dsp_c6747.bin
+DSP_BIN := build/dsp_stems.bin
 DSP_MON := build/dsp_monitor.bin
 endif
 $(B)/dsp_blob.o: main/dsp_blob.S $(DSP_BIN) $(DSP_MON) | $(B)

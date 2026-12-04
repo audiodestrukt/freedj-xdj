@@ -65,6 +65,12 @@ public:
     bool start(uint32_t i, std::string &err);
     int step(int16_t *lr, std::string &err);
     uint32_t got() const { return got_; }
+    // After start(): the page's FLAC frames (past its metadata), its
+    // STREAMINFO body (34 bytes) and the frames it holds, for a decoder
+    // elsewhere (StemOffload).
+    const uint8_t *frames(uint32_t &n) const { n = pages_[cur_].compressed - at_; return buf_.data() + at_; }
+    const uint8_t *streaminfo() const { return buf_.data() + 8; }
+    uint32_t want() const { return want_; }
     // Check each page's PCM against its SHA-256 (on by default). Off, a
     // page still has every FLAC frame's CRC-16 checked by the decoder: for
     // a player that can't spare the hashing (the XDJ: most of a page's time).

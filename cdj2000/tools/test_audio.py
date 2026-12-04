@@ -25,7 +25,8 @@ from test_link import QEMU, MACHINE, IMAGE, BOARD
 # dump at exit (CDJ_HPI_DUMP), with the deck playing.
 XDJ = BOARD == "xdj1000mk2"
 IDLE_FILE, IDLE_ENV = ("build/dsp_c6747.idle", "CDJ_C6747_IDLE") if XDJ else ("build/dsp.idle", "CDJ_C6727_IDLE")
-PP_DSP, L2_BASE = 0x11818C00, 0x11800000
+PP_DSP, L2_BASE = 0x11821000, 0x11800000   # dsp/stems/shared.h DSPX_PP
+HALF = 512 if XDJ else 16                     # frames a ping-pong half (DSPX_HALF)
 
 AUDIO = "/Contents/Tones/440 and 660.wav"
 SECONDS = 45
@@ -126,14 +127,14 @@ def main(image):
         lookup = {f: i for i, f in enumerate(frames)}
         assert len(lookup) == len(frames), "frames not distinct"
         def buffer_check(w, now_ms):
-            # The ping-pong buffer: 2 halves of 16 frames, words (sample << 16), left then right.
+            # The ping-pong buffer: 2 halves of HALF frames, words (sample << 16), left then right.
             ok, where = True, []
             for half in (0, 1):
-                hw = w[32 * half:32 * half + 32]
-                got = [((hw[2 * k] >> 16) - ((hw[2 * k] >> 31) << 16), (hw[2 * k + 1] >> 16) - ((hw[2 * k + 1] >> 31) << 16)) for k in range(16)]
+                hw = w[2 * HALF * half:2 * HALF * (half + 1)]
+                got = [((hw[2 * k] >> 16) - ((hw[2 * k] >> 31) << 16), (hw[2 * k + 1] >> 16) - ((hw[2 * k + 1] >> 31) << 16)) for k in range(HALF)]
                 lo = [v & 0xFFFF for v in hw]
                 i0 = lookup.get(got[0])
-                ok &= i0 is not None and got == frames[i0:i0 + 16] and not any(lo)
+                ok &= i0 is not None and got == frames[i0:i0 + HALF] and not any(lo)
                 where.append(i0)
             check("the buffer the DAC is fed from holds the WAV's frames, in order, exactly", ok, f"halves from frames {where}")
             at_ms = min(i for i in where if i is not None) * 1000 / 44100 if all(i is not None for i in where) else -1
@@ -181,7 +182,7 @@ def main(image):
             out[0] += (p.stdout.read() or b"").decode(errors="replace")
             l2 = open(os.path.join(dump, "l2.bin"), "rb").read()
             off = PP_DSP - L2_BASE
-            buffer_check(list(struct.unpack("<64I", l2[off:off + 256])), r[-1][1] if r else 0)
+            buffer_check(list(struct.unpack(f"<{4 * HALF}I", l2[off:off + 16 * HALF])), r[-1][1] if r else 0)
         log = open("build/test_audio.qemu.log").read()
         check("no fault on either processor", "BL-masked" not in log and "fatal" not in out[0])
     finally:

@@ -12,6 +12,7 @@
 //   a,nBR           n+1 bytes from a, as hex pairs          (stock's BR)
 //   aRL / aRW       a 32 / 16-bit read: "xxxxxxxx" / "xxxx"
 //   a,vLW / a,vWW   a 32 / 16-bit write                     (stock's LW)
+//   aDR / a,vDW     a word of the XDJ's DSP memory, read / written
 //   ?C              up to 60 bytes of console output, '\n' sent as '|'
 //   a,nFL           fast load: the next reports carry n bytes for a, 64 a
 //                   report; the reply is "FL hhhhhhhh", checksum.c's hash
@@ -162,6 +163,17 @@ void command(const char *s, int len)
         *hex(r, *reinterpret_cast<volatile uint32_t *>(v[0] & ~3u), 8) = 0; reply(r);
     } else if (c0 == 'R' && c1 == 'W' && na >= 1) {
         *hex(r, *reinterpret_cast<volatile uint16_t *>(v[0] & ~1u), 4) = 0; reply(r);
+#if defined(BOARD_XDJ1000MK2)
+    } else if (c0 == 'D' && c1 == 'R' && na >= 1) {
+        // A word of the DSP's memory, through the host port in one go
+        // (HPIA then HPID: as two LW/RL commands the main loop's own DSP
+        // traffic moved HPIA in between).
+        *(volatile uint32_t *)0xB8040000u = v[0] & ~3u;
+        *hex(r, *(volatile uint32_t *)0xB80C0000u, 8) = 0; reply(r);
+    } else if (c0 == 'D' && c1 == 'W' && na >= 2) {
+        *(volatile uint32_t *)0xB8040000u = v[0] & ~3u;
+        *(volatile uint32_t *)0xB80C0000u = v[1]; reply("");
+#endif
     } else if (c0 == 'L' && c1 == 'W' && na >= 2) {
         *reinterpret_cast<volatile uint32_t *>(v[0] & ~3u) = v[1]; reply("");
     } else if (c0 == 'W' && c1 == 'W' && na >= 2) {

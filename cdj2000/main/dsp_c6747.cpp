@@ -10,12 +10,15 @@
 // entry in the boot word (0x11800000), then DSPINT.  As cdj-nxs2-qemu's
 // board model and TI's UHPI guide (SPRUFL8) have it.
 #include "dsp.h"
+#include "../dsp/stems/shared.h"   // the stems program's addresses and jobs
+#include "stemstream.h"
 #include "tmu.h"
 #include "con.h"
 #include <string.h>
+#include <stddef.h>
 #include <stdio.h>
 
-extern "C" const uint8_t dsp_image[], dsp_image_end[];   // build/dsp_c6747.bin (main/dsp_blob.S)
+extern "C" const uint8_t dsp_image[], dsp_image_end[];   // build/dsp_stems.bin (main/dsp_blob.S)
 extern "C" const uint8_t dsp_monitor[], dsp_monitor_end[];   // build/dsp_monitor.bin
 
 namespace dsp {
@@ -27,7 +30,7 @@ volatile uint32_t &hpid_inc() { return *reinterpret_cast<volatile uint32_t *>(kH
 volatile uint32_t &hpid() { return *reinterpret_cast<volatile uint32_t *>(kHpi + 0xC0000); }
 constexpr uint32_t kHwob = 0x00010001u, kDspint = 0x00020002u;
 
-constexpr uint32_t kBoot = 0x11800000u, kLoad = 0x11818400u, kCtl = 0x11818F00u, kRing = 0x11819000u;
+constexpr uint32_t kBoot = 0x11800000u, kLoad = DSPX_ENTRY, kCtl = DSPX_CTL, kRing = DSPX_RING;
 constexpr uint32_t kMonitor = 0x11818000u, kMbox = 0x11818100u;   // dsp/monitor_c6747.s
 constexpr uint32_t kMonMagic = 0x4D4A4446u, kStop = 0x504F5453u;  // 'FDJM' (waiting), 'STOP'
 constexpr uint32_t kInt15Vec = 0x118001E0u, kStockVecMvkh = 0x006002EAu;   // stock's ISTP + 15 * 32; its MVKH 0xC005 (at +8)
@@ -148,6 +151,11 @@ bool boot()
     if (!monitor()) return running = false;
     load(kLoad, dsp_image, static_cast<uint32_t>(dsp_image_end - dsp_image));
     wr(kCtl, 0);                                // no stale magic from before
+    int32_t taps[16];                           // the stems' rate halving: the same filter as ours
+    StemStream::halfbandQ14(taps);
+    wr(DSPX_HDR, 0);
+    hpia() = DSPX_HDR + 16;
+    for (int32_t t : taps) hpid_inc() = static_cast<uint32_t>(t);
     wr(kMbox + 4, kLoad);                       // go
     const int64_t until = tmu_us64() + 500000;
     while (tmu_us64() < until) if (rd(kCtl) == kMagic) { measure(); return running = true; }
@@ -192,4 +200,67 @@ const char *port_speed()
 }
 
 uint32_t halves() { if (!running) { sink.tick(); return static_cast<uint32_t>(sink.played / 16); } return rd(kCtl + 12); }
+// The stems' pages, decoded by our DSP program (dsp/stems/main.c): its
+// jobs, through the host port.
+namespace {
+struct DspStems : StemOffload {
+    void write(int role, uint32_t at, const uint8_t *p, uint32_t n) override
+    {
+        hpia() = DSPX_IN(role) + at;
+        for (uint32_t i = 0; i < n; i += 4) {
+            uint32_t w = 0;
+            memcpy(&w, p + i, n - i < 4 ? n - i : 4);
+            hpid_inc() = w;
+        }
+    }
+    void post(int role, const uint8_t *si, uint32_t len, uint32_t pageFrames, uint32_t flags, int32_t srcBase, int32_t outFirst) override
+    {
+        const uint32_t j = DSPX_JOB(role);
+        wr(j + offsetof(dspx_job, flags), flags);
+        wr(j + offsetof(dspx_job, in_len), len);
+        wr(j + offsetof(dspx_job, page_frames), pageFrames);
+        wr(j + offsetof(dspx_job, src_base), static_cast<uint32_t>(srcBase));
+        wr(j + offsetof(dspx_job, out_first), static_cast<uint32_t>(outFirst));
+        uint8_t b[36] = {};
+        memcpy(b, si, 34);
+        hpia() = j + offsetof(dspx_job, streaminfo);
+        for (int i = 0; i < 36; i += 4) { uint32_t w; memcpy(&w, b + i, 4); hpid_inc() = w; }
+        wr(j + offsetof(dspx_job, state), DSPX_POSTED);           // last: the job is whole
+    }
+    int poll(int role, int32_t &outFirst, uint32_t &outCount, uint32_t &err) override
+    {
+        const uint32_t j = DSPX_JOB(role);
+        const uint32_t st = rd(j + offsetof(dspx_job, state));
+        if (st == DSPX_DONE) {
+            outFirst = static_cast<int32_t>(rd(j + offsetof(dspx_job, out_first)));
+            outCount = rd(j + offsetof(dspx_job, out_count));
+            jobCycles += rd(j + offsetof(dspx_job, cycles));
+            wr(j + offsetof(dspx_job, state), DSPX_IDLE);
+            return 1;
+        }
+        if (st == DSPX_ERROR) {
+            err = rd(j + offsetof(dspx_job, err));
+            wr(j + offsetof(dspx_job, state), DSPX_IDLE);
+            return -1;
+        }
+        return 0;
+    }
+    void read(int role, uint32_t from, int16_t *lr, uint32_t frames) override
+    {
+        hpia() = DSPX_OUT(role) + 4 * from;
+        for (uint32_t i = 0; i < frames; i++) {
+            const uint32_t w = hpid_inc();
+            lr[2 * i] = static_cast<int16_t>(w & 0xFFFF);
+            lr[2 * i + 1] = static_cast<int16_t>(w >> 16);
+        }
+    }
+    uint64_t jobCycles = 0;
+} dspStems;
+} // namespace
+
+StemOffload *stem_offload()
+{
+    return running && rd(DSPX_HDR) == DSPX_MAGIC ? &dspStems : nullptr;
+}
+
 } // namespace dsp

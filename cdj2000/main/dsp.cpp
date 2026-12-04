@@ -57,4 +57,5 @@ void flush() { word(kCtl + 4) = word(kCtl + 8); }
 
 uint32_t halves() { return word(kCtl + 12); }
 const char *port_speed() { return ""; }
+StemOffload *stem_offload() { return nullptr; }
 } // namespace dsp

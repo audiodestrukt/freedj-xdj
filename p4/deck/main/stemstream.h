@@ -26,6 +26,19 @@
 
 class TrackStream;
 
+// Something that decodes the stems' pages in our place (the XDJ's DSP:
+// cdj2000/main/dsp_c6747.cpp; the job is dsp/stems/shared.h's): a role's
+// page in, its frames at the mid rate (halved from 96 kHz, or as they are)
+// out, the halving's history kept across a role's pages until a reset.
+struct StemOffload {
+    enum { kReset = 1, kLast = 2, kHalve = 4 };
+    virtual void write(int role, uint32_t at, const uint8_t *p, uint32_t n) = 0;   // into the role's page buffer
+    virtual void post(int role, const uint8_t *streaminfo, uint32_t len, uint32_t pageFrames, uint32_t flags,
+                      int32_t srcBase, int32_t outFirst) = 0;
+    virtual int poll(int role, int32_t &outFirst, uint32_t &outCount, uint32_t &err) = 0;   // 1 done, 0 not yet, -1 failed
+    virtual void read(int role, uint32_t from, int16_t *lr, uint32_t frames) = 0;
+};
+
 class StemStream {
 public:
     enum State { kNone, kAligning, kReady, kFailed };
@@ -42,6 +55,12 @@ public:
     size_t made = 0;                            // stem frames made (for the console)
     // Which stems to make (bit per stem). None: no work at all.
     void setActive(uint8_t mask) { active_ = mask; }
+    // Pages decoded elsewhere (before open()); null: here.
+    void setOffload(StemOffload *o) { offload_ = o; }
+    bool offloaded() const { return offload_ != nullptr; }
+    // The rate-halving filter's 16 odd taps in Q14 (the centre one is 0.5),
+    // for a DSP that does the same work (cdj2000/dsp/stems/main.c).
+    static void halfbandQ14(int32_t out[16]);
     uint8_t active() const { return active_; }
     // The stems' level against our decode (OverCue's loudness policy puts
     // them lower): original - gain * stem takes a stem out.
@@ -78,7 +97,17 @@ public:
         // where it needs a page (then needs() is true).
         int pull(int16_t *out, int stride, int max);
         bool needs = false;
+        // Decoded elsewhere: the page's stage (0 to read it, 1 being
+        // written, 2 to post, 3 posted, 4 its output being read back).
+        StemOffload *off = nullptr;
+        int role = 0;
+        int ostage = 0;
+        uint32_t oat = 0, olen = 0, ocount = 0, oread = 0;
+        int32_t ofirst = 0;
+        bool oreset = true, ostale = false;
+        bool waiting = false;                   // the last feed() found the job not done
     private:
+        bool feedOff(std::string &err);
         void makeMid(int64_t upTo);             // mid frames up to (not incl.) upTo, as src allows
         bool midAt(int64_t j, int16_t &l, int16_t &r) const;
     };
@@ -99,6 +128,7 @@ private:
     float ncc_ = 0, gain_ = 1;
     uint8_t active_ = 0;
     bool checkPages_ = true;
+    StemOffload *offload_ = nullptr;
     size_t lead_[stems::kStems] = {};          // where a restart starts, ahead of the playhead
     size_t ws_[stems::kStems] = {}, we_[stems::kStems] = {};   // each stem's window: [ws, we)
 

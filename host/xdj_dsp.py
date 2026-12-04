@@ -31,8 +31,16 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 class Dsp:
     def __init__(self, f): self.f = f
-    def rd(self, a): self.f.lw(HPIA, a); return self.f.rl(HPID)
-    def wr(self, a, v): self.f.lw(HPIA, a); self.f.lw(HPID, v)
+    # The shell's DR/DW set HPIA and move the word in one command: as two
+    # (LW, then RL) FreeDJ's own DSP traffic moves HPIA in between. Older
+    # images lack them; then the two-command way.
+    def rd(self, a):
+        r = self.f.cmd(f'{a:x}DR').strip()
+        if len(r) == 8: return int(r, 16)
+        self.f.lw(HPIA, a); return self.f.rl(HPID)
+    def wr(self, a, v):
+        if self.f.cmd(f'{a:x},{v:x}DW').strip() == '': return
+        self.f.lw(HPIA, a); self.f.lw(HPID, v)
     def rds(self, a, n): return [self.rd(a + 4 * i) for i in range(n)]
 
 

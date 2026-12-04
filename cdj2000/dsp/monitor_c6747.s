@@ -23,6 +23,27 @@ _start:
         mvc     .S2     b1, csr
         zero    .L2     b1
         mvc     .S2     b1, ier                 ; and every interrupt
+        ; SDRAM (EMIFB) as stock sets it, if nothing has (the boot ROM: the
+        ; emulator): our programs run there. On the deck it is set already.
+        mvkl    .S1     0xB0000000, a7
+        mvkh    .S1     0xB0000000, a7
+        ldw     .D1T1   *+a7[2], a0             ; SDCFG
+        mvkl    .S1     0x00010621, a5
+        mvkh    .S1     0x00010621, a5
+        nop     3
+        cmpeq   .L1     a0, a5, a1
+  [!a1] mvkl    .S1     0x00018621, a0          ; TIMUNLOCK, to write the timings
+  [!a1] mvkh    .S1     0x00018621, a0
+  [!a1] stw     .D1T1   a0, *+a7[2]
+  [!a1] mvkl    .S1     0x10912A08, a0
+  [!a1] mvkh    .S1     0x10912A08, a0
+  [!a1] stw     .D1T1   a0, *+a7[4]             ; SDTIM1
+  [!a1] mvkl    .S1     0x600A0007, a0
+  [!a1] mvkh    .S1     0x600A0007, a0
+  [!a1] stw     .D1T1   a0, *+a7[5]             ; SDTIM2
+  [!a1] stw     .D1T1   a5, *+a7[2]             ; SDCFG
+  [!a1] mvk     .S1     0x372, a0
+  [!a1] stw     .D1T1   a0, *+a7[3]             ; SDREF
         mvkl    .S1     MBOX, a4
         mvkh    .S1     MBOX, a4
         zero    .L1     a0

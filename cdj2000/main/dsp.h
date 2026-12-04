@@ -10,5 +10,9 @@ int  queued();                                  // stereo frames in the ring, no
 void push(const int16_t *lr, int frames);       // interleaved 16-bit stereo
 void flush();                                   // drop what is queued (a cue)
 uint32_t halves();
-const char *port_speed();                       // ", host port w .. r .. KB/s" once measured (XDJ), else ""                              // 16-frame halves the DAC has been sent
+const char *port_speed();
+}
+struct StemOffload;
+namespace dsp {
+StemOffload *stem_offload();                    // the DSP decoding the stems' pages (XDJ), or null                       // ", host port w .. r .. KB/s" once measured (XDJ), else ""                              // 16-frame halves the DAC has been sent
 } // namespace dsp

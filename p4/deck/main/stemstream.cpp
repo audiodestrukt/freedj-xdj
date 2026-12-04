@@ -37,6 +37,12 @@ inline int16_t clamp16(float v) { return v >= 32767.f ? 32767 : v <= -32768.f ? 
 } // namespace
 
 // --- one role ------------------------------------------------------------------
+void StemStream::halfbandQ14(int32_t out[16])
+{
+    make_taps();
+    for (int i = 0; i < kTaps; i++) out[i] = g_tapq[i];
+}
+
 void StemStream::Conv::reset(int64_t t0, int32_t off)
 {
     t = t0; offset = off; needs = false; ended = false; decoding = false;
@@ -49,10 +55,81 @@ void StemStream::Conv::reset(int64_t t0, int32_t off)
     srcBase = static_cast<int64_t>(page) * kPageFrames;
     midBase = !dec ? srcBase : page ? (srcBase + kHalf + 1) / 2 : 0;
     src.clear(); mid.clear();
+    if (this->off) {                            // (the member, not the offset) the job in flight is for the old place
+        if (ostage == 3) ostale = true; else ostage = 0;
+        oreset = true;
+        decoding = ostage != 0;
+    }
+}
+
+bool StemStream::Conv::feedOff(std::string &err)
+{
+    waiting = false;
+    switch (ostage) {
+    case 0: {                                   // the page in from the stick
+        if (ended) return true;
+        if (!r.start(page, err)) return false;
+        r.frames(olen);
+        oat = 0;
+        ostage = 1;
+        break;
+    }
+    case 1: {                                   // its FLAC to the decoder, 16 KB a step
+        uint32_t n;
+        const uint8_t *p = r.frames(n);
+        const uint32_t k = n - oat < 16384 ? n - oat : 16384;
+        off->write(role, oat, p + oat, k);
+        oat += k;
+        if (oat >= n) ostage = 2;
+        break;
+    }
+    case 2: {
+        const uint32_t flags = (dec ? StemOffload::kHalve : 0) | (page + 1 >= r.pages() ? StemOffload::kLast : 0) |
+                               (oreset ? StemOffload::kReset : 0);
+        off->post(role, r.streaminfo(), olen, r.want(), flags, static_cast<int32_t>(srcBase), static_cast<int32_t>(midBase));
+        oreset = false;
+        ostage = 3;
+        break;
+    }
+    case 3: {
+        uint32_t e = 0;
+        const int k = off->poll(role, ofirst, ocount, e);
+        if (k == 0) { waiting = true; break; }
+        if (k < 0) { ostage = 0; ostale = false; err = "stems: the DSP refused a page (" + std::to_string(e) + ")"; return false; }
+        if (ostale) { ostale = false; ostage = 0; break; }     // made for where we were before a reset
+        if (ofirst != midBase + static_cast<int64_t>(mid.size() / 2)) {
+            ostage = 0;
+            err = "stems: the DSP's frames don't follow on (role " + std::to_string(role) + ", page " + std::to_string(page) + ": " +
+                  std::to_string(ofirst) + ", not " + std::to_string(midBase + static_cast<int64_t>(mid.size() / 2)) + ", " +
+                  std::to_string(ocount) + " frames)";
+            return false;
+        }
+        oread = 0;
+        ostage = ocount ? 4 : 0;
+        if (!ocount) { if (++page >= r.pages()) ended = true; needs = false; }
+        break;
+    }
+    case 4: {                                   // its frames back, 4096 a step
+        const uint32_t k = ocount - oread < 4096 ? ocount - oread : 4096;
+        const size_t at = mid.size();
+        mid.resize(at + 2 * k);
+        off->read(role, oread, &mid[at], k);
+        oread += k;
+        if (oread >= ocount) {
+            ostage = 0;
+            if (++page >= r.pages()) ended = true;
+            needs = false;
+        }
+        break;
+    }
+    }
+    decoding = ostage != 0;
+    return true;
 }
 
 bool StemStream::Conv::feed(std::string &err)
 {
+    if (off) return feedOff(err);
     if (ended) return true;
     if (!decoding) {                            // read the page in: a step of its own
         if (pg.size() < stems::kPageBytes / 2) pg.resize(stems::kPageBytes / 2);
@@ -73,6 +150,7 @@ bool StemStream::Conv::feed(std::string &err)
 
 void StemStream::Conv::makeMid(int64_t upTo)
 {
+    if (off) return;                            // mid comes back from the decoder whole
     const int64_t srcEnd = srcBase + static_cast<int64_t>(src.size() / 2);
     int64_t m = midBase + static_cast<int64_t>(mid.size() / 2);
     if (m >= upTo) return;
@@ -191,6 +269,9 @@ bool StemStream::open(const char *root, const stems::Entry &e, const TrackStream
         if (!c.r.open(root, e, i < stems::kStems ? roles[i] : stems::kFullMix, err)) { close(); return false; }
         c.r.check_pages(checkPages_);
         c.dec = c.r.rate() == 96000;
+        c.off = offload_;
+        c.role = i;
+        c.ostage = 0; c.oreset = true; c.ostale = false; c.waiting = false;
         c.ratio = static_cast<double>(c.dec ? 48000 : c.r.rate()) / trackRate_;
     }
     // Two places a second long, early (our decode reaches them moments after
@@ -279,6 +360,19 @@ bool StemStream::service(const TrackStream &track)
             if ((c.needs || c.decoding) && ahead < feedAhead) { feed = r; feedAhead = ahead; }
         }
         if (ph >= ws && ph < we) lead = T / 4;                              // caught up: a short lead next time
+    }
+    // Decoded elsewhere: every stem's page job a step on (they decode side
+    // by side there); waiting on one is not work done here.
+    if (offload_) {
+        for (int r = 0; r < stems::kStems; r++) {
+            Conv &c = conv_[r];
+            if (!(active_ >> r & 1) || !(c.needs || c.decoding || (c.ostage == 0 && !c.ended && we_[r] < ph + cap_ * 3 / 4))) continue;
+            const int64_t f0 = tmu_us64();
+            if (!c.feed(err_)) { state_ = kFailed; for (int q = 0; q < stems::kStems; q++) ws_[q] = we_[q] = 0; return true; }
+            usFeed += tmu_us64() - f0;
+            if (!c.waiting) did = true;
+        }
+        return did;
     }
     // The stem least far ahead gets a step more of its next page.
     if (feed >= 0) {

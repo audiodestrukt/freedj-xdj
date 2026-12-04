@@ -143,7 +143,9 @@ bool load(int i)
         stems::Entry e;
         std::string err;
         if (stems::lookup("/usb", t.id, e, err)) {
+            stems.setOffload(dsp::stem_offload());   // the XDJ's DSP decodes the pages, if it runs our program
             if (!stems.open("/usb", e, stream, err)) con_printf("stems: %s\n", err.c_str());
+            else if (stems.offloaded()) con_printf("stems: decoded on the DSP\n");
         } else con_printf("stems: none for track %u (%s)\n", static_cast<unsigned>(t.id), err.empty() ? stems::note.c_str() : err.c_str());
     }
     grid = rekordbox::Grid{};
@@ -226,7 +228,9 @@ void rampTargets()
     uint8_t mix = 0;
     for (int s = 0; s < 3; s++) if (c0[s] != 0 || c1[s] != 0) mix |= static_cast<uint8_t>(1 << s);
     mixMask = mix;
-    stems.setActive(ready ? static_cast<uint8_t>(mix | stemsFor(d.stemOn)) : 0);
+    // Decoded on the DSP, all three are made all the time: any mute is there
+    // at once. Here, only those the mix takes (we can make one in real time).
+    stems.setActive(!ready ? 0 : stems.offloaded() ? 7 : static_cast<uint8_t>(mix | stemsFor(d.stemOn)));
 }
 
 bool fetch(size_t frame, int16_t *lr, size_t n, double t)
