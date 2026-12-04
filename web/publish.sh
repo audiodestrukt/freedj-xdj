@@ -4,6 +4,7 @@
 # Pages (.github/workflows/pages.yml deploys web/ on a push to main).
 #
 #   web/publish.sh          # build, copy, commit; then git push
+# PUBLISH_TRAILER, if set, is added to the commit message (attribution lines).
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -26,5 +27,5 @@ json.dump({'commit': commit, 'built': time.strftime('%Y-%m-%d'), 'board': 'xdj10
 print(f'image {len(img)} bytes, hash {b.host_sum(img):08x}, from {commit[:7]}')
 PY
 git add $FW
-git commit -q -m "web installer: firmware from $(git rev-parse --short HEAD)" -- $FW
+git commit -q -m "web installer: firmware from $(git rev-parse --short HEAD)" ${PUBLISH_TRAILER:+-m "$PUBLISH_TRAILER"} -- $FW
 echo "committed; git push to deploy"
