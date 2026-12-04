@@ -130,10 +130,14 @@ static void audio_poll(void)
 
 /* ---- stems -------------------------------------------------------------- */
 
-enum { kHalf = 31, kTaps = 16, kBlock = 16384, kSrcFrames = 32768 + 128 };
+enum { kHalf = 31, kTaps = 16, kBlock = 16384, kSrcFrames = 32768 + 128, kMidFrames = DSPX_OUT_FRAMES + 64 };
+
+/* What each stem's ring holds (DIRECT): track frames [stem_lo, stem_hi),
+   for render.c. */
+int32_t stem_lo[3], stem_hi[3];
 
 struct role {
-    int phase;                                   /* 0 none, 1 decoding, 2 making output */
+    int phase;                                   /* 0 none, 1 decoding, 2 making output, 3 to the track's rate (DIRECT) */
     uint32_t at, got;                            /* bytes of IN read, frames decoded */
     int32_t src_base, src_n;                     /* source frames held: [src_base, src_base + src_n) */
     int32_t m;                                   /* the next output frame */
@@ -142,6 +146,13 @@ struct role {
     uint32_t t0;
     struct lossless_flac_stream_info si;
     int16_t src[2 * kSrcFrames];
+    /* DIRECT: mid-rate frames [mid_base, mid_base + mid_n), and the next
+       track frame t, at mid frame k + rem / track_rate. */
+    int direct, ended;
+    int32_t mid_base, mid_n, t, offset;
+    int64_t k;
+    uint32_t rem, mr, tr;
+    uint32_t mid[kMidFrames];
 };
 static struct role roles[DSPX_ROLES];
 static int32_t L[kBlock], R[kBlock];
@@ -170,6 +181,64 @@ static int32_t at_src(const struct role *ro, int32_t f, int c, int last)
 {
     if (f < 0 || f < ro->src_base || (last && f >= ro->src_base + ro->src_n)) return 0;
     return ro->src[2 * (f - ro->src_base) + c];
+}
+
+/* DIRECT: mid frame j, or 0 if it isn't here yet (silence before the
+   bank and after its end). */
+static int mid_at(const struct role *ro, int64_t j, int32_t *l, int32_t *r)
+{
+    const int64_t end = ro->mid_base + ro->mid_n;
+    if (j < 0 || (ro->ended && j >= end)) { *l = *r = 0; return 1; }
+    if (j < ro->mid_base || j >= end) return 0;
+    const uint32_t w = ro->mid[j - ro->mid_base];
+    *l = (int16_t)(w & 0xFFFF); *r = (int16_t)(w >> 16);
+    return 1;
+}
+
+static inline int16_t clampf16(float v) { return (int16_t)(v >= 32767.f ? 32767 : v <= -32768.f ? -32768 : (int32_t)(v + (v < 0 ? -0.5f : 0.5f))); }
+static inline float cr(float f, float a, float b, float c, float d) { return b + 0.5f * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a))); }
+
+static int32_t track_len(void)
+{
+    const struct dspx_eng_in *e = (const struct dspx_eng_in *)DSPX_ENG_IN;
+    invalidate(&e->frames, 4);
+    return (int32_t)e->frames;
+}
+
+/* DIRECT, a step: up to 1024 track frames by Catmull-Rom from mid (as
+   Conv::pull), into the role's ring; done when mid runs out. */
+static void pull(int r)
+{
+    struct role *ro = &roles[r];
+    uint32_t *ring = (uint32_t *)DSPX_RING_AT(1 + r);
+    const int32_t limit = ro->ended ? track_len() : 0x7FFFFFFF;
+    int n = 0, stop = 0;
+    while (n < 1024) {
+        if (ro->t >= limit) { stop = 1; break; }
+        int32_t l0, r0, l1, r1, l2, r2, l3, r3;
+        if (!mid_at(ro, ro->k - 1, &l0, &r0) || !mid_at(ro, ro->k, &l1, &r1) ||
+            !mid_at(ro, ro->k + 1, &l2, &r2) || !mid_at(ro, ro->k + 2, &l3, &r3)) { stop = 1; break; }
+        const float f = (float)ro->rem / (float)ro->tr;
+        const int16_t l = clampf16(cr(f, l0, l1, l2, l3)), rr = clampf16(cr(f, r0, r1, r2, r3));
+        ring[(uint32_t)ro->t & (DSPX_RFRAMES - 1)] = (uint16_t)l | (uint32_t)(uint16_t)rr << 16;
+        ro->t++;
+        ro->rem += ro->mr;
+        while (ro->rem >= ro->tr) { ro->rem -= ro->tr; ro->k++; }
+        n++;
+    }
+    stem_hi[r] = ro->t;
+    if (stem_hi[r] - stem_lo[r] > (int32_t)(DSPX_RFRAMES - 65536)) stem_lo[r] = stem_hi[r] - (int32_t)(DSPX_RFRAMES - 65536);
+    if (!stop) return;
+    /* Mid frames behind the next one's taps are done with. */
+    const int64_t keep = ro->k - 2;
+    if (keep > ro->mid_base) {
+        int32_t drop = keep - ro->mid_base < ro->mid_n ? (int32_t)(keep - ro->mid_base) : ro->mid_n;
+        memmove(ro->mid, ro->mid + drop, 4u * (uint32_t)(ro->mid_n - drop));
+        ro->mid_base += drop;
+        ro->mid_n -= drop;
+    }
+    job(r)->t_next = ro->t;
+    finish(r, DSPX_DONE, 0);
 }
 
 /* A step of role r's job: a FLAC frame, or up to 1024 output frames. */
@@ -202,7 +271,8 @@ static void step(int r)
     const int32_t src_end = ro->src_base + ro->src_n;
     uint32_t *out = (uint32_t *)DSPX_OUT(r);
     int n = 0;
-    while (n < 1024 && ro->out_n < DSPX_OUT_FRAMES) {
+    if (ro->phase == 3) { pull(r); return; }
+    while (n < 1024 && ro->out_n < DSPX_OUT_FRAMES && (!ro->direct || ro->mid_n < kMidFrames)) {
         int16_t l, rr;
         if (!halve) {
             if (ro->m >= src_end) break;
@@ -226,7 +296,9 @@ static void step(int r)
             }
             l = (int16_t)v[0]; rr = (int16_t)v[1];
         }
-        out[ro->out_n++] = (uint16_t)l | (uint32_t)(uint16_t)rr << 16;
+        const uint32_t w = (uint16_t)l | (uint32_t)(uint16_t)rr << 16;
+        if (ro->direct) { ro->mid[ro->mid_n++] = w; ro->out_n++; }
+        else out[ro->out_n++] = w;
         ro->m++;
         n++;
     }
@@ -239,6 +311,7 @@ static void step(int r)
         ro->src_base += drop;
         ro->src_n -= drop;
     }
+    if (ro->direct) { ro->phase = 3; return; }
     writeback(out, 4u * ro->out_n);
     finish(r, DSPX_DONE, 0);
 }
@@ -261,6 +334,21 @@ static void take(int r)
         ro->src_base = j->src_base;
         ro->src_n = 0;
         ro->m = j->out_first;
+    }
+    ro->direct = r < 3 && (j->flags & DSPX_DIRECT) != 0;
+    ro->ended = (j->flags & DSPX_LAST) != 0;
+    if (ro->direct && (j->flags & DSPX_RESET)) {
+        ro->mid_base = j->out_first; ro->mid_n = 0;
+        ro->t = j->t0; ro->offset = j->offset; ro->mr = j->mid_rate; ro->tr = j->track_rate;
+        if (!ro->mr || !ro->tr) { finish(r, DSPX_ERROR, 1000 + __LINE__); return; }
+        /* mid frame of track frame t: (t + offset) * mr / tr, floored */
+        /* (32-bit steps: libgcc's 64-bit division brings its unwinder) */
+        int32_t x = ro->t + ro->offset, q = x / (int32_t)ro->tr, ra = x - q * (int32_t)ro->tr;
+        if (ra < 0) { q--; ra += (int32_t)ro->tr; }                 /* floored: 0 <= ra < tr */
+        const uint32_t p = (uint32_t)ra * ro->mr;                   /* < 2^32 for rates up to 96 kHz */
+        ro->k = (int64_t)q * ro->mr + p / ro->tr;
+        ro->rem = p % ro->tr;
+        stem_lo[r] = stem_hi[r] = ro->t;
     }
     ro->out_first = ro->m;
     ro->out_n = 0;

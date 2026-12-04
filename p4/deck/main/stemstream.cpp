@@ -88,8 +88,9 @@ bool StemStream::Conv::feedOff(std::string &err)
     }
     case 2: {
         const uint32_t flags = (dec ? StemOffload::kHalve : 0) | (page + 1 >= r.pages() ? StemOffload::kLast : 0) |
-                               (oreset ? StemOffload::kReset : 0);
-        off->post(role, r.streaminfo(), olen, r.want(), flags, static_cast<int32_t>(srcBase), static_cast<int32_t>(midBase));
+                               (oreset ? StemOffload::kReset : 0) | (direct ? StemOffload::kDirect : 0);
+        off->post(role, r.streaminfo(), olen, r.want(), flags, static_cast<int32_t>(srcBase), static_cast<int32_t>(midBase),
+                  static_cast<int32_t>(t), offset, midRate, trackRate);
         oreset = false;
         ostage = 3;
         break;
@@ -100,6 +101,13 @@ bool StemStream::Conv::feedOff(std::string &err)
         if (k == 0) { waiting = true; break; }
         if (k < 0) { ostage = 0; ostale = false; err = "stems: the DSP refused a page (" + std::to_string(e) + ")"; return false; }
         if (ostale) { ostale = false; ostage = 0; break; }     // made for where we were before a reset
+        if (direct) {                                          // there, up to track frame ofirst
+            t = ofirst;
+            ostage = 0;
+            if (++page >= r.pages()) ended = true;
+            needs = false;
+            break;
+        }
         if (ofirst != midBase + static_cast<int64_t>(mid.size() / 2)) {
             ostage = 0;
             err = "stems: the DSP's frames don't follow on (role " + std::to_string(role) + ", page " + std::to_string(page) + ": " +
@@ -287,6 +295,9 @@ bool StemStream::open(const char *root, const stems::Entry &e, const TrackStream
         c.role = i;
         c.ostage = 0; c.oreset = true; c.ostale = false; c.waiting = false;
         c.ratio = static_cast<double>(c.dec ? 48000 : c.r.rate()) / trackRate_;
+        c.midRate = c.dec ? 48000 : c.r.rate();
+        c.trackRate = trackRate_;
+        c.direct = offload_ && offload_->direct() && i < stems::kStems;
     }
     // Two places a second long, early (our decode reaches them moments after
     // the load; at 30 and 60 s the stems waited on it), past a bare intro.
@@ -353,6 +364,7 @@ bool StemStream::service(const TrackStream &track)
             if (we == ws || ph > ws) lead = lead * 2 > 8 * T ? 8 * T : lead * 2;
             restartRole(r, ph + lead);
         }
+        if (c.direct) { if (ph >= ws && ph < we) lead = T / 4; continue; }  // the offload makes it (below)
         size_t target = ph + cap_ * 3 / 4;
         if (target > total) target = total;
         if (target > we + 2048) target = we + 2048;
@@ -374,6 +386,14 @@ bool StemStream::service(const TrackStream &track)
             if ((c.needs || c.decoding) && ahead < feedAhead) { feed = r; feedAhead = ahead; }
         }
         if (ph >= ws && ph < we) lead = T / 4;                              // caught up: a short lead next time
+    }
+    // Made elsewhere (direct): the window is as far as it has got.
+    for (int r = 0; r < stems::kStems; r++) {
+        Conv &c = conv_[r];
+        if (!c.direct || static_cast<size_t>(c.t) <= we_[r]) continue;
+        made += static_cast<size_t>(c.t) - we_[r];
+        we_[r] = static_cast<size_t>(c.t);
+        if (we_[r] > ws_[r] + cap_) ws_[r] = we_[r] - cap_;
     }
     // Decoded elsewhere: every stem's page job a step on (they decode side
     // by side there); waiting on one is not work done here.

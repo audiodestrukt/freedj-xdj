@@ -29,7 +29,10 @@
 #define DSPX_MAGIC      0x584A4446u     /* 'FDJX': the stems program runs */
 
 enum { DSPX_IDLE = 0, DSPX_POSTED = 1, DSPX_BUSY = 2, DSPX_DONE = 3, DSPX_ERROR = 4 };
-enum { DSPX_RESET = 1, DSPX_LAST = 2, DSPX_HALVE = 4 };
+enum { DSPX_RESET = 1, DSPX_LAST = 2, DSPX_HALVE = 4, DSPX_DIRECT = 8 };
+/* DSPX_DIRECT (roles 0-2, with the render engine): the page's frames go on
+   to the track's rate (as stemstream.cpp's Conv::pull) and into the role's
+   ring, DSPX_RING_AT(1 + role), not to OUT; t_next says how far. */
 
 struct dspx_hdr {
     uint32_t magic;                     /* DSPX_MAGIC once ready */
@@ -54,6 +57,9 @@ struct dspx_job {
     uint32_t err_at;                    /* (ours) the byte of IN a decode failed at */
     uint32_t pad[5];
     uint8_t  streaminfo[36];            /* the role's STREAMINFO body (34 bytes) */
+    uint32_t mid_rate, track_rate;      /* DIRECT: the page's frame rate (after halving) and the track's */
+    int32_t  t0, offset;                /* DIRECT + RESET: the first track frame to make; stem frame = track frame + offset */
+    int32_t  t_next;                    /* (ours) DIRECT: the next track frame the ring lacks */
 };
 
 /* ---- the audio engine (docs/xdj-dsp-engine.md) ----------------------------

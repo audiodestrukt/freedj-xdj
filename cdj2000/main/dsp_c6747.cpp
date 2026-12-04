@@ -217,6 +217,7 @@ void flush()
 }
 
 static_assert(sizeof(dspx_cmd) <= 128 && offsetof(dspx_cmd, pos) == 16 && offsetof(dspx_cmd, speed) == 56, "the DSP's layout");
+static_assert(sizeof(dspx_job) <= 128, "a job's slot");
 static_assert(sizeof(dspx_eng_in) == 128 && sizeof(dspx_eng_out) == 128 && offsetof(dspx_eng_out, kl_pos) == 16, "the DSP's layout");
 
 bool render_engine() { return engine_on; }
@@ -316,9 +317,15 @@ struct DspStems : StemOffload {
         }
     }
     uint32_t inSum[DSPX_ROLES] = {};
-    void post(int role, const uint8_t *si, uint32_t len, uint32_t pageFrames, uint32_t flags, int32_t srcBase, int32_t outFirst) override
+    bool direct() const override { return engine_on; }
+    void post(int role, const uint8_t *si, uint32_t len, uint32_t pageFrames, uint32_t flags, int32_t srcBase, int32_t outFirst,
+              int32_t t0, int32_t offset, uint32_t midRate, uint32_t trackRate) override
     {
         const uint32_t j = DSPX_JOB(role);
+        wr(j + offsetof(dspx_job, mid_rate), midRate);
+        wr(j + offsetof(dspx_job, track_rate), trackRate);
+        wr(j + offsetof(dspx_job, t0), static_cast<uint32_t>(t0));
+        wr(j + offsetof(dspx_job, offset), static_cast<uint32_t>(offset));
         wr(j + offsetof(dspx_job, flags), flags);
         wr(j + offsetof(dspx_job, in_len), len);
         wr(j + offsetof(dspx_job, page_frames), pageFrames);
@@ -335,7 +342,8 @@ struct DspStems : StemOffload {
         const uint32_t j = DSPX_JOB(role);
         const uint32_t st = rd(j + offsetof(dspx_job, state));
         if (st == DSPX_DONE) {
-            outFirst = static_cast<int32_t>(rd(j + offsetof(dspx_job, out_first)));
+            const bool direct = rd(j + offsetof(dspx_job, flags)) & DSPX_DIRECT;
+            outFirst = static_cast<int32_t>(rd(j + (direct ? offsetof(dspx_job, t_next) : offsetof(dspx_job, out_first))));
             outCount = rd(j + offsetof(dspx_job, out_count));
             jobCycles += rd(j + offsetof(dspx_job, cycles));
             wr(j + offsetof(dspx_job, state), DSPX_IDLE);

@@ -31,10 +31,14 @@ class TrackStream;
 // page in, its frames at the mid rate (halved from 96 kHz, or as they are)
 // out, the halving's history kept across a role's pages until a reset.
 struct StemOffload {
-    enum { kReset = 1, kLast = 2, kHalve = 4 };
+    enum { kReset = 1, kLast = 2, kHalve = 4, kDirect = 8 };
+    // Direct: the drums, vocal and harmonics go on to the track's rate there
+    // and stay there (the XDJ's render engine mixes them): post()'s t0 and
+    // offset place them, poll()'s outFirst is then the next track frame made.
+    virtual bool direct() const { return false; }
     virtual void write(int role, uint32_t at, const uint8_t *p, uint32_t n) = 0;   // into the role's page buffer
     virtual void post(int role, const uint8_t *streaminfo, uint32_t len, uint32_t pageFrames, uint32_t flags,
-                      int32_t srcBase, int32_t outFirst) = 0;
+                      int32_t srcBase, int32_t outFirst, int32_t t0, int32_t offset, uint32_t midRate, uint32_t trackRate) = 0;
     virtual int poll(int role, int32_t &outFirst, uint32_t &outCount, uint32_t &err) = 0;   // 1 done, 0 not yet, -1 failed
     virtual void read(int role, uint32_t from, int16_t *lr, uint32_t frames) = 0;
 };
@@ -101,6 +105,8 @@ public:
         // written, 2 to post, 3 posted, 4 its output being read back).
         StemOffload *off = nullptr;
         int role = 0;
+        bool direct = false;                    // made into the offload's ring (StemOffload::direct)
+        uint32_t midRate = 0, trackRate = 0;
         int ostage = 0;
         uint32_t oat = 0, olen = 0, ocount = 0, oread = 0;
         int32_t ofirst = 0;

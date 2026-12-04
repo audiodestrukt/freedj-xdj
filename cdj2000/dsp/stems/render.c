@@ -39,12 +39,15 @@ static void inv_frames(int k, int32_t a, int32_t b)
     if (first < n) { p1 = (base + 4 * (n - first) + 127) & ~127u; inv((const void *)base, p1 - base); }
 }
 
+extern int32_t stem_lo[3], stem_hi[3];          /* main.c: the stems' rings, which we make here */
+
 static void sync_rings(void)
 {
     inv(ein, sizeof *ein);
     frames = (int32_t)ein->frames;
     int k;
-    for (k = 0; k < DSPX_RINGS; k++) {
+    for (k = 1; k < DSPX_RINGS; k++) { lo[k] = stem_lo[k - 1]; hi[k] = stem_hi[k - 1]; }
+    for (k = 0; k < 1; k++) {                   /* the track's, from the main board */
         const int32_t nl = ein->lo[k], nh = ein->hi[k];
         if (nl == lo[k] && nh == hi[k]) continue;
         if (nh < lo[k] || nl > hi[k] || nl > lo[k] + (int32_t)DSPX_RFRAMES) inv_frames(k, nl, nh);   /* a new range */

@@ -41,3 +41,31 @@ the SH-4 resyncs it (a flag) on a seek, a jump or a mode change.
 2. Stems made on the DSP into their rings: the read-back and the SH-4's
    conversion go away.
 3. Later, if it matters: the MP3 decode (a window, not the whole track).
+
+## Results on the deck (MXK - Time Out, three stems, AES67 on; per 5 s)
+
+| | SH-4 CPU | DSP | engine ms | stems feed / pull ms | render ms |
+|---|---|---|---|---|---|
+| before (SH-4 renders, DSP decodes FLAC pages) | 46 % | 24 % | 1600 | ~600 / ~500 | 300 |
+| stage 1 (DSP renders, SH-4 uploads track + stems) | 56 % | 24 % | 2100 | 570 / 560 | 800 |
+| stage 2 (stems made on the DSP into its rings) | 31-34 % | 35-38 % | 870 | 370-450 / 0 | 305 |
+
+Stage 1 alone cost more: the SH-4 still made the stems, then sent them
+over the host port as well. Stage 2 is the win: the SH-4 now only reads
+pages off the stick and writes them to the DSP (the "flac" figure is that
+host-port write), uploads the track around the playhead, and sends a
+command a block. The SH-4's "render" figure is the track upload and the
+commands.
+
+Checked on the deck with the drums muted: stems served 100 %, and the
+three stem rings summed correlate 0.997 with the track ring at lag 0
+(frames read 2 s behind the playhead; frames ahead of it may still be in
+the DSP's cache, which the host port doesn't see).
+
+How the stem ring is made (dsp/stems/main.c, DSPX_DIRECT): a page's
+frames at the mid rate (48 kHz after halving) stay in a per-role buffer;
+then Catmull-Rom to the track's rate as Conv::pull, stepped by an integer
+phase (k + rem / track_rate, rem += mid_rate a frame) instead of a double
+product, into DSPX_RING_AT(1 + role); the job's t_next tells the SH-4 how
+far, which becomes StemStream's window. The full-mix role (alignment)
+still reads back as before.

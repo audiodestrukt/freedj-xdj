@@ -317,17 +317,7 @@ void keepRings()
     int budget = 3;                                // chunks (16 KB) a pass, past the urgent half second
     keepRing(0, p, clampf(p - 6 * r), clampf(p + 10 * r), r / 2, budget,
              [](int32_t at, int16_t *lr, int32_t n) { return stream.get(static_cast<size_t>(at), lr, static_cast<size_t>(n)); });
-    // The stems (stage 1: from our ring of them), those the mix may take.
-    if (stems.state() != StemStream::kReady) return;
-    for (int s = 0; s < 3; s++) {
-        int sb = 1;
-        keepRing(1 + s, p, clampf(p - r), clampf(p + 8 * r), 0, sb, [s](int32_t at, int16_t *lr, int32_t n) {
-            static int16_t six[6 * 4096];
-            if (n > 4096 || !stems.get(static_cast<size_t>(at), six, static_cast<size_t>(n), static_cast<uint8_t>(1 << s))) return false;
-            for (int32_t i = 0; i < n; i++) { lr[2 * i] = six[6 * i + 2 * s]; lr[2 * i + 1] = six[6 * i + 2 * s + 1]; }
-            return true;
-        });
-    }
+    // The stems the DSP makes into its rings itself (StemOffload::direct).
 }
 
 bool held(int32_t a, int32_t b)                    // the track's ring holds [a, b) (clamped to the track)
