@@ -81,16 +81,21 @@ build/dsp.bin: dsp/audio.s | build
 # The XDJ-1000MK2's C6747 program, at its L2 load address.
 build/dsp_c6747.bin: dsp/audio_c6747.s | build
 	$(C6X) sh -c "tic6x-elf-as -mlittle-endian -march=c674x dsp/audio_c6747.s -o build/dsp_c6747.o && \
-	  tic6x-elf-ld -EL -Ttext 0x11818000 -e _start build/dsp_c6747.o -o build/dsp_c6747.elf && \
+	  tic6x-elf-ld -EL -Ttext 0x11818400 -e _start build/dsp_c6747.o -o build/dsp_c6747.elf && \
 	  tic6x-elf-objcopy -O binary build/dsp_c6747.elf build/dsp_c6747.bin && \
 	  tic6x-elf-nm build/dsp_c6747.elf | awk '\$$3 == \"loop\" { print \"0x\" \$$1 }' > build/dsp_c6747.idle"
+build/dsp_monitor.bin: dsp/monitor_c6747.s | build
+	$(C6X) sh -c "tic6x-elf-as -mlittle-endian -march=c674x dsp/monitor_c6747.s -o build/dsp_monitor.o && \
+	  tic6x-elf-ld -EL -Ttext 0x11818000 -e _start build/dsp_monitor.o -o build/dsp_monitor.elf && \
+	  tic6x-elf-objcopy -O binary build/dsp_monitor.elf build/dsp_monitor.bin"
 ifeq ($(BOARD),cdj2000)
 DSP_BIN := build/dsp.bin
 else
 DSP_BIN := build/dsp_c6747.bin
+DSP_MON := build/dsp_monitor.bin
 endif
-$(B)/dsp_blob.o: main/dsp_blob.S $(DSP_BIN) | $(B)
-	$(DOCKER) $(CROSS)gcc $(CFLAGS) -DDSP_BIN='"$(DSP_BIN)"' -c $< -o $@
+$(B)/dsp_blob.o: main/dsp_blob.S $(DSP_BIN) $(DSP_MON) | $(B)
+	$(DOCKER) $(CROSS)gcc $(CFLAGS) -DDSP_BIN='"$(DSP_BIN)"' $(if $(DSP_MON),-DDSP_MON_FILE='"$(DSP_MON)"') -c $< -o $@
 # The display processor's program (gui/, GNU GCC for the Blackfin, from
 # tools/Dockerfile.bfin) and its flash: an LDR stream and the boot splash.
 BFIN_IMG ?= freedj-bfin-gcc

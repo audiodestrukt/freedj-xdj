@@ -1,0 +1,14 @@
+# GCC (C only, freestanding) for the TI C6000, on top of the binutils image
+# (tools/Dockerfile.c6x): the XDJ-1000MK2's C6747 runs C of ours (the stems'
+# FLAC decoder, third_party/lossless-decoders). libgcc for the C6000 ABI's
+# division and the like; no libc.
+#   docker build -t freedj-c6x-gcc -f tools/Dockerfile.c6x-gcc tools
+FROM freedj-c6x-as
+RUN apt-get update && apt-get install -y --no-install-recommends libgmp-dev libmpfr-dev libmpc-dev xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+RUN wget -q https://ftp.gnu.org/gnu/gcc/gcc-13.3.0/gcc-13.3.0.tar.xz && tar xf gcc-13.3.0.tar.xz \
+    && mkdir build-gcc && cd build-gcc \
+    && ../gcc-13.3.0/configure --target=tic6x-elf --prefix=/opt/c6x --enable-languages=c --without-headers \
+       --disable-nls --disable-libssp --disable-libquadmath --disable-libgomp --disable-shared --disable-threads -q \
+    && make -j16 all-gcc >/dev/null && make -j16 all-target-libgcc >/dev/null \
+    && make install-gcc install-target-libgcc >/dev/null && cd / && rm -rf build-gcc gcc-13.3.0*

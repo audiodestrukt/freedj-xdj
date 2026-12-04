@@ -9,5 +9,6 @@ int  room();                                    // stereo frames the ring can ta
 int  queued();                                  // stereo frames in the ring, not yet played
 void push(const int16_t *lr, int frames);       // interleaved 16-bit stereo
 void flush();                                   // drop what is queued (a cue)
-uint32_t halves();                              // 16-frame halves the DAC has been sent
+uint32_t halves();
+const char *port_speed();                       // ", host port w .. r .. KB/s" once measured (XDJ), else ""                              // 16-frame halves the DAC has been sent
 } // namespace dsp

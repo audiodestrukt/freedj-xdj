@@ -1,0 +1,57 @@
+; The XDJ-1000MK2's DSP (C6747): a resident monitor, so that the main
+; board can load and start our programs, and start them again, without a
+; power cycle (resetting the chip from the host port hangs MAIN's bus).
+;
+; At 0x11818000, the start of the L2 stock's program leaves unused. Entered
+; from stock's INT15 vector after a takeover, from the boot word (the
+; emulator), or from a program of ours asked to stop (its control word): in
+; each case with no way back. Interrupts off; then the mailbox at
+; 0x11818100 says so ('FDJM') and is watched for an entry address. Given
+; one: clear the mailbox, write back and invalidate the caches (code may
+; have been loaded through the host port into SDRAM, behind them), and
+; jump. See main/dsp_c6747.cpp.
+        .equ    MBOX, 0x11818100        ; +0 'FDJM' while waiting, +4 entry (main board)
+        .equ    L2WBINV, 0x01845004
+        .equ    L1PINV, 0x01845028
+        .equ    L1DWBINV, 0x01845044
+
+        .text
+        .global _start
+_start:
+        mvc     .S2     csr, b1
+        and     .L2     -2, b1, b1              ; GIE off
+        mvc     .S2     b1, csr
+        zero    .L2     b1
+        mvc     .S2     b1, ier                 ; and every interrupt
+        mvkl    .S1     MBOX, a4
+        mvkh    .S1     MBOX, a4
+        zero    .L1     a0
+        stw     .D1T1   a0, *+a4[1]
+        mvkl    .S1     0x4D4A4446, a5          ; 'FDJM'
+        mvkh    .S1     0x4D4A4446, a5
+        stw     .D1T1   a5, *a4
+
+wait:   ldw     .D1T1   *+a4[1], a1             ; (only a0-a2, b0-b2 predicate)
+        nop     4
+  [!a1] b       .S1     wait
+        nop     5
+
+        zero    .L1     a0
+        stw     .D1T1   a0, *a4
+        stw     .D1T1   a0, *+a4[1]
+        mvk     .S1     1, a0
+        mvkl    .S1     L1DWBINV, a7
+        mvkh    .S1     L1DWBINV, a7
+        stw     .D1T1   a0, *a7
+        mvkl    .S1     L2WBINV, a7
+        mvkh    .S1     L2WBINV, a7
+        stw     .D1T1   a0, *a7
+        mvkl    .S1     L1PINV, a8
+        mvkh    .S1     L1PINV, a8
+        stw     .D1T1   a0, *a8
+flush:  ldw     .D1T1   *a7, a2                 ; L2WBINV reads 1 until done
+        nop     4
+  [a2]  b       .S1     flush
+        nop     5
+        b       .S2X    a1
+        nop     5

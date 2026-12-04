@@ -56,4 +56,5 @@ void push(const int16_t *lr, int frames)
 void flush() { word(kCtl + 4) = word(kCtl + 8); }
 
 uint32_t halves() { return word(kCtl + 12); }
+const char *port_speed() { return ""; }
 } // namespace dsp

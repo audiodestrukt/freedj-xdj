@@ -20,11 +20,13 @@
 ; through the host port and starts us at the boot word (0x11800000, from the
 ; boot ROM: the emulator) or through stock's INT15 vector (the deck: see
 ; main/dsp_c6747.cpp).
-;   0x11818000  this program: its interrupt vectors first (ISTP), entered at the
+;   0x11818000  the monitor (dsp/monitor_c6747.s), which starts us
+;   0x11818400  this program: its interrupt vectors first (ISTP), entered at the
 ;               reset vector, which jumps to _start
-;   0x11818800  ping-pong buffer for McASP1: half 0, then half 1 at +0x80
+;   0x11818C00  ping-pong buffer for McASP1: half 0, then half 1 at +0x80
 ;   0x11818F00  control: +0 magic 'FDJ1' once running, +4 write index (main
-;               board), +8 read index (ours), +12 halves played
+;               board), +8 read index (ours), +12 halves played, +16 'STOP'
+;               from the main board: back to the monitor
 ;   0x11819000  the ring: 8192 words, 4096 frames (93 ms), to 0x11821000
 ;
 ; Register addresses are TI's for the C6747 (SPRS377, SPRUGP9 for the
@@ -44,7 +46,9 @@
         .equ    OPT, 0x00103000         ; TCINTEN, TCC 3, A-synchronised
         .equ    ABCNT, 0x00200004       ; BCNT 32 words, ACNT 4 bytes
         .equ    LINKRLD, 0x00200000     ; BCNTRLD 32 (the LINK field is or-ed in)
-        .equ    PP, 0x11818800
+        .equ    PP, 0x11818C00
+        .equ    MONITOR, 0x11818000
+        .equ    STOP, 0x504F5453            ; 'STOP'
         .equ    CTL, 0x11818F00
         .equ    RING, 0x11819000
 
@@ -71,6 +75,7 @@ _start:
         stw     .D1T1   A0, *+A13[1]
         stw     .D1T1   A0, *+A13[2]
         stw     .D1T1   A0, *+A13[3]
+        stw     .D1T1   A0, *+A13[4]
 
         ; --- silence in both halves (64 words from PP) ---
         mvkl    .S1     PP, A6
@@ -151,7 +156,16 @@ ret3:   mvk     .S1     8, A0
         mvkh    .S1     8191, A7
         zero    .L1     A14                 ; halves finished: its low bit is the free half
 
-loop:   ldw     .D1T1   *A10, A8            ; IPR
+loop:   ldw     .D1T1   *+A13[4], A8        ; asked to stop: interrupts off, back to the monitor
+        mvkl    .S1     STOP, A9
+        mvkh    .S1     STOP, A9
+        nop     2
+        cmpeq   .L1     A8, A9, A1
+  [A1]  mvkl    .S2     MONITOR, B4
+  [A1]  mvkh    .S2     MONITOR, B4
+  [A1]  b       .S2     B4
+        nop     5
+        ldw     .D1T1   *A10, A8            ; IPR
         nop     4
         extu    .S1     A8, 28, 31, A1      ; TCC 3: a half played
   [!A1] b       .S1     loop
