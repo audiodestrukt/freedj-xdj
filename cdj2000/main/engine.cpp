@@ -16,6 +16,8 @@
 #include "rekordbox.h"
 #include "prolink.h"
 #include "dsp.h"
+namespace stems { struct BgRead; }
+stems::BgRead *files_bg_read();   // main/files.cpp
 #include "tmu.h"
 #include "con.h"
 #include <math.h>
@@ -143,6 +145,9 @@ bool load(int i)
         stems::Entry e;
         std::string err;
         if (stems::lookup("/usb", t.id, e, err)) {
+#if BOARD_XDJ1000MK2
+            stems::set_bg_read(files_bg_read());               // stem pages off the stick by DMA, in the background
+#endif
             stems.setOffload(dsp::stem_offload());   // the XDJ's DSP decodes the pages, if it runs our program
             if (!stems.open("/usb", e, stream, err)) con_printf("stems: %s\n", err.c_str());
             else if (stems.offloaded()) con_printf("stems: decoded on the DSP\n");

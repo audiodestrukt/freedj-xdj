@@ -237,4 +237,61 @@ int read(File &f, void *dst, uint32_t n)
     }
     return static_cast<int>(done);
 }
+
+// A read in the background (fat.h read_begin): the whole sectors covering
+// the bytes, a run of contiguous clusters to a USB command (≤ 64 KB).
+namespace {
+struct Bg { File f; uint32_t start, at, end; uint8_t *out; bool busy, usb; } bg;
+}
+
+bool read_begin(File &f, uint32_t pos, uint32_t n, uint8_t *dst, uint32_t &skip)
+{
+    if (bg.busy || !n || pos + n > f.size || (reinterpret_cast<uintptr_t>(dst) & 3)) return false;
+    bg.f = f;
+    bg.start = bg.at = pos & ~511u;
+    bg.end = (pos + n + 511) & ~511u;
+    bg.out = dst;
+    bg.usb = false;
+    bg.busy = true;
+    skip = pos - bg.start;
+    return read_poll() >= 0;
+}
+
+bool read_busy() { return bg.busy; }
+
+int read_poll()
+{
+    if (!bg.busy) return -1;
+    if (bg.usb) {
+        const int r = usb::read_poll();
+        if (r > 0) return 1;
+        bg.usb = false;
+        if (r < 0) { bg.busy = false; return -1; }
+    }
+    if (bg.at >= bg.end) { bg.busy = false; return 0; }
+    File &f = bg.f;
+    const uint32_t csize = spc * 512, want = bg.at / csize;
+    if (want < f.clus_index) { f.clus = f.first; f.clus_index = 0; }
+    while (f.clus_index < want) {
+        f.clus = next_cluster(f.clus); f.clus_index++;
+        if (is_end(f.clus)) { bg.busy = false; return -1; }
+    }
+    const uint32_t in = bg.at % csize, lba = cluster_lba(f.clus) + in / 512, left = (bg.end - bg.at) / 512;
+    uint32_t k = (csize - in) / 512;
+    // The clusters that follow on the stick join the run.
+    for (uint32_t c = f.clus; k < 128 && k < left;) {
+        const uint32_t nc = next_cluster(c);
+        if (nc != c + 1) break;
+        c = nc;
+        k += spc;
+    }
+    if (k > 128) k = 128;
+    if (k > left) k = left;
+    uint8_t *dst = bg.out + (bg.at - bg.start);
+    bg.at += k * 512;
+    if (usb::read_begin(lba, k, dst)) { bg.usb = true; return 1; }
+    // No DMA: the run by the CPU, now.
+    if (!usb::read(lba, k, dst)) { bg.busy = false; return -1; }
+    return 1;
+}
 } // namespace fat

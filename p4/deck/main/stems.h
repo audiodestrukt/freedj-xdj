@@ -47,6 +47,19 @@ extern std::string note;                       // why the last lookup found noth
 
 // A role file whose header and page table check out against the entry.
 // Pages are read, decoded and checked one at a time.
+// A page read the platform can run in the background (the XDJ: the stick by
+// DMA while the main loop draws), or none (the default: 16 KB a step by
+// fread). begin: 1 started, 0 busy (another read: try again), -1 can't
+// (read it by fread); the bytes land at dst + skip (dst word-aligned, room
+// for n + 1024). poll: 1 running, 0 done, -1 failed.
+struct BgRead {
+    virtual int begin(FILE *f, uint32_t off, uint32_t n, uint8_t *dst, uint32_t &skip) = 0;
+    virtual int poll() = 0;
+protected:
+    ~BgRead() = default;                        // (none is deleted through it; no atexit on the deck)
+};
+void set_bg_read(BgRead *r);
+
 class RoleReader {
 public:
     ~RoleReader();
@@ -67,7 +80,7 @@ public:
     // read (50 KB off a stick: 37 ms on the XDJ): 16 KB a call, 1 = more,
     // 0 = read and started (as start()), -1 = failed.
     int startStep(uint32_t i, std::string &err);
-    void abandonStep() { rd_ = 0; }            // a part-read page not wanted after all
+    void abandonStep() { rd_ = 0; if (bg_) drain_ = true; }   // a part-read page not wanted after all
     int step(int16_t *lr, std::string &err);
     uint32_t got() const { return got_; }
     // After start(): the page's FLAC frames (past its metadata), its
@@ -85,6 +98,8 @@ private:
     struct Page { uint64_t offset; uint32_t compressed, expanded; uint8_t sha[32]; };
     FILE *f_ = nullptr;
     uint32_t rd_ = 0;                          // startStep: bytes of the page read so far
+    bool bg_ = false, drain_ = false;          // a background read of ours running; not wanted any more
+    uint32_t bgSkip_ = 0;
     bool parse(uint32_t i, std::string &err);  // start()'s checks, on the page read into buf_
     std::string path_;
     uint32_t rate_ = 0;

@@ -402,7 +402,7 @@ bool RoleReader::open(const char *root, const Entry &e, int role, std::string &e
     }
     if (next != size) { err = path_ + ": trailing data"; pages_.clear(); return false; }
     frames_ = e.frames;
-    buf_.resize(biggest);
+    buf_.resize(biggest + 1024);                // (+ a background read's whole sectors)
     return true;
 }
 
@@ -417,10 +417,34 @@ bool RoleReader::start(uint32_t i, std::string &err)
     return parse(i, err);
 }
 
+static BgRead *g_bg;
+void set_bg_read(BgRead *r) { g_bg = r; }
+
 int RoleReader::startStep(uint32_t i, std::string &err)
 {
     if (!f_ || i >= pages_.size()) { err = "page out of range"; return -1; }
     const Page &p = pages_[i];
+    // In the background where the platform can: begun here, polled on the
+    // calls that follow.
+    if (drain_) {                               // the last one, abandoned: let it land first
+        if (g_bg->poll() > 0) return 1;
+        bg_ = drain_ = false;
+    }
+    if (g_bg && rd_ == 0) {
+        if (!bg_) {
+            const int b = g_bg->begin(f_, (uint32_t)p.offset, p.compressed, buf_.data(), bgSkip_);
+            if (b == 0) return 1;               // another reader's in flight: next time
+            if (b > 0) { bg_ = true; return 1; }
+            // b < 0: by fread, below
+        } else {
+            const int r = g_bg->poll();
+            if (r > 0) return 1;
+            bg_ = false;
+            if (r < 0) { err = path_ + ": read failed"; return -1; }
+            if (bgSkip_) memmove(buf_.data(), buf_.data() + bgSkip_, p.compressed);
+            return parse(i, err) ? 0 : -1;
+        }
+    }
     if (rd_ == 0 && fseek(f_, (long)p.offset, SEEK_SET)) { err = path_ + ": read failed"; return -1; }
     const uint32_t k = p.compressed - rd_ < 16384 ? p.compressed - rd_ : 16384;
     if (fread(buf_.data() + rd_, 1, k, f_) != k) { rd_ = 0; err = path_ + ": read failed"; return -1; }

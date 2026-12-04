@@ -6,6 +6,7 @@
 #include <string.h>
 #include "fat.h"
 #include "con.h"
+#include "stems.h"
 
 namespace {
 constexpr const char kMount[] = "/usb";
@@ -97,3 +98,15 @@ int closedir(DIR *dp)
     return 0;
 }
 } // extern "C"
+
+// Stem pages in the background (p4/deck/main/stems.h BgRead): the stick by
+// DMA while the main loop goes on.
+struct FatBg : stems::BgRead {
+    int begin(FILE *fp, uint32_t off, uint32_t n, uint8_t *dst, uint32_t &skip) override
+    {
+        if (fat::read_busy()) return 0;
+        return fat::read_begin(reinterpret_cast<OurFile *>(fp)->f, off, n, dst, skip) ? 1 : -1;
+    }
+    int poll() override { return fat::read_poll(); }
+};
+stems::BgRead *files_bg_read() { static FatBg b; return &b; }

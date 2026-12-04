@@ -174,6 +174,8 @@ extern "C" int main()
             engine::summary(line, sizeof line);
             con_printf("deck: %s\n", line);
             con_printf("dsp: %u halves sent to the DAC, at %u ms%s\n", dsp::halves(), engine::position_ms(), dsp::port_speed());
+            usb::stats(line, sizeof line);
+            con_printf("usb: %s\n", line);
             con_printf("loop: worst us panel %u engine %u screen %u shell %u tasks %u\n",
                        worst[0], worst[1], worst[2], worst[3], worst[4]);
             for (uint32_t &w : worst) w = 0;

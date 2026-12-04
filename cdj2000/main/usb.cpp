@@ -10,6 +10,7 @@
 #include "tmu.h"
 #include "con.h"
 #include <string.h>
+#include <stdio.h>
 
 namespace usb {
 namespace {
@@ -30,6 +31,7 @@ constexpr int kOut = 1, kIn = 2;
 uint8_t addr_, ep_out_, ep_in_;
 uint16_t mps0_ = 8, mps_out_ = 64, mps_in_ = 64;
 uint32_t blocks_, block_size_ = 512, tag_ = 1;
+uint32_t stat_us, stat_bytes;                   // data phases since the last stats(): time and bytes
 
 bool wait(uint32_t reg, uint16_t mask, uint32_t ms)
 {
@@ -253,7 +255,108 @@ void reset_recovery()
     r16(CFIFOCTR) = BCLR;
 }
 
-// One SCSI command over bulk-only transport.  Data IN into `data` (≤ 1024 bytes).
+#if BOARD_XDJ1000MK2
+// The data phase by DMA, as stock reads the stick: DMAC0 channel 0 drains
+// this block's D0FIFO (request MID/RID 0xAB, USB1 D0FIFO, as Linux's
+// setup-sh7724.c has it) straight into `dst`, the pipe left on BUF for the
+// whole command (PIPEnTRN packets). The CPU only waits for the end; no
+// FIFO copies, no NAK between 1 KB pieces. False if it didn't finish (the
+// caller falls back to reading by the CPU).
+constexpr uint32_t SAR0 = 0xFE008020, DAR0 = 0xFE008024, TCR0 = 0xFE008028, CHCR0 = 0xFE00802C, DMAOR = 0xFE008060,
+    DMARS0 = 0xFE009000, D0FIFO = 0x100, D0FIFOSEL = 0x28, D0FIFOCTR = 0x2A;
+inline volatile uint32_t &p32(uint32_t a) { return *reinterpret_cast<volatile uint32_t *>(a); }
+inline volatile uint16_t &p16(uint32_t a) { return *reinterpret_cast<volatile uint16_t *>(a); }
+bool dma_ok = true, dma_failed_once;
+void reset_recovery();
+
+void dma_arm(uint8_t *dst, uint32_t len)
+{
+    // Out of the operand cache first (written back and dropped): the DMAC
+    // writes memory, and a dirty line written back later would undo it.
+    const uintptr_t a0 = reinterpret_cast<uintptr_t>(dst) & ~31u, a1 = reinterpret_cast<uintptr_t>(dst) + len;
+    for (uintptr_t a = a0; a < a1; a += 32) asm volatile("ocbp @%0" : : "r"(a) : "memory");
+
+    p32(CHCR0) = 0;                                     // stopped, TE clear
+    p16(DMAOR) = 0x0001;                                // DME, AE / NMIF clear
+    p16(DMARS0) = static_cast<uint16_t>((p16(DMARS0) & 0xFF00) | 0xAB);
+    p32(SAR0) = (BOARD_USB_BASE + D0FIFO) & 0x1FFFFFFFu;
+    p32(DAR0) = reinterpret_cast<uintptr_t>(dst) & 0x1FFFFFFFu;
+    p32(TCR0) = len / 4;
+    // DM increment, SM fixed, RS = the DMARS request, TS 32-bit, DE.
+    p32(CHCR0) = 0x4000 | 0x0800 | 0x0010 | 0x0001;
+
+    r16(PIPETRE(kIn)) = 0x0100;                         // TRCLR
+    r16(PIPETRN(kIn)) = static_cast<uint16_t>(len / mps_in_);
+    r16(PIPETRE(kIn)) = 0x0200;                         // TRENB
+    r16(NRDYSTS) = static_cast<uint16_t>(~(1u << kIn));
+    r16(BRDYSTS) = static_cast<uint16_t>(~(1u << kIn));
+    r16(D0FIFOSEL) = static_cast<uint16_t>(kIn | 0x0800 | 0x1000);   // MBW 32, DREQE
+    for (int i = 0; i < 10000 && (r16(D0FIFOSEL) & 0xF) != kIn; i++) {}
+    r16(PIPECTR(kIn)) = PID_BUF;
+}
+
+// 1 still moving, 0 all of it in, -1 stopped short (the pipe stalled).
+int dma_state() { return (p32(CHCR0) & 2) ? 0 : (r16(PIPECTR(kIn)) & 3) == 3 ? -1 : 1; }
+
+void dma_stop(uint32_t len, bool done)
+{
+    if (!done) {
+        static int n;
+        if (n++ < 4)
+            con_printf("usb: DMA read of %u stopped with %u words left: CHCR %08x DMAOR %04x PIPECTR %04x D0FIFOCTR %04x\n",
+                       static_cast<unsigned>(len), static_cast<unsigned>(p32(TCR0)), static_cast<unsigned>(p32(CHCR0)),
+                       p16(DMAOR), r16(PIPECTR(kIn)), r16(D0FIFOCTR));
+    }
+    p32(CHCR0) = 0;
+    r16(D0FIFOSEL) = 0;
+    r16(PIPECTR(kIn)) = 0;
+    r16(PIPETRE(kIn)) = 0;
+}
+
+bool dma_in(uint8_t *dst, uint32_t len)
+{
+    dma_arm(dst, len);
+    const int64_t until = tmu_us64() + 1000000;
+    int st;
+    while ((st = dma_state()) == 1 && tmu_us64() < until) {}
+    dma_stop(len, st == 0);
+    return st == 0;
+}
+
+bool csw_ok(uint32_t tag)
+{
+    uint8_t csw[13];
+    if (bulk_in(csw, 13) != 13) return false;
+    uint32_t sig, ctag;
+    memcpy(&sig, csw, 4); memcpy(&ctag, csw + 4, 4);
+    return sig == 0x53425355u && ctag == tag && csw[12] == 0;
+}
+
+// A read in the background (read_begin / read_poll): the command sent and
+// the DMA armed; the CPU comes back for the end.
+enum class Bg { Idle, Busy, Done, Failed };
+Bg bg = Bg::Idle;
+uint32_t bg_tag, bg_len;
+int64_t bg_until;
+
+// Bring a background read to its end (its status kept for read_poll):
+// everything else that talks to the stick waits for it first.
+void bg_step()
+{
+    if (bg != Bg::Busy) return;
+    const int st = dma_state();
+    if (st == 1 && tmu_us64() < bg_until) return;
+    dma_stop(bg_len, st == 0);
+    if (st == 0 && csw_ok(bg_tag)) { bg = Bg::Done; return; }
+    bg = Bg::Failed;
+    dma_ok = false;
+    con_printf("usb: DMA off, reading by the CPU\n");
+    reset_recovery();
+}
+void settle() { while (bg == Bg::Busy) bg_step(); }
+#endif
+
+// One SCSI command over bulk-only transport.  Data IN into `data`.
 bool scsi(const uint8_t *cdb, int cdb_len, uint8_t *data, uint32_t data_len)
 {
     uint8_t cbw[31] = {0x55, 0x53, 0x42, 0x43};
@@ -266,11 +369,25 @@ bool scsi(const uint8_t *cdb, int cdb_len, uint8_t *data, uint32_t data_len)
     if (!bulk_out(cbw, 31)) return false;
     // The data phase in pieces bulk_in takes (≤ 1024 bytes; the toggle
     // carries on between them), one command for all of it.
+#if BOARD_XDJ1000MK2
+    if (dma_ok && data_len >= 512 && data_len % mps_in_ == 0 && !(reinterpret_cast<uintptr_t>(data) & 3)) {
+        const int64_t t0 = tmu_us64();
+        if (!dma_in(data, data_len)) {
+            dma_ok = false;                             // by the CPU from now on
+            con_printf("usb: DMA off, reading by the CPU\n");
+            return false;                               // (the caller's retry recovers the stick)
+        }
+        stat_us += static_cast<uint32_t>(tmu_us64() - t0); stat_bytes += data_len;
+        return csw_ok(tag);
+    }
+#endif
+    const int64_t t0 = tmu_us64();
     for (uint32_t got = 0; got < data_len;) {
         const int k = static_cast<int>(data_len - got > 1024 ? 1024 : data_len - got);
         if (bulk_in(data + got, k) != k) return false;
         got += static_cast<uint32_t>(k);
     }
+    stat_us += static_cast<uint32_t>(tmu_us64() - t0); stat_bytes += data_len;
     uint8_t csw[13];
     if (bulk_in(csw, 13) != 13) return false;
     uint32_t sig, ctag;
@@ -365,19 +482,83 @@ bool open_stick(uint32_t ms)
 }
 
 uint32_t blocks() { return blocks_; }
+void stats(char *line, int len)
+{
+#if BOARD_XDJ1000MK2
+    const char *how = dma_ok ? "DMA" : "CPU";
+#else
+    const char *how = "CPU";
+#endif
+    snprintf(line, static_cast<size_t>(len), "%u KB in %u ms (%s)", static_cast<unsigned>(stat_bytes / 1024),
+             static_cast<unsigned>(stat_us / 1000), how);
+    stat_us = stat_bytes = 0;
+}
 uint32_t block_size() { return block_size_; }
 
 bool read(uint32_t lba, uint32_t count, void *dst)
 {
+#if BOARD_XDJ1000MK2
+    settle();
+#endif
     uint8_t *p = static_cast<uint8_t *>(dst);
     while (count) {
         const uint32_t n = count > 64 ? 64 : count;    // 32 KB a command
         const uint8_t cdb[10] = {0x28, 0, static_cast<uint8_t>(lba >> 24), static_cast<uint8_t>(lba >> 16),
                                  static_cast<uint8_t>(lba >> 8), static_cast<uint8_t>(lba), 0, 0,
                                  static_cast<uint8_t>(n), 0};
-        if (!scsi(cdb, 10, p, n * 512)) return false;
+        if (!scsi(cdb, 10, p, n * 512)) {
+#if BOARD_XDJ1000MK2
+            // DMA just gave up: recover the stick and read it by the CPU.
+            if (dma_ok || !dma_failed_once) {
+                if (!dma_ok) dma_failed_once = true;
+                reset_recovery();
+                if (scsi(cdb, 10, p, n * 512)) { lba += n; count -= n; p += n * 512; continue; }
+            }
+#endif
+            return false;
+        }
         lba += n; count -= n; p += n * 512;
     }
     return true;
 }
+#if BOARD_XDJ1000MK2
+bool read_begin(uint32_t lba, uint32_t count, void *dst)
+{
+    if (bg != Bg::Idle || !dma_ok || !count || count > 128 || (reinterpret_cast<uintptr_t>(dst) & 3) || mps_in_ % 4)
+        return false;
+    const int64_t t0 = tmu_us64();
+    const uint32_t len = count * 512;
+    const uint8_t cdb[10] = {0x28, 0, static_cast<uint8_t>(lba >> 24), static_cast<uint8_t>(lba >> 16),
+                             static_cast<uint8_t>(lba >> 8), static_cast<uint8_t>(lba), 0, 0,
+                             static_cast<uint8_t>(count), 0};
+    uint8_t cbw[31] = {0x55, 0x53, 0x42, 0x43};
+    bg_tag = tag_++;
+    memcpy(cbw + 4, &bg_tag, 4);
+    memcpy(cbw + 8, &len, 4);
+    cbw[12] = 0x80;
+    cbw[14] = 10;
+    memcpy(cbw + 15, cdb, 10);
+    if (!bulk_out(cbw, 31)) return false;
+    dma_arm(static_cast<uint8_t *>(dst), len);
+    bg = Bg::Busy; bg_len = len; bg_until = tmu_us64() + 1000000;
+    stat_us += static_cast<uint32_t>(tmu_us64() - t0); stat_bytes += len;
+    return true;
+}
+
+int read_poll()
+{
+    const int64_t t0 = tmu_us64();
+    bg_step();
+    stat_us += static_cast<uint32_t>(tmu_us64() - t0);
+    switch (bg) {
+    case Bg::Busy: return 1;
+    case Bg::Done: bg = Bg::Idle; return 0;
+    case Bg::Failed: bg = Bg::Idle; return -1;
+    default: return -1;
+    }
+}
+#else
+bool read_begin(uint32_t, uint32_t, void *) { return false; }
+int read_poll() { return -1; }
+#endif
 } // namespace usb
