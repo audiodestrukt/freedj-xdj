@@ -163,7 +163,7 @@ void command(const char *s, int len)
         *hex(r, *reinterpret_cast<volatile uint32_t *>(v[0] & ~3u), 8) = 0; reply(r);
     } else if (c0 == 'R' && c1 == 'W' && na >= 1) {
         *hex(r, *reinterpret_cast<volatile uint16_t *>(v[0] & ~1u), 4) = 0; reply(r);
-#if defined(BOARD_XDJ1000MK2)
+#if defined(BOARD_SH7724)
     } else if (c0 == 'D' && c1 == 'R' && na >= 1) {
         // A word of the DSP's memory, through the host port in one go
         // (HPIA then HPID: as two LW/RL commands the main loop's own DSP

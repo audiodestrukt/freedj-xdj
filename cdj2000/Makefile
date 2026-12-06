@@ -40,9 +40,9 @@ LINK_LEN := 64M
 EXTRA   := build/gui.flash
 else ifeq ($(BOARD),xdj1000mk2)
 B       := build-xdj1000mk2
-ARCH    += -DBOARD_XDJ1000MK2
-CFLAGS  += -DBOARD_XDJ1000MK2
-CXXFLAGS += -DBOARD_XDJ1000MK2
+ARCH    += -DBOARD_XDJ1000MK2 -DBOARD_SH7724
+CFLAGS  += -DBOARD_XDJ1000MK2 -DBOARD_SH7724
+CXXFLAGS += -DBOARD_XDJ1000MK2 -DBOARD_SH7724
 BOARD_OBJS := $(B)/dsp_c6747.o $(B)/dsp_blob.o $(B)/screen_lcdc.o $(B)/deck_draw.o $(B)/hidshell.o
 # Linked at the cached P1 alias: start.S is entered at P2 (0xA8000800, by
 # the takeover or the emulator), turns the instruction cache on and jumps up.
@@ -50,8 +50,21 @@ LINK_ORG := 0x88000000
 LINK_ENT := 0x88000800
 LINK_LEN := 256M
 EXTRA   :=
+else ifeq ($(BOARD),xdj700)
+# Same SoC as the XDJ-1000MK2 (SH7724): shares the SH7724 family code
+# (BOARD_SH7724).  It differs in its USB: one controller, not two -- the
+# stick host is USB0 (main/board.h), so no USB1 DMA read path (usb.cpp).
+B       := build-xdj700
+ARCH    += -DBOARD_XDJ700 -DBOARD_SH7724
+CFLAGS  += -DBOARD_XDJ700 -DBOARD_SH7724
+CXXFLAGS += -DBOARD_XDJ700 -DBOARD_SH7724
+BOARD_OBJS := $(B)/dsp_c6747.o $(B)/dsp_blob.o $(B)/screen_lcdc.o $(B)/deck_draw.o $(B)/hidshell.o
+LINK_ORG := 0x88000000
+LINK_ENT := 0x88000800
+LINK_LEN := 256M
+EXTRA   :=
 else
-$(error BOARD is cdj2000 or xdj1000mk2)
+$(error BOARD is cdj2000, xdj1000mk2 or xdj700)
 endif
 OBJS    := $(B)/start.o $(B)/main.o $(B)/scif.o $(B)/tmu.o $(B)/libc.o $(B)/printf.o $(B)/panel.o $(B)/hid.o \
            $(B)/coop.o $(B)/coop_switch.o $(B)/netstack.o $(B)/usb.o $(B)/fat.o $(B)/files.o $(B)/runtime.o \

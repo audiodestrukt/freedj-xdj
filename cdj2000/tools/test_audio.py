@@ -23,7 +23,7 @@ from test_link import QEMU, MACHINE, IMAGE, BOARD
 # read live through the host-port window; the XDJ's host port has no window
 # (address and data registers), so its DSP RAM is read from the emulator's
 # dump at exit (CDJ_HPI_DUMP), with the deck playing.
-XDJ = BOARD == "xdj1000mk2"
+XDJ = BOARD in ("xdj1000mk2", "xdj700")
 IDLE_FILE, IDLE_ENV = ("build/dsp_c6747.idle", "CDJ_C6747_IDLE") if XDJ else ("build/dsp.idle", "CDJ_C6727_IDLE")
 PP_DSP, L2_BASE = 0x11821000, 0x11800000   # dsp/stems/shared.h DSPX_PP
 HALF = 512 if XDJ else 16                     # frames a ping-pong half (DSPX_HALF)

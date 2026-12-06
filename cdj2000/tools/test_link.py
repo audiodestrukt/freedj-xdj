@@ -18,6 +18,7 @@ BOARD = os.environ.get("BOARD", "cdj2000")
 MACHINE, NAME, OUR_MAC, OUR_IP = {
     "cdj2000":    ("cdj2000",    b"CDJ-2000",    bytes.fromhex("02cd20002001"), bytes([169, 254, 32, 1])),
     "xdj1000mk2": ("xdj1000mk2", b"XDJ-1000MK2", bytes.fromhex("02cd10001001"), bytes([169, 254, 16, 1])),
+    "xdj700":     ("xdj700",     b"XDJ-700",     bytes.fromhex("02cd07000701"), bytes([169, 254, 7, 1])),
 }[BOARD]
 IMAGE = "build/main.bin" if BOARD == "cdj2000" else f"build-{BOARD}/main.bin"
 
@@ -27,7 +28,7 @@ def dsp_idle_env(root=".", board=None):
     for this board's DSP (the CDJ-2000's C6727, the XDJ-1000MK2's C6747):
     without it the interpreted DSP falls behind real time and the deck with it."""
     board = board or BOARD
-    name, var = ("dsp_c6747.idle", "CDJ_C6747_IDLE") if board == "xdj1000mk2" else ("dsp.idle", "CDJ_C6727_IDLE")
+    name, var = ("dsp_c6747.idle", "CDJ_C6747_IDLE") if board in ("xdj1000mk2", "xdj700") else ("dsp.idle", "CDJ_C6727_IDLE")
     return {var: open(os.path.join(root, "build", name)).read().strip() + ":0:0xffffffff:4"}
 PEER_MAC, PEER_IP = bytes.fromhex("020000000002"), bytes([169, 254, 0, 2])
 MAGIC = b"Qspt1WmJOL"

@@ -8,8 +8,8 @@ namespace hid {
 
 const Map &board_map()
 {
-#if defined(BOARD_XDJ1000MK2)
-    return xdj1000mk2_map();
+#if defined(BOARD_XDJ1000MK2) || defined(BOARD_XDJ700)
+    return xdj1000mk2_map();   // XDJ-700: same SH7724 panel bus; its own map is a TODO for the real controls
 #else
     return cdj2000_map();
 #endif

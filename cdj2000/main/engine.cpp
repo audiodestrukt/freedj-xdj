@@ -42,7 +42,7 @@ constexpr int64_t kDecodeBudgetUs = 4000;       // per pass, after the DSP is fe
 // The same while a stem is muted: longer where the SH-4 makes the stems in
 // real time (the CDJ-2000); the XDJ's DSP makes its own, and a long pass
 // here held the screen's next frame back a panel frame (a hitch).
-#if BOARD_XDJ1000MK2
+#if BOARD_SH7724
 constexpr int64_t kStemsBudgetUs = 4000;
 #else
 constexpr int64_t kStemsBudgetUs = 14000;

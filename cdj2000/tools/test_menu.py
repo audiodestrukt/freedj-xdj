@@ -15,7 +15,7 @@ from panel_keys import key_msg
 
 W, H = 800, 480
 # The list rows: the XDJ skin's band (common/xdj_skin.h: y 102, 28 px rows), the CDJ-2000's overlay.
-Y0, RH = (102, 28) if MACHINE == "xdj1000mk2" else (48, 34)
+Y0, RH = (102, 28) if MACHINE in ("xdj1000mk2", "xdj700") else (48, 34)
 
 
 def wav():

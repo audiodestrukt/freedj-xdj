@@ -58,7 +58,7 @@ void diag(const char *what, int got, const uint8_t *rx)
 }
 } // namespace
 
-#if BOARD_XDJ1000MK2
+#if BOARD_SH7724
 // The XDJ-1000MK2's panel paces the link with BUSY, on the SH7724's PK0
 // (stock 1.45: the exchange at 0x0942A1C6 and its DMA-done handler, and the
 // waits at 0x0942B5E4 / 0x0942BA28). The panel reads ready when PK0 reads 0;
@@ -120,7 +120,7 @@ bool panel_ready() { return true; }
 
 bool panel_exchange(const Frame &lamps, Frame &report)
 {
-#if BOARD_XDJ1000MK2
+#if BOARD_SH7724
     struct Busy {                               // PK0 low for the frame, high after, however it ends
         Busy() { pkdr() = static_cast<uint8_t>(pkdr() & ~1); }
         ~Busy() {

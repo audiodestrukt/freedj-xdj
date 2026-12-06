@@ -29,6 +29,28 @@
  * model fills no centre reference in bytes 6-7 (its CDJ-2000 model does);
  * where the real panel reports the slider is not checked yet. */
 #define BOARD_TEMPO_CENTRE_REF 0
+#elif defined(BOARD_XDJ700)
+/* The XDJ-700: the same SH7724 as the XDJ-1000MK2, so the clock, DRAM map,
+ * Ethernet and LCDC are identical (and it builds the SH7724 family code,
+ * BOARD_SH7724, from the Makefile).  It has one USB controller, not two:
+ * the stick host is USB0 (0xA4D80000), where the MK2 puts its device-side
+ * service shell and reads the stick on USB1.  With one controller there is
+ * no USB1 DMA read path (main/usb.cpp); the stick is read by the CPU. */
+#define BOARD_NAME          "XDJ-700"
+#define BOARD_PCLK_HZ       41666667
+#define BOARD_STACK_TOP     0x97FFFFC0
+#define BOARD_HEAP_TOP      0x96F00000
+#define BOARD_ETH_BASE      0xA4600000u
+#define BOARD_ETH_LMON_LOW  0
+#define BOARD_ETH_ECMR      0x00000070u
+#define BOARD_ETH_FDR       0x00000707u
+#define BOARD_ETH_RFLR      0x000005EEu
+#define BOARD_ETH_KEEP_MAC  1
+#define BOARD_USB_BASE      0xA4D80000u     /* the single USB block: the stick port (USB0) */
+#define BOARD_PANEL_FRAME   32
+#define BOARD_HAS_DSP       1
+#define BOARD_HAS_BLACKFIN  0
+#define BOARD_TEMPO_CENTRE_REF 0
 #else
 #define BOARD_CDJ2000       1
 #define BOARD_NAME          "CDJ-2000"

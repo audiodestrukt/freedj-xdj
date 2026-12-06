@@ -20,7 +20,7 @@ namespace meter { int cpu_pct = -1, dsp_pct = -1; }
 #include "engine.h"
 #include "screen.h"
 #include "board.h"
-#if BOARD_XDJ1000MK2
+#if BOARD_SH7724
 #include "hidshell.h"
 #endif
 #include "pdb.h"
@@ -67,6 +67,8 @@ extern "C" int main()
     // One per board, so both can share a segment: 169.254.32.1 / .16.1.
 #if BOARD_CDJ2000
     static const uint8_t mac[6] = {0x02, 0xcd, 0x20, 0x00, 0x20, 0x01};
+#elif defined(BOARD_XDJ700)
+    static const uint8_t mac[6] = {0x02, 0xcd, 0x07, 0x00, 0x07, 0x01};
 #else
     static const uint8_t mac[6] = {0x02, 0xcd, 0x10, 0x00, 0x10, 0x01};
 #endif
@@ -164,7 +166,7 @@ extern "C" int main()
         stage(1);
         screen::service();
         stage(2);
-#if BOARD_XDJ1000MK2
+#if BOARD_SH7724
         hidshell::service();
 #endif
         stage(3);

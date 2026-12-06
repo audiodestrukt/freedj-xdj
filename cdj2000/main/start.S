@@ -9,7 +9,7 @@
     .section .text.start, "ax"
     .global _start
 _start:
-#if BOARD_XDJ1000MK2
+#if BOARD_SH7724
     /* Entered at P2 (0xA8000800), linked at P1 (0x88000800). Still at P2:
      * zero .bss through P2 (so no line of it sits dirty in the operand
      * cache over the Ethernet's DMA rings), then the caches on, as stock
@@ -53,7 +53,7 @@ cached:     .long 1f
     mov.l   stack_top, r15
     mov.l   fpscr_init, r0      /* the FPU as GCC's SH-4 code expects it at entry: */
     lds     r0, fpscr           /* double precision (PR), round to nearest, no traps */
-#if !BOARD_XDJ1000MK2                   /* (the XDJ zeroed it at P2, above) */
+#if !BOARD_SH7724                   /* (the XDJ zeroed it at P2, above) */
     mov.l   bss_start, r1
     mov.l   bss_end, r2
     mov     #0, r0

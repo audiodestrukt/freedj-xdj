@@ -2,6 +2,10 @@
 
 Updated 2026-12-02. Workspace: `/home/dan/sandbox/audiodestrukt/freedj-xdj`.
 
+Browser loader (WebHID, RAM only, runs the takeover below from Chrome):
+<https://audiodestrukt.github.io/freedj-xdj/installer/> — source in `web/installer/`,
+and how it works in [The WebHID loader](web-loader.md).
+
 ## Where we stopped
 
 The physical XDJ-1000MK2 runs stock firmware **1.45**. Redirected execution

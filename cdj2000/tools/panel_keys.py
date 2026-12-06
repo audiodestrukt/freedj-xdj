@@ -24,10 +24,18 @@ KEYS = {
         "load": (0x11, 0x01),
         "back": (0x13, 0x04), "range": (0x14, 0x02), "mt": (0x14, 0x04),   # analog ladders: hold > 100 ms
     },
+    # XDJ-700: same SH7724 panel bus as the MK2; reuse its map until the
+    # real controls are mapped (the firmware reuses the MK2 HID map too).
+    "xdj700": {
+        "play": (0x10, 0x01), "cue": (0x10, 0x02), "reloop": (0x10, 0x04), "rev": (0x10, 0x80),
+        "load": (0x11, 0x01),
+        "back": (0x13, 0x04), "range": (0x14, 0x02), "mt": (0x14, 0x04),
+    },
 }
 # The XDJ's touch-screen keys: the middle of each rect in common/xdj_skin.h.
 TAPS = {
     "xdj1000mk2": {"sync": (683, 360), "master": (760, 360), "slip": (37, 444), "menu": (581, 31)},
+    "xdj700":     {"sync": (683, 360), "master": (760, 360), "slip": (37, 444), "menu": (581, 31)},
 }
 LADDER_MS = 200      # long enough for a 100 ms settle, under suite load
 
@@ -40,7 +48,7 @@ def key_msg(name, ms=150, board=BOARD):
     """The key socket message pressing `name` for `ms`, or None if the board lacks it."""
     if name in KEYS.get(board, {}):
         off, mask = KEYS[board][name]
-        if board == "xdj1000mk2" and off >= 0x13: ms = max(ms, LADDER_MS)
+        if board in ("xdj1000mk2", "xdj700") and off >= 0x13: ms = max(ms, LADDER_MS)
         return f"0x{off:02x}:0x{mask:02x}:{ms}"
     if name in TAPS.get(board, {}):
         x, y = TAPS[board][name]
