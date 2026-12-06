@@ -50,6 +50,15 @@
   <section>
     <h2>Run it</h2>
     <p id="nohid" hidden>This browser has no WebHID. Open this page in Chrome or Edge.</p>
+    <p><label for="deck">Deck:
+      <select id="deck">
+        <option value="">Auto-detect (recommended)</option>
+        <option value="xdj1000mk2">XDJ-1000MK2</option>
+        <option value="xdj700">XDJ-700 (experimental)</option>
+      </select></label></p>
+    <p class="note">Auto-detect reads the deck and picks the right firmware. The
+       <strong>XDJ-700</strong> is experimental and not yet tested on hardware; it only ever
+       writes to RAM, so if it stalls, a power cycle brings the stock firmware back.</p>
     <button id="go">Connect and start FreeDJ</button>
     <div class="track"><div id="bar"></div></div>
     <div id="log"></div>

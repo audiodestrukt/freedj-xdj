@@ -14,15 +14,35 @@
 const VID = 0x2B73, PID = 0x0011;
 const P2 = 0xA0000000;
 const unc = a => (P2 | (a & 0x1FFFFFFF)) >>> 0;
-// host/xdj_bigscreen.py and host/xdj_takeover.py
-const GD_SLOT = 0x08088be4, GD_ORIGINAL = 0x09249376;
 const SENTINEL = 0xB5BBB9CE, MAGIC = 0x4A444631;
-const PARAMS = 0x08080A00, CODE = 0x08080B00, SCREEN_MBOX = 0x08080F00;
-const GAP_LO = 0x08080A00, GAP_HI = 0x08080F84;
 const TICKS_PER_MS = 10416.7;
 const STAGE = 0x14800000, TAKEOVER = 0x14900000, ARGS = 0x148FFF00;
 const HDR_MAGIC = 0x4B4C4446, PAD_REPORTS = 150;
 const STATUS = {1: 'ok', 2: 'idle timeout', 3: 'bad header', 4: 'short packet'};
+
+// The decks this page knows, with their stock-firmware takeover constants.
+// STAGE/TAKEOVER/ARGS (the DRAM staging) are shared: both are SH7724 with the
+// same 256 MB map. What differs per deck is the GD lever and the scratch gap
+// the fast loader stages its code in. The XDJ-1000MK2 path is proven on
+// hardware; the XDJ-700 values come from static analysis of stock v1.15
+// (docs/web-loader.md), verified in the emulator but NOT on hardware, so it is
+// marked experimental. Everything here is RAM-only: a power cycle restores
+// stock, so a wrong value crashes/hangs the deck at worst, never bricks it.
+const DECKS = {
+  xdj1000mk2: {
+    title: 'XDJ-1000MK2', experimental: false, pid: 0x0011, stockVersion: '1.45', fwdir: 'fw',
+    gdSlot: 0x08088be4, gdOriginal: 0x09249376,
+    params: 0x08080A00, code: 0x08080B00, mbox: 0x08080F00, gapLo: 0x08080A00, gapHi: 0x08080F84,
+  },
+  xdj700: {
+    title: 'XDJ-700', experimental: true, pid: null, stockVersion: '1.15', fwdir: 'fw/xdj700',
+    gdSlot: 0x0806dd40, gdOriginal: 0x08b2b34c,
+    // Scratch gap: a 48 KB 0xFF run in stock v1.15 (0x080f43b4..0x08100000),
+    // laid out like the MK2's. Not confirmed free in live RAM; if it is not,
+    // the fast upload fails and a power cycle restores stock.
+    params: 0x080f4400, code: 0x080f4500, mbox: 0x080f4900, gapLo: 0x080f4400, gapHi: 0x080f4984,
+  },
+};
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const hex = (v, n = 8) => '0x' + (v >>> 0).toString(16).padStart(n, '0');
@@ -121,18 +141,18 @@ class Deck {
 }
 
 // host/xdj_fastload.py's fast_upload.
-async function fastUpload(d, fastload, addr, data, progress) {
+async function fastUpload(d, cfg, fastload, addr, data, progress) {
   const code = padded(fastload);
-  const gap = await d.read(unc(GAP_LO), GAP_HI - GAP_LO);
+  const gap = await d.read(unc(cfg.gapLo), cfg.gapHi - cfg.gapLo);
   let dt, got, h, skipped, status;
   try {
-    await d.writeBytes(unc(CODE), code);
-    await d.writeLong(unc(PARAMS + 0), unc(addr));
-    await d.writeLong(unc(PARAMS + 4), data.length);
-    await d.writeLong(unc(PARAMS + 8), Math.floor(2000 * TICKS_PER_MS));
-    await d.writeLong(unc(SCREEN_MBOX), SENTINEL);
-    await d.writeLong(unc(GD_SLOT), unc(CODE));
-    if (await d.readLong(unc(GD_SLOT)) !== unc(CODE)) throw new Error('GD hook readback failed');
+    await d.writeBytes(unc(cfg.code), code);
+    await d.writeLong(unc(cfg.params + 0), unc(addr));
+    await d.writeLong(unc(cfg.params + 4), data.length);
+    await d.writeLong(unc(cfg.params + 8), Math.floor(2000 * TICKS_PER_MS));
+    await d.writeLong(unc(cfg.mbox), SENTINEL);
+    await d.writeLong(unc(cfg.gdSlot), unc(cfg.code));
+    if (await d.readLong(unc(cfg.gdSlot)) !== unc(cfg.code)) throw new Error('GD hook readback failed');
     await d.drain();
     const t0 = performance.now();
     await d.send('GD');
@@ -151,16 +171,16 @@ async function fastUpload(d, fastload, addr, data, progress) {
     dt = (performance.now() - t0) / 1000;
     await d.drain(500);
     const end = performance.now() + 7000;
-    while (await d.readLong(unc(SCREEN_MBOX)) !== MAGIC) {
+    while (await d.readLong(unc(cfg.mbox)) !== MAGIC) {
       if (performance.now() > end) throw new Error('the loader did not report');
       await sleep(200);
     }
-    [got, h, skipped, status] = [await d.readLong(unc(PARAMS + 12)), await d.readLong(unc(PARAMS + 16)),
-                                 await d.readLong(unc(PARAMS + 20)), await d.readLong(unc(PARAMS + 24))];
+    [got, h, skipped, status] = [await d.readLong(unc(cfg.params + 12)), await d.readLong(unc(cfg.params + 16)),
+                                 await d.readLong(unc(cfg.params + 20)), await d.readLong(unc(cfg.params + 24))];
   } finally {
-    await d.writeLong(unc(GD_SLOT), GD_ORIGINAL);
-    await d.blastWrite(unc(GAP_LO), gap);
-    if (await d.readLong(unc(GD_SLOT)) !== GD_ORIGINAL) d.log('GD restore failed: power-cycle the deck', 'bad');
+    await d.writeLong(unc(cfg.gdSlot), cfg.gdOriginal);
+    await d.blastWrite(unc(cfg.gapLo), gap);
+    if (await d.readLong(unc(cfg.gdSlot)) !== cfg.gdOriginal) d.log('GD restore failed: power-cycle the deck', 'bad');
   }
   const want = hostSum(data);
   d.log(`uploaded ${got} of ${data.length} bytes in ${dt.toFixed(1)} s (${(data.length / dt / 1024).toFixed(0)} KB/s); ` +
@@ -174,21 +194,21 @@ async function fetchBin(path) {
   return new Uint8Array(await r.arrayBuffer());
 }
 
-// Stock 1.45: the full takeover.
-async function takeover(d, fw, progress) {
+// Stock firmware: the full takeover.
+async function takeover(d, cfg, fw, progress) {
   if (STAGE + fw.image.length > TAKEOVER) throw new Error('the image overlaps the takeover code');
-  const gap = await d.read(unc(GAP_LO), 0x100);
-  if (!gap.every(b => b === 0xFF)) throw new Error('the scratch area is not as stock 1.45 leaves it; stopping without changing anything');
+  const gap = await d.read(unc(cfg.gapLo), 0x100);
+  if (!gap.every(b => b === 0xFF)) throw new Error(`the scratch area is not as stock ${cfg.stockVersion} leaves it; stopping without changing anything`);
   d.log('uploading FreeDJ (about 15 s)…');
-  await fastUpload(d, fw.fastload, STAGE, fw.image, f => progress(0.05 + 0.85 * f));
+  await fastUpload(d, cfg, fw.fastload, STAGE, fw.image, f => progress(0.05 + 0.85 * f));
   d.log('writing the takeover code…');
   await d.writeBytes(unc(TAKEOVER), fw.takeover, f => progress(0.9 + 0.08 * f));
   const back = await d.read(unc(TAKEOVER), fw.takeover.length);
   if (!back.every((b, i) => b === fw.takeover[i])) throw new Error('takeover readback mismatch; nothing run');
   await d.writeLong(unc(ARGS + 0), unc(STAGE));
   await d.writeLong(unc(ARGS + 4), fw.image.length);
-  await d.writeLong(unc(GD_SLOT), unc(TAKEOVER));
-  if (await d.readLong(unc(GD_SLOT)) !== unc(TAKEOVER)) throw new Error('GD hook readback failed');
+  await d.writeLong(unc(cfg.gdSlot), unc(TAKEOVER));
+  if (await d.readLong(unc(cfg.gdSlot)) !== unc(TAKEOVER)) throw new Error('GD hook readback failed');
   d.log('handing the deck to FreeDJ…');
   await d.send('GD');
   progress(1);
@@ -217,6 +237,14 @@ async function reload(d, fw, progress) {
   progress(1);
 }
 
+// A deck whose stock version this page does not recognise: report what it
+// said and write nothing. (Pick a specific deck from the menu to force it.)
+function identify(v, log) {
+  log(`deck answers ?V -> ${v ? JSON.stringify(v) : '(nothing)'}`);
+  log('this is not a deck this page recognises, so nothing was written.', 'bad');
+  log('If it is a Pioneer deck you want supported, send the ?V reply above to the FreeDJ project.');
+}
+
 window.addEventListener('DOMContentLoaded', async () => {
   const $ = id => document.getElementById(id);
   const logEl = $('log'), bar = $('bar'), btn = $('go');
@@ -232,23 +260,45 @@ window.addEventListener('DOMContentLoaded', async () => {
   if (!('hid' in navigator)) {
     $('nohid').hidden = false; btn.disabled = true; return;
   }
+  const loadFw = async (cfg) => {
+    let man = null;
+    try { man = await (await fetch(`${cfg.fwdir}/manifest.json`, {cache: 'no-cache'})).json(); } catch {}
+    let fw;
+    try {
+      fw = {image: padded(await fetchBin(`${cfg.fwdir}/main.bin`)), fastload: padded(await fetchBin(`${cfg.fwdir}/fastload.bin`)),
+            takeover: padded(await fetchBin(`${cfg.fwdir}/takeover.bin`))};
+    } catch { throw new Error(`${cfg.title} firmware is not published to this page yet (${cfg.fwdir}/)`); }
+    if (man && hostSum(fw.image) !== man.image_hash) throw new Error('the downloaded image does not match the manifest; reload the page');
+    return fw;
+  };
   btn.addEventListener('click', async () => {
     btn.disabled = true; logEl.textContent = ''; progress(0);
     let dev;
     try {
-      const fw = {image: padded(await fetchBin('fw/main.bin')), fastload: padded(await fetchBin('fw/fastload.bin')),
-                  takeover: padded(await fetchBin('fw/takeover.bin'))};
-      if (manifest && hostSum(fw.image) !== manifest.image_hash) throw new Error('the downloaded image does not match the manifest; reload the page');
-      [dev] = await navigator.hid.requestDevice({filters: [{vendorId: VID, productId: PID}]});
+      const picked = DECKS[$('deck').value] || null;       // null = auto-detect
+      // Filter to the chosen deck's USB id when known; otherwise any Pioneer deck.
+      const filters = [picked && picked.pid ? {vendorId: VID, productId: picked.pid} : {vendorId: VID}];
+      [dev] = await navigator.hid.requestDevice({filters});
       if (!dev) throw new Error('no deck chosen');
       if (!dev.opened) await dev.open();
       const d = new Deck(dev, log);
       await d.exchange('$CDJ');
       const v = (await d.exchange('?V')).trim();
       log(`deck answers: ${v || '(nothing)'}`);
-      if (v === 'FREEDJ') await reload(d, fw, progress);
-      else if (v === '1.45') await takeover(d, fw, progress);
-      else throw new Error(`firmware ${JSON.stringify(v)}: this needs stock 1.45 (or FreeDJ running)`);
+
+      if (v === 'FREEDJ') {
+        // FreeDJ is already running, so ?V no longer says which deck this is:
+        // the staging addresses are shared, but the image is per deck, and
+        // pushing the wrong one would hang the deck. Ask instead of guessing.
+        if (!picked) throw new Error('FreeDJ is already running, so this page cannot tell which deck it is: pick your deck from the menu above and press the button again');
+        await reload(d, await loadFw(picked), progress);
+      } else {
+        const cfg = picked || Object.values(DECKS).find(c => c.stockVersion === v);
+        if (!cfg) { identify(v, log); return; }
+        if (cfg.experimental)
+          log(`${cfg.title}: EXPERIMENTAL takeover, not yet tested on hardware. If it stalls, power-cycle the deck — the flash is untouched, so stock comes back.`, 'bad');
+        await takeover(d, cfg, await loadFw(cfg), progress);
+      }
       log('done: FreeDJ is starting on the deck. Power-cycle to go back to the stock firmware.', 'good');
     } catch (e) {
       log(`stopped: ${e.message}`, 'bad');
