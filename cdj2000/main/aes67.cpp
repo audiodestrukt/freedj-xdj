@@ -7,7 +7,8 @@
 
 namespace aes67 {
 namespace {
-constexpr int kFrames = 192;                     // 4 ms a packet
+constexpr int kFrames = 192;                     // 4.35 ms a packet at kRate
+constexpr uint32_t kRate = 44100;                // the DAC's, as engine.cpp
 constexpr int kFifo = 8192;                      // frames tapped, not yet sent (a power of two)
 int16_t fifo[2 * kFifo];
 uint32_t fifo_w, fifo_r;                         // frame counts, free-running
@@ -62,8 +63,8 @@ void start(uint32_t ip, uint16_t port)
     sent = dac_frames();
     packets = silent = failed = 0;
     on = true;
-    con_printf("aes67: L24/48000/2 to %u.%u.%u.%u:%u, %d frames a packet\n",
-               ip & 255, ip >> 8 & 255, ip >> 16 & 255, ip >> 24, dport, kFrames);
+    con_printf("aes67: L24/%u/2 to %u.%u.%u.%u:%u, %d frames a packet\n",
+               kRate, ip & 255, ip >> 8 & 255, ip >> 16 & 255, ip >> 24, dport, kFrames);
 }
 
 void tap(const int16_t *lr, int frames)
@@ -92,7 +93,7 @@ void service()
     // Nothing going to the DAC: it plays silence, and so do we, on its clock.
     const uint32_t dac = dac_frames();
     for (int n = 0; static_cast<int32_t>(dac - (sent + kFrames)) >= 0 && n < 16; n++) send(nullptr);
-    if (static_cast<int32_t>(dac - sent) > 48000) sent = dac;   // a long stall: catch the clock up, don't burst
+    if (static_cast<int32_t>(dac - sent) > static_cast<int32_t>(kRate)) sent = dac;   // a second's stall: catch the clock up, don't burst
     static uint32_t last;
     if (packets - last >= 250 * 5) {                       // every ~5 s
         last = packets;
