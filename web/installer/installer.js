@@ -251,11 +251,16 @@ window.addEventListener('DOMContentLoaded', async () => {
   const log = (s, cls) => { const p = document.createElement('div'); p.textContent = s; if (cls) p.className = cls; logEl.appendChild(p); logEl.scrollTop = 1e9; };
   const progress = f => { bar.style.width = `${Math.round(f * 100)}%`; };
 
-  let manifest = null;
-  try {
-    manifest = await (await fetch('fw/manifest.json', {cache: 'no-cache'})).json();
-    $('build').textContent = `${manifest.commit.slice(0, 7)}, built ${manifest.built}`;
-  } catch { $('build').textContent = 'no firmware published here'; }
+  // One line per deck whose firmware is actually published here, so the page
+  // never implies a build it cannot serve.
+  const builds = [];
+  for (const [key, cfg] of Object.entries(DECKS)) {
+    try {
+      const m = await (await fetch(`${cfg.fwdir}/manifest.json`, {cache: 'no-cache'})).json();
+      builds.push(`${cfg.title} ${m.commit.slice(0, 7)}, built ${m.built}`);
+    } catch { /* not published for this deck */ }
+  }
+  $('build').textContent = builds.length ? builds.join(' \u00b7 ') : 'no firmware published here';
 
   if (!('hid' in navigator)) {
     $('nohid').hidden = false; btn.disabled = true; return;

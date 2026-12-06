@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>FreeDJ for the XDJ-1000MK2</title>
+<title>FreeDJ for the XDJ-1000MK2 and XDJ-700</title>
 <style>
   :root { --bg: #0d0f12; --panel: #161a20; --text: #e6e8eb; --dim: #8a929c; --accent: #2f7fe0; --good: #3cc850; --bad: #e05a4a; }
   * { box-sizing: border-box; }
@@ -28,20 +28,23 @@
 </head>
 <body>
 <main>
-  <h1>FreeDJ for the XDJ-1000MK2</h1>
-  <p class="sub">Run the open FreeDJ firmware on your deck, from this page, over USB.</p>
+  <h1>FreeDJ for the XDJ-1000MK2 and XDJ-700</h1>
+  <p class="sub">Run the open FreeDJ firmware on your deck, from this page, over USB.
+     The XDJ-1000MK2 is tested on hardware; the XDJ-700 is experimental.</p>
 
   <section>
     <h2>What this does</h2>
     <p>It loads FreeDJ into the deck's memory through the stock firmware's USB service shell and starts it.
        <strong>Nothing is written to flash:</strong> switch the deck off and on and it boots the stock firmware again, unchanged.</p>
-    <p class="note">Build: <span id="build">…</span></p>
+    <p class="note">Builds on this page: <span id="build">…</span></p>
   </section>
 
   <section>
     <h2>Before you start</h2>
     <ol>
-      <li>The deck must run stock firmware <strong>1.45</strong> (the page checks, and stops if not).</li>
+      <li>The deck must run the stock firmware the page knows: <strong>1.45</strong> on the
+          XDJ-1000MK2, <strong>1.15</strong> on the XDJ-700. It checks with the deck first and
+          stops without writing anything if the answer is something else.</li>
       <li>Connect the deck's rear USB port (the one rekordbox uses) to this computer, and switch it on.</li>
       <li>Use Chrome, Edge or another Chromium browser (WebHID). On Linux the browser needs access to the deck's <code>hidraw</code> device (a udev rule for vendor <code>2b73</code>).</li>
     </ol>
