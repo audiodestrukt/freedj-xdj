@@ -1,0 +1,649 @@
+// Tests for the WebHID installer (web/installer/installer.js) and the payload
+// files it serves. Node's own test runner, no dependencies, no deck:
+//
+//   node --test host/test_web_installer.mjs        (or: make test-web)
+//
+// Static checks tie the per-deck constants together: DECKS in installer.js,
+// host/payloads/Makefile and fastload.c, web/publish.sh, the committed
+// fw/**/fastload.bin and takeover.bin (their literal addresses), manifests.
+//
+// Behaviour checks run the page unmodified in a vm context (stub DOM and
+// WebHID) against a simulated deck: stock's HID shell ($CDJ, ?V, BR, LW, GD)
+// over sparse RAM, both USB controllers' registers, the fast loader (it
+// receives the stream and hashes it like fastload.c, but only if the binary
+// written is linked for this deck and reads its HID controller, else it
+// crashes or hears nothing, as on hardware), the takeover, and FreeDJ's own
+// shell (FL/GO). The deck models carry what the real decks showed: on an
+// XDJ-700 (freedj-xdj#1) the HID shell is on USB1 and stock dies once the
+// image lands in its RAM at 0x14000000..0x14A00000.
+// Page time runs 25x faster than real time, so its 5 s and 2 s timeouts cost
+// a fraction of that here.
+import {test, describe} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import {fileURLToPath} from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const WEB = path.join(ROOT, 'web/installer');
+const read = p => fs.readFileSync(path.join(ROOT, p));
+const SRC = read('web/installer/installer.js').toString();
+
+// Every test gets 20 s: a page that hangs (a write that never times out) fails.
+const it = (name, fn) => test(name, {timeout: 20000}, fn);
+const P2 = a => (0xA0000000 | (a & 0x1FFFFFFF)) >>> 0;
+const phys = a => (a & 0x1FFFFFFF) >>> 0;
+const hex = v => '0x' + (v >>> 0).toString(16).padStart(8, '0');
+// Objects made inside the page's vm context are not deepEqual to ours.
+const plain = x => JSON.parse(JSON.stringify(x));
+const words = buf => { const o = []; for (let i = 0; i + 4 <= buf.length; i += 4) o.push(buf.readUInt32LE(i)); return o; };
+const pad4 = b => { const n = (b.length + 3) & ~3; if (n === b.length) return b; const o = Buffer.alloc(n); b.copy(o); return o; };
+// payloads/checksum.c / fastload.c's hash, written out again here.
+const sum = buf => { let s = 0; const w = words(pad4(buf)); for (let i = 0; i < w.length; i++) s = ((((s << 5) | (s >>> 27)) >>> 0) + ((w[i] ^ i) >>> 0)) >>> 0; return s; };
+const HDR = 0x4B4C4446, MAGIC = 0x4A444631, SENTINEL = 0xB5BBB9CE;
+const FW = {
+  mk2: {main: read('web/installer/fw/main.bin'), fastload: read('web/installer/fw/fastload.bin'), takeover: read('web/installer/fw/takeover.bin'),
+        manifest: JSON.parse(read('web/installer/fw/manifest.json'))},
+  x700: {main: read('web/installer/fw/xdj700/main.bin'), fastload: read('web/installer/fw/xdj700/fastload.bin'), takeover: read('web/installer/fw/xdj700/takeover.bin'),
+         manifest: JSON.parse(read('web/installer/fw/xdj700/manifest.json'))},
+};
+
+// ---------------------------------------------------------------- the deck
+
+// USB controller registers as the decks showed them (?probe on an XDJ-700;
+// the MK2's USB0 is the same kind of function controller). Unlisted: 0.
+const FUNCTION_REGS = {0x00: 0x0411, 0x04: 0x0501, 0x08: 0x0002, 0x20: 0x0820, 0x22: 0x8000, 0x28: 0x0807, 0x2A: 0x8014,
+  0x2C: 0x0800, 0x30: 0x9f00, 0x36: 0x0040, 0x3A: 0x0081, 0x40: 0x60b0, 0x42: 0x4000, 0x46: 0x0020, 0x50: 0x0013,
+  0x5E: 0x0040, 0x60: 0x0005, 0x64: 0x0007, 0x78: 0x8000, 0x7A: 0x0001, 0x7C: 0x0041};
+const FUNCTION_PIPES = {5: {0x68: 0x0000, 0x6A: 0x0004, 0x6C: 0x0040}, 6: {0x68: 0x8006, 0x6A: 0x0004, 0x6C: 0x0040},
+  7: {0x68: 0x8017, 0x6A: 0x0005, 0x6C: 0x0014}};
+const HOST_REGS = {0x00: 0x04e1, 0x04: 0x0400, 0x30: 0x0700, 0x32: 0x4030, 0x36: 0x03ff, 0x38: 0x03ff, 0x3A: 0x03ff,
+  0x40: 0x0080, 0x42: 0x1000, 0x5E: 0x0040, 0x60: 0x0040, 0x64: 0x0005};
+const HOST_PIPES = Object.fromEntries([...Array(9)].map((_, i) => [i + 1, {0x6A: 0x0048, 0x6C: 0x0040}]));
+
+const MODELS = {
+  xdj1000mk2: {pid: 0x0011, version: '1.45', gdSlot: 0x08088be4, gdOriginal: 0x09249376, code: 0x08080B00, params: 0x08080A00,
+    mbox: 0x08080F00, gap: [0x08080A00, 0x08080F84], hid: 0xA4D80000, live: [],
+    usb: {0xA4D8: [FUNCTION_REGS, FUNCTION_PIPES], 0xA4D9: [{}, {}]},
+    // stock fills unused DRAM with 0xAA (host/payloads/scan.c)
+    fill: p => (p >= 0x09400000 && p < 0x0A400000) || (p >= 0x14000000 && p < 0x15000000) ? 0xAA : p < 0x09400000 ? 0x5C : 0x00},
+  xdj700: {pid: 0x0008, version: '1.15', gdSlot: 0x0806dd40, gdOriginal: 0x08b2b34c, code: 0x080f4500, params: 0x080f4400,
+    mbox: 0x080f4900, gap: [0x080f43b4, 0x08100000], hid: 0xA4D90000, live: [[0x14000000, 0x14A00000]],
+    usb: {0xA4D8: [HOST_REGS, HOST_PIPES], 0xA4D9: [FUNCTION_REGS, FUNCTION_PIPES]},
+    // no 0xAA: data, and zeroed blocks (in use or not); 0x09500000.. is zeros
+    fill: p => p < 0x09500000 ? 0x37 : 0x00},
+};
+
+class SimDeck {
+  // opts: stock (FREEDJ for FreeDJ already running, or another ?V), corrupt
+  // (flip a byte in the stream), gapDirty, pipeselResets (stock reselects its
+  // reply pipe after every reply, as the XDJ-700 did).
+  constructor(model, opts = {}) {
+    this.m = MODELS[model]; this.opts = opts;
+    this.mem = new Map(); this.regs = {}; this.pipes = {};
+    for (const [hi, [r, p]] of Object.entries(this.m.usb)) {
+      this.regs[hi] = {...r}; this.pipes[hi] = JSON.parse(JSON.stringify(p));
+    }
+    this.state = opts.stock === 'FREEDJ' ? 'freedj' : 'stock';
+    this.cmds = []; this.lw = []; this.reports = 0; this.staged = []; this.boot = null; this.go = null; this.results = [];
+    this.acceptedWhileDead = 0;
+    this.wr32(this.m.gdSlot, this.m.gdOriginal);
+    if (opts.gapDirty) this.mem.set(phys(this.m.params) + 8, 0x00);
+    this.dev = new EventTarget();
+    Object.assign(this.dev, {opened: false, productName: `${model} HID`, vendorId: 0x2B73, productId: this.m.pid,
+      collections: [{outputReports: [{reportId: 0}]}],
+      open: async () => { this.dev.opened = true; }, close: async () => { this.dev.opened = false; },
+      sendReport: (id, data) => this.sendReport(data)});
+  }
+  isReg(p) { return p >= 0x04D80000 && p < 0x04DA0000; }
+  rd(a) {
+    const p = phys(a);
+    if (this.isReg(p)) {
+      const hi = (P2(p) >>> 16).toString(10), o = p & 0xFFFE, sel = (this.regs[hi][0x64] || 0) & 0xF;
+      const v = o >= 0x68 && o < 0x70 ? ((this.pipes[hi][sel] || {})[o] || 0) : (this.regs[hi][o] || 0);
+      return p & 1 ? v & 0xFF : v >> 8;
+    }
+    if (this.mem.has(p)) return this.mem.get(p);
+    if (p >= this.m.gap[0] && p < this.m.gap[1]) return 0xFF;
+    return this.m.fill(p);
+  }
+  rd32(a) { return (this.rd(a) | this.rd(a + 1) << 8 | this.rd(a + 2) << 16 | this.rd(a + 3) << 24) >>> 0; }
+  wr32(a, v) { for (let i = 0; i < 4; i++) this.mem.set(phys(a) + i, (v >>> (8 * i)) & 0xFF); }
+  bytes(a, n) { const o = Buffer.alloc(n); for (let i = 0; i < n; i++) o[i] = this.rd(a + i); return o; }
+  reply(s) {
+    setImmediate(() => {
+      const b = new Uint8Array(64); b.set(new TextEncoder().encode(s + '\r\n'));
+      const e = new Event('inputreport'); e.data = new DataView(b.buffer); this.dev.dispatchEvent(e);
+    });
+  }
+  // A dead deck's controller takes one more report into its buffer, then NAKs
+  // for good: the browser's write never settles.
+  async sendReport(data) {
+    this.reports++;
+    if (this.state === 'dead' && this.acceptedWhileDead++ > 0) return new Promise(() => {});
+    if (this.state === 'dead') return;
+    const u8 = new Uint8Array(data);
+    if (this.state === 'loader') return this.loaderPacket(u8);
+    if (this.state === 'fl') return this.flPacket(u8);
+    let n = u8.length; while (n && !u8[n - 1]) n--;
+    const cmd = String.fromCharCode(...u8.subarray(0, n)).replace(/\r$/, '');
+    this.cmds.push(cmd);
+    this.state === 'freedj' ? this.freedjCommand(cmd) : this.stockCommand(cmd);
+    if (this.opts.pipeselResets) this.regs[this.m.hid >>> 16][0x64] = 7;
+  }
+  stockCommand(cmd) {
+    let m;
+    if (cmd === '$CDJ') return this.reply('Welcome');
+    if (cmd === '?V') return this.reply(this.opts.stock || this.m.version);
+    if (cmd === 'GD') return this.gd();
+    if ((m = cmd.match(/^([0-9a-f]+),([0-9a-f]+)(BR|LW)$/))) {
+      const a = parseInt(m[1], 16) >>> 0, v = parseInt(m[2], 16) >>> 0;
+      if (m[3] === 'BR') return this.reply([...this.bytes(a, v + 1)].map(x => x.toString(16).padStart(2, '0')).join(' ') + ' ');
+      this.lw.push([a, v]);
+      if (this.isReg(phys(a))) {
+        if ((phys(a) & 0xFFFF) !== 0x64) throw new Error(`sim: LW to a USB register other than PIPESEL: ${cmd}`);
+        this.regs[(P2(a) >>> 16).toString(10)][0x64] = v >>> 16;     // the high half lands on 0x64
+      } else this.wr32(a, v);
+      return this.reply('R');
+    }
+    this.reply('?');
+  }
+  gd() {
+    const t = this.rd32(this.m.gdSlot);
+    if (t === this.m.gdOriginal) return;
+    if (t === P2(0x14900000)) {                              // the takeover
+      const src = this.rd32(0x148FFF00), len = this.rd32(0x148FFF04);
+      this.boot = {src, len, takeover: this.bytes(0x14900000, this.opts.takeoverLen || 180), image: this.bytes(src, len)};
+      this.state = 'booted';
+      return;
+    }
+    // The fast loader, if it is one for this deck: position-dependent, so its
+    // literals must name this deck's params, mailbox and its own code; it
+    // polls one USB controller's BRDYSTS.
+    const w = new Set(); for (let o = 0; o < 0x300; o += 4) w.add(this.rd32(t + o));
+    const linked = t === P2(this.m.code) && w.has(P2(this.m.params)) && w.has(P2(this.m.mbox)) &&
+                   [...w].some(x => x > t && x < t + 0x300);
+    if (!linked) { this.state = 'dead'; this.crash = `GD jumped to ${hex(t)}: not a loader linked there`; return; }
+    if (!w.has((this.m.hid | 0x46) >>> 0)) {                 // runs, never sees a packet: idle timeout
+      this.loaderResult(0, 0, 0, 2); return;
+    }
+    this.state = 'loader';
+    this.L = {dst: this.rd32(this.m.params), n: this.rd32(this.m.params + 4), got: 0, skipped: 0, hdr: false};
+  }
+  loaderPacket(u8) {
+    const L = this.L, dv = new DataView(u8.buffer, u8.byteOffset, 64);
+    if (!L.hdr) {
+      if (dv.getUint32(0, true) === HDR && dv.getUint32(4, true) === HDR) {
+        if (dv.getUint32(8, true) !== L.dst || dv.getUint32(12, true) !== L.n) return this.loaderDone(3);
+        L.hdr = true;
+      } else L.skipped++;
+      return;
+    }
+    const want = Math.min(64, L.n - L.got);
+    for (let i = 0; i < want; i++) this.mem.set(phys(L.dst) + L.got + i, u8[i] ^ (this.opts.corrupt && L.got === 64 && i === 5 ? 1 : 0));
+    L.got += want;
+    if (L.got >= L.n) this.loaderDone(1);
+  }
+  loaderDone(status) {
+    const L = this.L;
+    this.staged.push([phys(L.dst), L.got]);
+    this.loaderResult(L.got, sum(this.bytes(L.dst, L.got)), L.skipped, status);
+    const lo = phys(L.dst), hi = lo + L.got;
+    if (this.m.live.some(([a, b]) => lo < b && hi > a)) { this.state = 'dead'; this.crash = `stock's RAM at ${hex(lo)} overwritten`; }
+  }
+  loaderResult(got, h, skipped, status) {
+    const P = this.m.params;
+    this.wr32(P + 12, got); this.wr32(P + 16, h); this.wr32(P + 20, skipped); this.wr32(P + 24, status);
+    this.wr32(this.m.mbox, MAGIC);
+    this.results.push({got, h, skipped, status});
+    this.state = 'stock';
+  }
+  // FreeDJ's own shell (host/xdj_freedj.py): FL streams raw reports, GO jumps.
+  freedjCommand(cmd) {
+    let m;
+    if (cmd === '$CDJ') return this.reply('Welcome');
+    if (cmd === '?V') return this.reply('FREEDJ');
+    if ((m = cmd.match(/^([0-9a-f]+),([0-9a-f]+)FL$/))) {
+      this.F = {dst: parseInt(m[1], 16) >>> 0, n: parseInt(m[2], 16), got: 0}; this.state = 'fl'; return this.reply('FL go');
+    }
+    if ((m = cmd.match(/^([0-9a-f]+),([0-9a-f]+)LW$/))) { this.wr32(parseInt(m[1], 16), parseInt(m[2], 16)); return this.reply('R'); }
+    if ((m = cmd.match(/^([0-9a-f]+)GO$/))) { this.go = {to: parseInt(m[1], 16) >>> 0, src: this.rd32(0x148FFF00), len: this.rd32(0x148FFF04)}; return; }
+    this.reply('?');
+  }
+  flPacket(u8) {
+    const F = this.F, want = Math.min(64, F.n - F.got);
+    for (let i = 0; i < want; i++) this.mem.set(phys(F.dst) + F.got + i, u8[i]);
+    F.got += want;
+    if (F.got >= F.n) { this.state = 'freedj'; this.reply(`FL ${sum(this.bytes(F.dst, F.n)).toString(16).padStart(8, '0')}`); }
+  }
+  // Every LW the page sent into [lo, hi) (physical).
+  writesIn(lo, hi) { return this.lw.filter(([a]) => phys(a) >= lo && phys(a) < hi); }
+}
+
+// ---------------------------------------------------------------- the page
+
+const K = 25;
+function page({search = '', deck = null, select = '', files = {}, hid = true} = {}) {
+  const t0 = performance.now(), logs = [], els = {}, filters = [], hidL = {};
+  const el = id => els[id] ??= {
+    id, value: '', hidden: true, disabled: false, style: {}, scrollTop: 0, listeners: {}, _t: '',
+    get textContent() { return this._t; }, set textContent(v) { this._t = v; if (id === 'log') logs.length = 0; },
+    appendChild(c) { logs.push({text: c.textContent, cls: c.className || ''}); },
+    addEventListener(t, f) { (this.listeners[t] ??= []).push(f); },
+  };
+  el('deck').value = select;
+  const resp = buf => buf === null
+    ? {ok: false, status: 404, json: async () => { throw new Error('404'); }, arrayBuffer: async () => { throw new Error('404'); }}
+    : {ok: true, status: 200, json: async () => JSON.parse(buf.toString()),
+       arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length)};
+  const fetchStub = async url => {
+    const rel = String(url).split('?')[0];
+    if (rel in files) return resp(files[rel]);
+    const p = path.join(WEB, rel);
+    return resp(fs.existsSync(p) ? fs.readFileSync(p) : null);
+  };
+  let onLoad;
+  const navigator = hid ? {hid: {
+    async requestDevice({filters: f}) {
+      filters.push(f);
+      return deck && f.some(x => x.vendorId === 0x2B73 && (x.productId === undefined || x.productId === deck.m.pid)) ? [deck.dev] : [];
+    },
+    addEventListener(t, f) { (hidL[t] ??= []).push(f); },
+    removeEventListener(t, f) { hidL[t] = (hidL[t] || []).filter(x => x !== f); },
+  }} : {};
+  const ctx = vm.createContext({
+    location: {search}, navigator, console: {log() {}, warn() {}, error() {}},
+    document: {getElementById: el, createElement: () => ({textContent: '', className: ''})},
+    window: {addEventListener: (t, f) => { if (t === 'DOMContentLoaded') onLoad = f; }},
+    performance: {now: () => (performance.now() - t0) * K},
+    setTimeout: (f, ms = 0) => setTimeout(f, ms / K), clearTimeout,
+    TextEncoder, URLSearchParams, fetch: fetchStub,
+  });
+  vm.runInContext(SRC, ctx, {filename: 'installer.js'});
+  const self = {
+    g: expr => vm.runInContext(expr, ctx), logs, el, filters, hidL,
+    text: () => logs.map(l => l.text).join('\n'),
+    stopped: () => (logs.find(l => l.text.startsWith('stopped: ')) || {text: ''}).text,
+    async load() { await onLoad(); return self; },
+    async click() { await onLoad(); for (const f of el('go').listeners.click || []) await f(); return self; },
+  };
+  return self;
+}
+const run = async (model, {search = '', select = '', files, deckOpts} = {}) => {
+  const deck = new SimDeck(model, deckOpts);
+  const p = await page({search, deck, select, files}).click();
+  return {deck, p, t: p.text()};
+};
+
+// ---------------------------------------------------------------- static
+
+describe('payloads and per-deck constants', () => {
+  const p = page();
+  const DECKS = p.g('DECKS');
+  const [STAGE, TAKEOVER, ARGS] = [p.g('STAGE'), p.g('TAKEOVER'), p.g('ARGS')];
+  const make = read('host/payloads/Makefile').toString();
+  const fastloadC = read('host/payloads/fastload.c').toString();
+  const publish = read('web/publish.sh').toString();
+  // fastload.c's defaults are the MK2 build; the Makefile's -D flags the XDJ-700's.
+  // Missing pieces parse as NaN and fail the tests that need them, by name.
+  const num = m => m ? parseInt(m[1], 16) : NaN;
+  const def = n => num(fastloadC.match(new RegExp(`#define ${n}\\s+(0x[0-9A-Fa-f]+)u`)));
+  const rule = make.match(/^fastload_xdj700\.elf:[^\n]*\n((?:\t[^\n]*\n)+)/m)?.[1] || '';
+  const flag = n => num(rule.match(new RegExp(`-D${n}=(0x[0-9A-Fa-f]+)u?`)));
+  const builds = {
+    xdj1000mk2: {bin: FW.mk2.fastload, params: def('FL_PARAMS'), mbox: def('FL_MBOX'), usb: def('FL_USB'),
+                 text: num(make.match(/fastload\.elf[^\n]*\n\t[^\n]*-Ttext=(0x[0-9A-Fa-f]+)/))},
+    xdj700: {bin: FW.x700.fastload, params: flag('FL_PARAMS'), mbox: flag('FL_MBOX'), usb: flag('FL_USB'),
+             text: num(rule.match(/-Ttext=(0x[0-9A-Fa-f]+)/))},
+  };
+
+  it('the Makefile builds an XDJ-700 fast loader with its own addresses and USB controller', () => {
+    assert.ok(rule, 'no fastload_xdj700.elf rule in host/payloads/Makefile');
+    for (const k of ['params', 'mbox', 'usb', 'text']) assert.ok(Number.isFinite(builds.xdj700[k]), `fastload_xdj700: no ${k} in the rule`);
+    for (const k of ['params', 'mbox', 'usb']) assert.ok(Number.isFinite(builds.xdj1000mk2[k]), `fastload.c: no FL_${k === 'mbox' ? 'MBOX' : k.toUpperCase()} default`);
+    assert.ok(Number.isFinite(builds.xdj1000mk2.text), 'Makefile: no link address for fastload.elf');
+    assert.equal(builds.xdj700.usb, 0xA4D90000, 'the XDJ-700 HID shell is on USB1');
+    assert.equal(builds.xdj1000mk2.usb, 0xA4D80000, 'the MK2 HID shell is on USB0');
+  });
+
+  for (const [key, b] of Object.entries(builds)) {
+    it(`${key}: the loader build matches DECKS (params, mailbox, code address)`, () => {
+      const cfg = DECKS[key];
+      assert.equal(b.params, P2(cfg.params), 'params');
+      assert.equal(b.mbox, P2(cfg.mbox), 'mailbox');
+      assert.equal(b.text, P2(cfg.code), 'link address');
+    });
+    it(`${key}: the committed fastload.bin is linked for this deck and reads its HID controller`, () => {
+      const cfg = DECKS[key], w = new Set(words(b.bin)), code = P2(cfg.code);
+      assert.ok(w.has(P2(cfg.params)), `no params literal ${hex(P2(cfg.params))}`);
+      assert.ok(w.has(P2(cfg.mbox)), `no mailbox literal ${hex(P2(cfg.mbox))}`);
+      assert.ok([...w].some(x => x > code && x < code + b.bin.length), 'no call into its own code: linked elsewhere');
+      for (const o of [0x2C, 0x2E, 0x46, 0x120]) assert.ok(w.has((b.usb | o) >>> 0), `no USB register ${hex(b.usb | o)}`);
+      const otherKey = Object.keys(builds).find(k => k !== key), other = DECKS[otherKey];
+      for (const x of w) {
+        assert.ok(!(x >= P2(other.gapLo) && x < P2(other.gapHi)), `${hex(x)} points into the ${otherKey} scratch gap`);
+        assert.ok((x >>> 16) !== (builds[otherKey].usb >>> 16), `${hex(x)} is a register of the ${otherKey} HID controller`);
+      }
+    });
+    it(`${key}: the loader, its parameters and mailbox fit the scratch gap the page saves`, () => {
+      const cfg = DECKS[key];
+      assert.ok(cfg.gapLo <= cfg.params && cfg.params + 28 <= cfg.code, 'P[0..6] before the code');
+      assert.ok(cfg.code + b.bin.length <= cfg.mbox, 'code ends before the mailbox');
+      assert.ok(cfg.mbox + 4 <= cfg.gapHi, 'mailbox inside the saved gap');
+    });
+  }
+
+  it('the XDJ-700 loader is the MK2 build relocated: only addresses and the USB controller differ', () => {
+    const a = words(FW.mk2.fastload), x = words(FW.x700.fastload);
+    assert.equal(x.length, a.length);
+    const delta = DECKS.xdj700.code - DECKS.xdj1000mk2.code;
+    let moved = 0, usb = 0;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] === x[i]) continue;
+      if (a[i] >= P2(DECKS.xdj1000mk2.gapLo) && a[i] < P2(DECKS.xdj1000mk2.gapHi)) { assert.equal(x[i], (a[i] + delta) >>> 0, `word ${i}`); moved++; }
+      else if ((a[i] >>> 16) === 0xA4D8) { assert.equal(x[i], (a[i] + 0x10000) >>> 0, `word ${i}`); usb++; }
+      else assert.fail(`word ${i}: ${hex(a[i])} -> ${hex(x[i])} is neither an address nor a USB register`);
+    }
+    assert.ok(moved > 0 && usb > 0, `${moved} addresses, ${usb} USB registers changed`);
+  });
+
+  it('takeover.bin is the same for both decks and reads its args where the page writes them', () => {
+    assert.ok(FW.mk2.takeover.equals(FW.x700.takeover));
+    assert.ok(words(FW.mk2.takeover).includes(P2(ARGS)), `no ARGS literal ${hex(P2(ARGS))}`);
+    const t = make.match(/^takeover\.elf:[^\n]*\n\t[^\n]*-Ttext=(0x[0-9A-Fa-f]+)/m);
+    assert.equal(parseInt(t[1], 16), P2(TAKEOVER), 'linked at TAKEOVER');
+    assert.ok(ARGS + 8 <= TAKEOVER);
+  });
+
+  for (const [name, fw] of Object.entries(FW)) {
+    it(`${name}: the manifest describes the image served`, () => {
+      assert.equal(fw.manifest.image_bytes, pad4(fw.main).length);
+      assert.equal(fw.manifest.image_hash, sum(fw.main));
+      assert.equal(p.g('hostSum')(new Uint8Array(pad4(fw.main))), fw.manifest.image_hash, 'the page computes the same hash');
+    });
+  }
+
+  it('publish.sh builds each deck\'s own loader and puts it in that deck\'s folder', () => {
+    assert.match(publish, /make[^\n]*fastload_xdj700\.bin/);
+    assert.doesNotMatch(publish, /cp [^\n]*host\/payloads\/fastload\.bin[^\n]*"\$fw\/"/, 'one loader copied into every folder');
+    for (const [key, cfg] of Object.entries(DECKS)) {
+      const m = publish.match(new RegExp(`^emit ${key}\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)`, 'm'));
+      assert.ok(m, `no emit line for ${key}`);
+      assert.equal(m[1], cfg.fwdir); assert.equal(m[2], cfg.stockVersion);
+      assert.equal(m[3], key === 'xdj1000mk2' ? 'fastload.bin' : `fastload_${key}.bin`);
+    }
+    assert.match(publish, /cp host\/payloads\/\$loader "\$fw\/fastload\.bin"/);
+  });
+
+  it('each deck stages its image clear of the takeover, its args, and the image\'s final home', () => {
+    for (const [key, cfg] of Object.entries(DECKS)) {
+      const fw = key === 'xdj700' ? FW.x700 : FW.mk2, len = pad4(fw.main).length;
+      const s = p.g('stageFor')(cfg, len, fw.takeover.length);
+      assert.equal(s, cfg.stage || STAGE);
+      assert.ok(s + len <= ARGS || s >= TAKEOVER + fw.takeover.length, `${key}: overlaps ARGS/TAKEOVER`);
+      assert.ok(s >= 0x08000000 + len, `${key}: overlaps the image's final home at 0x08000000`);
+      assert.ok(s + len <= cfg.gapLo || s >= cfg.gapHi, `${key}: overlaps the scratch gap`);
+    }
+    assert.equal(DECKS.xdj700.stage, 0x0A000000, 'the XDJ-700 staging that worked on a real deck');
+    assert.equal(DECKS.xdj1000mk2.stage, undefined, 'the MK2 keeps STAGE');
+    assert.equal(STAGE, 0x14800000);
+  });
+
+  it('?stage= accepts main DRAM and the 0x14000000 range, and refuses anything else', () => {
+    const cfg = DECKS.xdj700, len = 871644, tl = 180;
+    const at = q => page({search: `?stage=${q}`}).g('stageFor')(cfg, len, tl);
+    assert.equal(at('0x0a000000'), 0x0A000000);
+    assert.equal(at('0x08200000'), 0x08200000);
+    assert.equal(at('0x14000000'), 0x14000000);
+    assert.equal(at('0x0f000000'), 0x0F000000);
+    assert.equal(at('0x14f00000'), 0x14F00000, 'fits below 0x15000000');
+    for (const bad of ['zz', '0x08100000', '0x0a000002', '0x0fff0000', '0x14850000', '0x148fff00', '0x14fc0000', '0x20000000', '0x00001000'])
+      assert.throws(() => at(bad), /\?stage=|staging at/, bad);
+  });
+
+  it('USB0/USB1 and the function-mode test match the controllers seen on the decks', () => {
+    const isFunction = p.g('isFunction');
+    assert.equal(p.g('USB0'), 0xA4D80000); assert.equal(p.g('USB1'), 0xA4D90000);
+    assert.ok(isFunction(FUNCTION_REGS[0x00])); assert.ok(!isFunction(HOST_REGS[0x00])); assert.ok(!isFunction(0));
+    assert.equal(p.g('pipeSel')(6), 0x00060000, 'PIPESEL takes the high half of an LW');
+  });
+});
+
+// ---------------------------------------------------------------- behaviour
+
+describe('takeover from stock', () => {
+  it('XDJ-1000MK2, auto-detect: stages at 0x14800000, verifies, hands over to the takeover', async () => {
+    const {deck, p, t} = await run('xdj1000mk2');
+    assert.match(t, /done: FreeDJ is starting/, t);
+    assert.ok(deck.boot, 'the takeover never ran');
+    assert.equal(deck.boot.src, P2(0x14800000));
+    assert.equal(deck.boot.len, pad4(FW.mk2.main).length);
+    assert.equal(sum(deck.boot.image), FW.mk2.manifest.image_hash, 'the staged image');
+    assert.ok(deck.boot.takeover.equals(FW.mk2.takeover), 'the takeover code');
+    assert.deepEqual(plain(p.filters[0]), [{vendorId: 0x2B73}], 'auto-detect lists any Pioneer deck');
+    assert.ok(deck.bytes(MODELS.xdj1000mk2.gap[0], 0x584).every(b => b === 0xFF), 'scratch gap restored');
+    assert.doesNotMatch(t, /EXPERIMENTAL/);
+  });
+
+  it('XDJ-700, auto-detect: its own loader on USB1, staged at 0x0A000000, never in stock\'s RAM', async () => {
+    const {deck, t} = await run('xdj700');
+    assert.match(t, /done: FreeDJ is starting/, t);
+    assert.match(t, /EXPERIMENTAL takeover/);
+    assert.match(t, /staging the image at 0x0a000000/);
+    assert.equal(deck.boot.src, P2(0x0A000000));
+    assert.equal(sum(deck.boot.image), FW.x700.manifest.image_hash);
+    assert.ok(deck.boot.takeover.equals(FW.x700.takeover));
+    assert.deepEqual(deck.staged, [[0x0A000000, pad4(FW.x700.main).length]]);
+    assert.equal(deck.writesIn(0x14000000, 0x148FFF00).length, 0, 'nothing written below ARGS in 0x14xxxxxx');
+    assert.ok(deck.bytes(0x080f4400, 0x584).every(b => b === 0xFF), 'scratch gap restored');
+  });
+
+  it('XDJ-700 picked from the menu: the USB chooser filters to its product id 0x0008', async () => {
+    const {p, t} = await run('xdj700', {select: 'xdj700'});
+    assert.deepEqual(plain(p.filters[0]), [{vendorId: 0x2B73, productId: 0x0008}]);
+    assert.match(t, /done: FreeDJ is starting/);
+  });
+
+  it('XDJ-700 staged in stock\'s RAM (?stage=0x14800000): stock dies; the page stops in seconds and says so', async () => {
+    const t0 = performance.now();
+    const {deck, p, t} = await run('xdj700', {search: '?stage=0x14800000'});
+    assert.equal(deck.crash, `stock's RAM at 0x14800000 overwritten`);
+    assert.ok(!deck.boot, 'nothing was run');
+    assert.match(p.stopped(), /no reply from the deck|timed out after 5 s/, p.stopped());
+    assert.match(t, /restoring GD and the scratch area failed too \(USB write #\d+ failed \(Timeout: timed out after 5 s/);
+    assert.match(t, /power-cycle the deck/);
+    assert.match(t, /^at: phase "waiting for the loader to report"/m);
+    assert.ok((performance.now() - t0) * K < 30000, 'gave up within 30 s of page time');
+  });
+
+  it('the MK2\'s loader on an XDJ-700 crashes it on GD: the page names the padding write that failed', async () => {
+    const {deck, p} = await run('xdj700', {files: {'fw/xdj700/fastload.bin': FW.mk2.fastload}});
+    assert.match(deck.crash, /not a loader linked there/);
+    assert.match(p.stopped(), /padding report \d+ of 150 after GD: the deck stopped taking USB writes once GD ran/, p.stopped());
+    assert.ok(!deck.boot);
+  });
+
+  it('a loader polling the wrong USB controller: stock keeps answering, the mailbox says idle timeout', async () => {
+    const usb0 = Buffer.from(FW.x700.fastload);
+    for (let i = 0; i < usb0.length; i += 4) { const w = usb0.readUInt32LE(i); if ((w >>> 16) === 0xA4D9) usb0.writeUInt32LE((w - 0x10000) >>> 0, i); }
+    const {deck, p, t} = await run('xdj700', {files: {'fw/xdj700/fastload.bin': usb0}});
+    assert.match(p.stopped(), /stock still answers after GD \(\d+ replies\): the loader did not take the pipe; no data sent/);
+    assert.match(t, /loader mailbox 0x4a444631 \(it ran and reported\); got 0, skipped 0 packets, status idle timeout/);
+    assert.equal(deck.rd32(MODELS.xdj700.gdSlot), MODELS.xdj700.gdOriginal, 'GD restored');
+    assert.ok(!deck.boot);
+  });
+
+  it('a corrupted transfer fails the hash: nothing runs, GD and the scratch gap are restored', async () => {
+    const {deck, p, t} = await run('xdj700', {deckOpts: {corrupt: true}});
+    assert.equal(p.stopped(), 'stopped: the upload did not verify; nothing was run');
+    assert.match(t, /status ok; hash deck 0x[0-9a-f]{8}, ours 0x[0-9a-f]{8}/);
+    assert.ok(!deck.boot);
+    assert.equal(deck.rd32(MODELS.xdj700.gdSlot), MODELS.xdj700.gdOriginal);
+    assert.ok(deck.bytes(0x080f4400, 0x584).every(b => b === 0xFF));
+    assert.equal(deck.writesIn(0x14900000, 0x14900100).length, 0, 'no takeover written');
+  });
+
+  it('a scratch gap not as stock leaves it: refuses before writing anything', async () => {
+    const {deck, p} = await run('xdj700', {deckOpts: {gapDirty: true}});
+    assert.match(p.stopped(), /the scratch area is not as stock 1\.15 leaves it; stopping without changing anything/);
+    assert.equal(deck.lw.length, 0); assert.ok(!deck.cmds.includes('GD'));
+  });
+
+  it('a bad ?stage= is refused before anything is written', async () => {
+    const {deck, p} = await run('xdj700', {search: '?stage=0x14850000'});
+    assert.match(p.stopped(), /would overlap the takeover code and its args/);
+    assert.equal(deck.lw.length, 0);
+  });
+
+  it('a stock version no deck matches: says what it answered and writes nothing', async () => {
+    const {deck, t} = await run('xdj700', {deckOpts: {stock: '9.99'}});
+    assert.match(t, /deck answers \?V -> "9\.99"/);
+    assert.match(t, /nothing was written/);
+    assert.equal(deck.lw.length, 0); assert.ok(!deck.cmds.includes('GD'));
+  });
+
+  it('firmware not published for the deck: says so, writes nothing, and the build line leaves it out', async () => {
+    const deck = new SimDeck('xdj700');
+    const p = await page({deck, files: {'fw/xdj700/main.bin': null, 'fw/xdj700/manifest.json': null}}).click();
+    assert.match(p.stopped(), /XDJ-700 firmware is not published to this page yet \(fw\/xdj700\/\)/);
+    assert.doesNotMatch(p.el('build').textContent, /XDJ-700/);
+    assert.match(p.el('build').textContent, /XDJ-1000MK2 [0-9a-f]{7}, built /);
+    assert.equal(deck.lw.length, 0);
+  });
+
+  it('an image that does not match its manifest is refused', async () => {
+    const bad = Buffer.from(FW.x700.main); bad[100] ^= 0xFF;
+    const {deck, p} = await run('xdj700', {files: {'fw/xdj700/main.bin': bad}});
+    assert.match(p.stopped(), /does not match the manifest/);
+    assert.equal(deck.lw.length, 0);
+  });
+
+  it('the build line lists both decks\' firmware', async () => {
+    const p = await page().load();
+    assert.match(p.el('build').textContent, /XDJ-1000MK2 [0-9a-f]{7}, built .* · XDJ-700 [0-9a-f]{7}, built /);
+  });
+});
+
+describe('FreeDJ already running', () => {
+  it('auto-detect cannot tell which deck: asks to pick one, writes nothing', async () => {
+    const {deck, p} = await run('xdj700', {deckOpts: {stock: 'FREEDJ'}});
+    assert.match(p.stopped(), /pick your deck from the menu/);
+    assert.equal(deck.cmds.filter(c => /FL$|GO$|LW$/.test(c)).length, 0);
+  });
+
+  it('XDJ-700 picked: reloads its image and the takeover through FreeDJ\'s FL, then GO', async () => {
+    const {deck, t} = await run('xdj700', {select: 'xdj700', deckOpts: {stock: 'FREEDJ'}});
+    assert.match(t, /done: FreeDJ is starting/, t);
+    assert.deepEqual(deck.go, {to: P2(0x14900000), src: P2(0x14800000), len: pad4(FW.x700.main).length});
+    assert.equal(sum(deck.bytes(0x14800000, pad4(FW.x700.main).length)), FW.x700.manifest.image_hash);
+  });
+});
+
+describe('page and device', () => {
+  it('no WebHID: the notice shows and the button is disabled', async () => {
+    const p = await page({hid: false}).load();
+    assert.equal(p.el('nohid').hidden, false);
+    assert.equal(p.el('go').disabled, true);
+  });
+
+  it('the chooser closed without a deck: "no deck chosen"', async () => {
+    const p = await page({deck: null}).click();
+    assert.equal(p.stopped(), 'stopped: no deck chosen');
+    assert.equal(p.el('go').disabled, false, 'the button is usable again');
+  });
+
+  it('the log names the device and the page build first', async () => {
+    const {t} = await run('xdj700');
+    assert.match(t, /^device: "xdj700 HID" 0x2b73:0x0008, 1 collection\(s\), output reports id 0$/m);
+    assert.match(t, /^page: XDJ-1000MK2 [0-9a-f]{7}, built [0-9-]+ · XDJ-700 [0-9a-f]{7}, built [0-9-]+; /m);
+  });
+
+  it('?debug traces commands and replies, but not the ?V padding; without it, none', async () => {
+    const dbg = (await run('xdj700', {search: '?debug'})).t, plain = (await run('xdj700')).t;
+    assert.match(dbg, /^ {2}\d+ ms > a80f4500,[0-9a-f]+LW$/m);
+    assert.match(dbg, /^ {2}\d+ ms < "R\\r\\n"$/m);
+    assert.doesNotMatch(dbg, /> \?V$/m);
+    assert.doesNotMatch(plain, / ms > /);
+  });
+
+  it('every step is a timestamped line', async () => {
+    const {t} = await run('xdj700');
+    for (const s of ['checking the scratch area', 'saving the scratch area', 'writing the fast loader', 'writing the loader parameters',
+                     'pointing GD at the loader', 'GD: starting the fast loader', 'streaming the image', 'waiting for the loader to report',
+                     'writing the takeover code', 'handing the deck to FreeDJ'])
+      assert.match(t, new RegExp(`^\\[\\d+\\.\\d s\\] ${s}`, 'm'), s);
+  });
+});
+
+describe('diagnostics', () => {
+  it('?probe reads both controllers, finds USB1 in function mode on the XDJ-700, writes nothing', async () => {
+    const {deck, t} = await run('xdj700', {search: '?probe'});
+    assert.match(t, /USB probe of 0xa4d80000[\s\S]*SYSCFG 0x04e1: HOST mode/);
+    assert.match(t, /USB probe of 0xa4d90000[\s\S]*SYSCFG 0x0411: FUNCTION mode/);
+    assert.match(t, /device-mode controller\(s\): 0xa4d90000/);
+    assert.match(t, /BRDY interrupts on pipes 6;/);
+    assert.equal(deck.lw.length, 0); assert.ok(!deck.cmds.includes('GD'));
+  });
+
+  it('?probe on the MK2 finds USB0', async () => {
+    const {t} = await run('xdj1000mk2', {search: '?probe'});
+    assert.match(t, /device-mode controller\(s\): 0xa4d80000/);
+  });
+
+  it('?probe=pipes selects each pipe on the function controller only, then restores PIPESEL', async () => {
+    const {deck, t} = await run('xdj700', {search: '?probe=pipes'});
+    assert.match(t, /pipe 6: PIPESEL 0x0006 CFG 0x8006 .* -> ep6 OUT intr/);
+    assert.match(t, /pipe 7: PIPESEL 0x0007 CFG 0x8017 .* -> ep7 IN intr/);
+    assert.match(t, /PIPESEL restored to 0x0007 \(was 0x0007\)/);
+    assert.ok(deck.lw.length >= 10 && deck.lw.every(([a]) => a === 0xA4D90064), 'only USB1 PIPESEL written');
+    assert.equal(deck.regs[(0xA4D80000 >>> 16).toString(10)][0x64], 5, 'USB0 untouched');
+  });
+
+  it('?probe=pipes where stock reselects its pipe (as the XDJ-700 did): stops after pipe 1 and restores', async () => {
+    const {deck, p, t} = await run('xdj700', {search: '?probe=pipes', deckOpts: {pipeselResets: true}});
+    assert.match(p.stopped(), /PIPESEL did not take the pipe number/);
+    assert.match(t, /PIPESEL restored to 0x0007/);
+    assert.equal(deck.lw.length, 2);
+  });
+
+  it('?probe and ?memtest refuse to run on FreeDJ', async () => {
+    for (const search of ['?probe', '?memtest']) {
+      const {deck, p} = await run('xdj700', {search, select: 'xdj700', deckOpts: {stock: 'FREEDJ'}});
+      assert.match(p.stopped(), /power-cycle the deck first/, search);
+      assert.equal(deck.lw.length, 0);
+    }
+  });
+
+  it('?memtest samples the staging range read-only, then a 4 KB upload away from it, and restores', async () => {
+    const {deck, t} = await run('xdj700', {search: '?memtest'});
+    assert.match(t, /staging area samples: \d+× /);
+    assert.match(t, /uploaded 4096 of 4096 bytes .* status ok/);
+    assert.match(t, /after the loader returned, \?V -> "1\.15"/);
+    assert.match(t, /test area restored \(reads 0xFF again\)/);
+    assert.match(t, /memory test done/);
+    assert.equal(deck.writesIn(0x14000000, 0x15000000).length, 0);
+    assert.deepEqual(deck.staged, [[0x080f5000, 4096]]);
+    assert.ok(deck.bytes(0x080f5000, 4096).every(b => b === 0xFF));
+    assert.equal(deck.rd32(MODELS.xdj700.gdSlot), MODELS.xdj700.gdOriginal);
+  });
+
+  it('?memtest=long keeps the loader busy as long as the full image, with the same 4 KB', async () => {
+    const {deck, t} = await run('xdj700', {search: '?memtest=long'});
+    const filler = Math.ceil(pad4(FW.x700.main).length / 64);
+    assert.match(t, new RegExp(`sending ${filler} filler reports first`));
+    assert.match(t, /memory test done/);
+    assert.equal(deck.results[0].skipped, 150 + 1 + filler, 'the loader skipped the padding and the filler');
+  });
+
+  it('?memtest=aa: no 0xAA on the XDJ-700 says so; on the MK2 it proposes a ?stage= inside the free run', async () => {
+    const x = (await run('xdj700', {search: '?memtest=aa'})).t;
+    assert.match(x, /no 0xAA samples at all in main DRAM/);
+    const m = (await run('xdj1000mk2', {search: '?memtest=aa'})).t;
+    const c = m.match(/candidate: try the install with \?stage=(0x[0-9a-f]+)/);
+    assert.ok(c, m.slice(-400));
+    const a = parseInt(c[1], 16);
+    assert.ok(a >= 0x09400000 && a + 0x100000 <= 0x0A400000, `${c[1]} inside the 0xAA run`);
+    assert.match(m, /^ {2}0x09400000 A{64}$/m, 'the map marks it');
+  });
+});

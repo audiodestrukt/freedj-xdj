@@ -166,6 +166,9 @@ class Deck {
     for (let o = 0; o < len; o += 16) {
       const n = Math.min(16, len - o);
       const reply = await this.exchange(`${(addr + o).toString(16)},${(n - 1).toString(16)}BR`);
+      // Silence, not a garbled reply: a deck whose firmware died still takes
+      // one report into its USB buffer, then never answers it.
+      if (!reply) throw new Error(`no reply from the deck to a read of ${hex(addr + o)}: its firmware has stopped (power-cycle it)`);
       const toks = reply.match(/(?<![0-9A-Za-z])[0-9a-fA-F]{2}(?![0-9A-Za-z])/g) || [];
       if (toks.length !== n) throw new Error(`${hex(addr + o)}: unclear memory reply (${toks.length} of ${n} bytes)`);
       toks.forEach((t, i) => { out[o + i] = parseInt(t, 16); });
@@ -354,11 +357,11 @@ async function fetchBin(path) {
   return new Uint8Array(await r.arrayBuffer());
 }
 
-// Stock firmware: the full takeover.
-// Where the image is staged. 0x14800000 is free on the MK2, but on the XDJ-700
-// the stock firmware dies once 850 KB land there (?memtest=long ruled out the
-// loader's run time). ?stage=0x... tries another address, for finding one that
-// is free on a deck: inside 0x14000000..0x15000000, clear of ARGS/TAKEOVER.
+// Where the image is staged: the deck's `stage`, else STAGE. 0x14800000 is
+// free on the MK2, but on the XDJ-700 the stock firmware dies once 850 KB land
+// there (?memtest=long ruled out the loader's run time). ?stage=0x... tries
+// another address, for finding one that is free on a deck: in main DRAM from
+// 0x08200000 or in 0x14000000..0x15000000, clear of ARGS/TAKEOVER.
 function stageFor(cfg, len, takeoverLen) {
   const q = new URLSearchParams(location.search).get('stage');
   const a = q ? parseInt(q, 16) : (cfg.stage || STAGE);
@@ -372,6 +375,7 @@ function stageFor(cfg, len, takeoverLen) {
   return a;
 }
 
+// Stock firmware: the full takeover.
 async function takeover(d, cfg, fw, progress) {
   const stage = stageFor(cfg, fw.image.length, fw.takeover.length);
   d.log(`staging the image at ${hex(stage)}`, 'dim');

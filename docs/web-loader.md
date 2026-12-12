@@ -164,6 +164,30 @@ PUBLISH_TRAILER="<attribution lines>" web/publish.sh && git push
 ```
 
 
+## Tests
+
+`host/test_web_installer.mjs` (`make test-web`, or `node --test
+host/test_web_installer.mjs`; Node 20+, no dependencies, no deck) runs
+locally in a few seconds; run it before changing the page, its firmware or
+the payloads. It checks two things:
+
+- **The per-deck constants agree.** `DECKS` in `installer.js`, the
+  fast-loader build settings in `host/payloads/Makefile` and `fastload.c`,
+  `web/publish.sh`, and the literal addresses inside each committed
+  `fw/**/fastload.bin` and `takeover.bin` (each loader must be linked at its
+  deck's scratch gap and poll its deck's HID controller), and each manifest
+  against its image.
+- **The page behaves.** `installer.js` runs unmodified against a simulated
+  deck: stock's shell (`$CDJ`, `?V`, `BR`, `LW`, `GD`), both USB
+  controllers, a fast loader that only runs if the binary written is built
+  for that deck (else the deck crashes, or the loader hears nothing, as on
+  hardware), the takeover, and FreeDJ's own `FL`/`GO`. It covers full
+  installs on both decks, the failures seen on the real XDJ-700 (wrong
+  loader, wrong USB controller, staging in stock's RAM), a corrupted upload,
+  the refusals that must write nothing, the FreeDJ reload, and every
+  diagnostic mode. The deck models carry what the hardware showed; a new deck
+  or a new finding goes into `MODELS` there.
+
 ## Safety properties
 
 - **No flash writes** anywhere in either path; stock returns on a power cycle.
