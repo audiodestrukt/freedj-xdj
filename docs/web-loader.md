@@ -63,17 +63,20 @@ see them with no cache maintenance from the shell.
 A dropdown offers **Auto-detect** (the default), **XDJ-1000MK2** and
 **XDJ-700 (experimental)**. Each deck is a `DECKS` entry in `installer.js`
 carrying its USB product id, stock version, firmware directory, and takeover
-constants (the `GD` lever and the scratch gap). STAGE/TAKEOVER/ARGS — the DRAM
-staging — are shared, since both decks are the same SH7724 with the same map.
+constants (the `GD` lever and the scratch gap), and its own fast loader build
+(`fw/<board>/fastload.bin`: the loader is linked at its scratch gap and reads
+that deck's USB function controller). TAKEOVER/ARGS are shared; STAGE, where
+the image waits, is shared unless a deck sets `stage`: both decks are the
+same SH7724, but their stock firmware uses its RAM differently (see below).
 
 - **Auto-detect** reads `?V` and routes: `FREEDJ` → reload; a stock version
   that matches a deck → that deck's takeover; anything else → identify only
   (report what it said, write nothing).
 - Picking a deck forces its constants and filters the USB chooser to its id
-  (the XDJ-700's id is unknown, so it lists any Pioneer deck).
+  (the XDJ-700's is `0x0008`).
 - A deck marked `experimental` (the XDJ-700) logs a warning first. Its
-  constants are from static analysis of stock v1.15, verified in the emulator
-  but not on hardware. Because everything is RAM-only, a wrong value makes the
+  constants came from static analysis of stock v1.15; the takeover has since
+  worked on one real deck (freedj-xdj#1). Because everything is RAM-only, a wrong value makes the
   deck hang at worst — a power cycle restores stock — so it is safe to try.
 
 ## Path A — takeover from stock 1.45
@@ -181,7 +184,26 @@ The **XDJ-700** target is more provisional still: its takeover constants come
 from static analysis of stock v1.15 (the `GD` lever at `0x0806dd40`, the
 `0x08b2b34c` stub it points to, the dispatch table at `0x0806dc34`, and a
 scratch gap chosen from a 48 KB `0xFF` run) and are verified only in the
-emulator. Three things want a real XDJ-700 to confirm: its USB product id, the
-exact `?V` reply, and that the chosen scratch gap is free in live RAM. None of
-that risks the deck — it is RAM-only — so the experimental option is there to
-try and report back.
+emulator. A real XDJ-700 (stock 1.15, freedj-xdj#1) then confirmed the USB
+product id (`0x0008`), the `?V` reply (`1.15`) and that the scratch gap is
+free in live RAM, and showed three differences from the MK2:
+
+- **USB controller.** Its USB0 (`0xA4D80000`) is in host mode (the front
+  USB-A port); the HID shell is on USB1 (`0xA4D90000`), with the same pipe
+  setup as the MK2 (HID OUT on pipe 6, replies on pipe 7). The fast loader is
+  built for it as `fastload_xdj700.bin` (`host/payloads/Makefile`).
+- **Loader addresses.** The fast loader is position-dependent, so it is linked
+  at the XDJ-700's scratch gap (code `0x080f4500`, params `0x080f4400`,
+  mailbox `0x080f4900`), not the MK2's.
+- **Staging RAM.** Stock dies after the image lands at `0x14800000` or
+  `0x14000000`: on this deck that range is in use, though it reads as zeros.
+  The XDJ-700 stages at `0x0A000000`, inside a ~51 MB zeroed block
+  (`0x09500000..0x0C840000`) stock left alone with no track loaded. That is
+  one deck's observation, not a proof: if an install times out while
+  "waiting for the loader to report", staging is the first suspect.
+
+The page has read-only and test modes for this, from the URL: `?debug`
+(trace every command), `?probe` / `?probe=pipes` (USB controller
+registers), `?memtest` (sample the staging range, and a 4 KB fast upload
+away from it), `?memtest=long` (the same, kept running as long as a full
+upload), `?memtest=aa` (map main DRAM) and `?stage=0x…` (stage elsewhere).

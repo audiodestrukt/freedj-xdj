@@ -22,9 +22,24 @@
  * header, 4 short packet), then MBOX = MAGIC.
  */
 #include <stdint.h>
-#define P    ((volatile uint32_t *)0xA8080A00u)
-#define MBOX (*(volatile uint32_t *)0xA8080F00u)
-#define USB  0xA4D80000u
+/* Per deck (host/payloads/Makefile): the parameter block, mailbox and USB
+ * function controller. The defaults are the XDJ-1000MK2's (linked at
+ * 0xA8080B00, HID on USB0); the XDJ-700 build (fastload_xdj700.bin) uses its
+ * stock 1.15 scratch gap, the same layout 0x73A00 up (linked at 0xA80F4500),
+ * and USB1, since its USB0 is the host controller of the front USB-A port.
+ * The pipe setup (HID OUT on pipe 6, D1FIFOSEL 0x0806) is the same on both. */
+#ifndef FL_PARAMS
+#define FL_PARAMS 0xA8080A00u
+#endif
+#ifndef FL_MBOX
+#define FL_MBOX   0xA8080F00u
+#endif
+#ifndef FL_USB
+#define FL_USB    0xA4D80000u
+#endif
+#define P    ((volatile uint32_t *)FL_PARAMS)
+#define MBOX (*(volatile uint32_t *)FL_MBOX)
+#define USB  FL_USB
 #define R16(o) (*(volatile uint16_t *)(USB + (o)))
 #define D1FIFO    (*(volatile uint32_t *)(USB + 0x120))
 #define D1FIFOSEL 0x2C
