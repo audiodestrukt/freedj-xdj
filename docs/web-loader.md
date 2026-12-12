@@ -181,12 +181,16 @@ the payloads. It checks two things:
   deck: stock's shell (`$CDJ`, `?V`, `BR`, `LW`, `GD`), both USB
   controllers, a fast loader that only runs if the binary written is built
   for that deck (else the deck crashes, or the loader hears nothing, as on
-  hardware), the takeover, and FreeDJ's own `FL`/`GO`. It covers full
-  installs on both decks, the failures seen on the real XDJ-700 (wrong
-  loader, wrong USB controller, staging in stock's RAM), a corrupted upload,
-  the refusals that must write nothing, the FreeDJ reload, and every
-  diagnostic mode. The deck models carry what the hardware showed; a new deck
-  or a new finding goes into `MODELS` there.
+  hardware), the takeover, and FreeDJ's own `FL`/`GO`. Every flow runs on
+  both decks, the XDJ-1000MK2 and the XDJ-700: the full install (and where
+  it may write), picking the deck from the menu, the other deck's loader, a
+  loader on the wrong USB controller, a corrupted upload, `?stage=`, the
+  refusals that must write nothing, and the FreeDJ reload. On top of that,
+  staging in the XDJ-700's live RAM, and every diagnostic mode (`?memtest`
+  tests its 4 KB at `0x080f5000`, after the XDJ-700's scratch gap: on a deck
+  where that is not `0xFF` it stops before writing). The deck models carry
+  what the hardware showed; a new deck or a new finding goes into `MODELS`
+  there.
 
 ## Safety properties
 

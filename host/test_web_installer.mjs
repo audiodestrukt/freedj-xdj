@@ -34,7 +34,7 @@ const SRC = read('web/installer/installer.js').toString();
 const it = (name, fn) => test(name, {timeout: 20000}, fn);
 const P2 = a => (0xA0000000 | (a & 0x1FFFFFFF)) >>> 0;
 const phys = a => (a & 0x1FFFFFFF) >>> 0;
-const hex = v => '0x' + (v >>> 0).toString(16).padStart(8, '0');
+const hex = (v, n = 8) => '0x' + (v >>> 0).toString(16).padStart(n, '0');
 // Objects made inside the page's vm context are not deepEqual to ours.
 const plain = x => JSON.parse(JSON.stringify(x));
 const words = buf => { const o = []; for (let i = 0; i + 4 <= buf.length; i += 4) o.push(buf.readUInt32LE(i)); return o; };
@@ -75,13 +75,28 @@ const MODELS = {
     fill: p => p < 0x09500000 ? 0x37 : 0x00},
 };
 
+// Written bytes in 64 KB pages (with a written-flag per byte), not a Map entry
+// per byte: an install writes ~870 KB, and a Map that size makes GC pauses
+// longer than the page's 2 s reply wait at 25x (80 ms).
+class SparseMem {
+  constructor() { this.pages = new Map(); }
+  page(p, make) {
+    let pg = this.pages.get(p >>> 16);
+    if (!pg && make) this.pages.set(p >>> 16, pg = {v: new Uint8Array(0x10000), w: new Uint8Array(0x10000)});
+    return pg;
+  }
+  has(p) { const pg = this.page(p); return !!pg && pg.w[p & 0xFFFF] === 1; }
+  get(p) { return this.page(p).v[p & 0xFFFF]; }
+  set(p, b) { const pg = this.page(p, true); pg.v[p & 0xFFFF] = b; pg.w[p & 0xFFFF] = 1; }
+}
+
 class SimDeck {
   // opts: stock (FREEDJ for FreeDJ already running, or another ?V), corrupt
   // (flip a byte in the stream), gapDirty, pipeselResets (stock reselects its
   // reply pipe after every reply, as the XDJ-700 did).
   constructor(model, opts = {}) {
     this.m = MODELS[model]; this.opts = opts;
-    this.mem = new Map(); this.regs = {}; this.pipes = {};
+    this.mem = new SparseMem(); this.regs = {}; this.pipes = {};
     for (const [hi, [r, p]] of Object.entries(this.m.usb)) {
       this.regs[hi] = {...r}; this.pipes[hi] = JSON.parse(JSON.stringify(p));
     }
@@ -412,40 +427,136 @@ describe('payloads and per-deck constants', () => {
 
 // ---------------------------------------------------------------- behaviour
 
+// Each flow runs on both decks: the XDJ-1000MK2 (the path proven on hardware)
+// and the XDJ-700. What differs per deck is here.
+const D = page().g('DECKS');
+const DK = {
+  xdj1000mk2: {fw: FW.mk2, dir: 'fw', stage: 0x14800000, experimental: false, other: 'xdj700', hid: 0xA4D80000, otherHid: 0xA4D90000},
+  xdj700: {fw: FW.x700, dir: 'fw/xdj700', stage: 0x0A000000, experimental: true, other: 'xdj1000mk2', hid: 0xA4D90000, otherHid: 0xA4D80000},
+};
+const DECK_KEYS = Object.keys(DK);
+const title = k => D[k].title;
+const imgLen = k => pad4(DK[k].fw.main).length;
+const gapClean = (deck, k) => deck.bytes(D[k].gapLo, D[k].gapHi - D[k].gapLo).every(b => b === 0xFF);
+const regKey = base => (base >>> 16).toString(10);
+// The loader with every register of its own HID controller moved to the other one.
+const onOtherUsb = k => {
+  const b = Buffer.from(DK[k].fw.fastload), from = DK[k].hid >>> 16, to = DK[k].otherHid >>> 16;
+  for (let i = 0; i < b.length; i += 4) { const w = b.readUInt32LE(i); if ((w >>> 16) === from) b.writeUInt32LE(((to << 16) | (w & 0xFFFF)) >>> 0, i); }
+  return b;
+};
+
 describe('takeover from stock', () => {
-  it('XDJ-1000MK2, auto-detect: stages at 0x14800000, verifies, hands over to the takeover', async () => {
-    const {deck, p, t} = await run('xdj1000mk2');
-    assert.match(t, /done: FreeDJ is starting/, t);
-    assert.ok(deck.boot, 'the takeover never ran');
-    assert.equal(deck.boot.src, P2(0x14800000));
-    assert.equal(deck.boot.len, pad4(FW.mk2.main).length);
-    assert.equal(sum(deck.boot.image), FW.mk2.manifest.image_hash, 'the staged image');
-    assert.ok(deck.boot.takeover.equals(FW.mk2.takeover), 'the takeover code');
-    assert.deepEqual(plain(p.filters[0]), [{vendorId: 0x2B73}], 'auto-detect lists any Pioneer deck');
-    assert.ok(deck.bytes(MODELS.xdj1000mk2.gap[0], 0x584).every(b => b === 0xFF), 'scratch gap restored');
-    assert.doesNotMatch(t, /EXPERIMENTAL/);
-  });
+  for (const k of DECK_KEYS) {
+    const T = title(k), cfg = D[k], {fw, dir, stage} = DK[k];
 
-  it('XDJ-700, auto-detect: its own loader on USB1, staged at 0x0A000000, never in stock\'s RAM', async () => {
-    const {deck, t} = await run('xdj700');
-    assert.match(t, /done: FreeDJ is starting/, t);
-    assert.match(t, /EXPERIMENTAL takeover/);
-    assert.match(t, /staging the image at 0x0a000000/);
-    assert.equal(deck.boot.src, P2(0x0A000000));
-    assert.equal(sum(deck.boot.image), FW.x700.manifest.image_hash);
-    assert.ok(deck.boot.takeover.equals(FW.x700.takeover));
-    assert.deepEqual(deck.staged, [[0x0A000000, pad4(FW.x700.main).length]]);
-    assert.equal(deck.writesIn(0x14000000, 0x148FFF00).length, 0, 'nothing written below ARGS in 0x14xxxxxx');
-    assert.ok(deck.bytes(0x080f4400, 0x584).every(b => b === 0xFF), 'scratch gap restored');
-  });
+    it(`${T}, auto-detect: stages at ${hex(stage)}, verifies, hands over to the takeover`, async () => {
+      const {deck, p, t} = await run(k);
+      assert.match(t, /done: FreeDJ is starting/, t);
+      assert.match(t, new RegExp(`staging the image at ${hex(stage)}`));
+      assert.ok(deck.boot, 'the takeover never ran');
+      assert.equal(deck.boot.src, P2(stage), 'takeover args: source');
+      assert.equal(deck.boot.len, imgLen(k), 'takeover args: length');
+      assert.equal(sum(deck.boot.image), fw.manifest.image_hash, 'the staged image');
+      assert.ok(deck.boot.takeover.equals(fw.takeover), 'the takeover code');
+      assert.deepEqual(deck.staged, [[stage, imgLen(k)]], 'one upload, to the staging address');
+      assert.deepEqual(plain(p.filters[0]), [{vendorId: 0x2B73}], 'auto-detect lists any Pioneer deck');
+      assert.ok(gapClean(deck, k), 'scratch gap restored');
+      assert.equal(deck.rd32(cfg.gdSlot), P2(0x14900000), 'GD left pointing at the takeover');
+      // The MK2 path is proven on hardware; the XDJ-700 one has worked on one deck.
+      assert.equal(cfg.experimental, DK[k].experimental, 'experimental flag');
+      DK[k].experimental ? assert.match(t, /EXPERIMENTAL takeover/) : assert.doesNotMatch(t, /EXPERIMENTAL/);
+    });
 
-  it('XDJ-700 picked from the menu: the USB chooser filters to its product id 0x0008', async () => {
-    const {p, t} = await run('xdj700', {select: 'xdj700'});
-    assert.deepEqual(plain(p.filters[0]), [{vendorId: 0x2B73, productId: 0x0008}]);
-    assert.match(t, /done: FreeDJ is starting/);
-  });
+    it(`${T}: memory writes stay in the scratch gap, the GD slot, the takeover and its args`, async () => {
+      const {deck} = await run(k);
+      const ok = [[cfg.gapLo, cfg.gapHi], [cfg.gdSlot, cfg.gdSlot + 4], [0x148FFF00, 0x148FFF08], [0x14900000, 0x14900000 + fw.takeover.length]];
+      for (const [a] of deck.lw) assert.ok(ok.some(([lo, hi]) => phys(a) >= lo && phys(a) < hi), `LW to ${hex(a)}`);
+      assert.deepEqual(deck.staged, [[stage, imgLen(k)]], 'the image only goes where the loader was told');
+    });
 
-  it('XDJ-700 staged in stock\'s RAM (?stage=0x14800000): stock dies; the page stops in seconds and says so', async () => {
+    it(`${T} picked from the menu: the USB chooser filters to its product id ${hex(cfg.pid, 4)}`, async () => {
+      const {p, t} = await run(k, {select: k});
+      assert.deepEqual(plain(p.filters[0]), [{vendorId: 0x2B73, productId: cfg.pid}]);
+      assert.match(t, /done: FreeDJ is starting/);
+    });
+
+    it(`${T} picked, but the other deck is plugged in: the chooser offers nothing, nothing is written`, async () => {
+      const deck = new SimDeck(DK[k].other);
+      const p = await page({deck, select: k}).click();
+      assert.equal(p.stopped(), 'stopped: no deck chosen');
+      assert.equal(deck.cmds.length, 0);
+    });
+
+    it(`${T} picked on another stock version: forced, but the scratch-gap check still guards`, async () => {
+      const ok = await run(k, {select: k, deckOpts: {stock: '0.99'}});
+      assert.match(ok.t, /done: FreeDJ is starting/, 'a forced pick installs when the deck looks as expected');
+      const {deck, p} = await run(k, {select: k, deckOpts: {stock: '0.99', gapDirty: true}});
+      assert.match(p.stopped(), new RegExp(`not as stock ${cfg.stockVersion.replace('.', '\\.')} leaves it`));
+      assert.equal(deck.lw.length, 0); assert.ok(!deck.cmds.includes('GD'));
+    });
+
+    it(`${T} with the ${title(DK[k].other)}'s loader: the deck crashes on GD and the page says where`, async () => {
+      const {deck, p} = await run(k, {files: {[`${dir}/fastload.bin`]: DK[DK[k].other].fw.fastload}});
+      assert.match(deck.crash, /not a loader linked there/);
+      assert.match(p.stopped(), /padding report \d+ of 150 after GD: the deck stopped taking USB writes once GD ran/, p.stopped());
+      assert.ok(!deck.boot);
+    });
+
+    it(`${T} with a loader polling the other USB controller: stock keeps answering, GD is restored`, async () => {
+      const {deck, p, t} = await run(k, {files: {[`${dir}/fastload.bin`]: onOtherUsb(k)}});
+      assert.match(p.stopped(), /stock still answers after GD \(\d+ replies\): the loader did not take the pipe; no data sent/);
+      assert.match(t, /loader mailbox 0x4a444631 \(it ran and reported\); got 0, skipped 0 packets, status idle timeout/);
+      assert.equal(deck.rd32(cfg.gdSlot), cfg.gdOriginal, 'GD restored');
+      assert.ok(gapClean(deck, k), 'scratch gap restored');
+      assert.ok(!deck.boot);
+    });
+
+    it(`${T}: a corrupted transfer fails the hash; nothing runs, GD and the scratch gap are restored`, async () => {
+      const {deck, p, t} = await run(k, {deckOpts: {corrupt: true}});
+      assert.equal(p.stopped(), 'stopped: the upload did not verify; nothing was run');
+      assert.match(t, /status ok; hash deck 0x[0-9a-f]{8}, ours 0x[0-9a-f]{8}/);
+      assert.ok(!deck.boot);
+      assert.equal(deck.rd32(cfg.gdSlot), cfg.gdOriginal);
+      assert.ok(gapClean(deck, k));
+      assert.equal(deck.writesIn(0x14900000, 0x14900100).length, 0, 'no takeover written');
+    });
+
+    it(`${T}: a scratch gap not as stock leaves it is refused before anything is written`, async () => {
+      const {deck, p} = await run(k, {deckOpts: {gapDirty: true}});
+      assert.match(p.stopped(), new RegExp(`the scratch area is not as stock ${cfg.stockVersion.replace('.', '\\.')} leaves it; stopping without changing anything`));
+      assert.equal(deck.lw.length, 0); assert.ok(!deck.cmds.includes('GD'));
+    });
+
+    it(`${T}: ?stage= moves the staging, and a bad one is refused before anything is written`, async () => {
+      const to = k === 'xdj700' ? 0x0B000000 : 0x14000000;
+      const {deck, t} = await run(k, {search: `?stage=${hex(to)}`});
+      assert.match(t, /done: FreeDJ is starting/, t);
+      assert.deepEqual(deck.staged, [[to, imgLen(k)]]);
+      assert.equal(deck.boot.src, P2(to), 'the takeover args follow it');
+      const bad = await run(k, {search: '?stage=0x14850000'});
+      assert.match(bad.p.stopped(), /would overlap the takeover code and its args/);
+      assert.equal(bad.deck.lw.length, 0);
+    });
+
+    it(`${T}: firmware not published says so, writes nothing, and the build line leaves it out`, async () => {
+      const deck = new SimDeck(k);
+      const p = await page({deck, files: {[`${dir}/main.bin`]: null, [`${dir}/manifest.json`]: null}}).click();
+      assert.equal(p.stopped(), `stopped: ${T} firmware is not published to this page yet (${dir}/)`);
+      assert.doesNotMatch(p.el('build').textContent, new RegExp(`${T} `));
+      assert.match(p.el('build').textContent, new RegExp(`^${title(DK[k].other)} [0-9a-f]{7}, built `));
+      assert.equal(deck.lw.length, 0);
+    });
+
+    it(`${T}: an image that does not match its manifest is refused`, async () => {
+      const bad = Buffer.from(fw.main); bad[100] ^= 0xFF;
+      const {deck, p} = await run(k, {files: {[`${dir}/main.bin`]: bad}});
+      assert.match(p.stopped(), /does not match the manifest/);
+      assert.equal(deck.lw.length, 0);
+    });
+  }
+
+  it('XDJ-700 staged in stock\'s RAM (?stage=0x14800000, the MK2\'s address): stock dies; the page stops in seconds and says so', async () => {
     const t0 = performance.now();
     const {deck, p, t} = await run('xdj700', {search: '?stage=0x14800000'});
     assert.equal(deck.crash, `stock's RAM at 0x14800000 overwritten`);
@@ -457,66 +568,18 @@ describe('takeover from stock', () => {
     assert.ok((performance.now() - t0) * K < 30000, 'gave up within 30 s of page time');
   });
 
-  it('the MK2\'s loader on an XDJ-700 crashes it on GD: the page names the padding write that failed', async () => {
-    const {deck, p} = await run('xdj700', {files: {'fw/xdj700/fastload.bin': FW.mk2.fastload}});
-    assert.match(deck.crash, /not a loader linked there/);
-    assert.match(p.stopped(), /padding report \d+ of 150 after GD: the deck stopped taking USB writes once GD ran/, p.stopped());
-    assert.ok(!deck.boot);
-  });
-
-  it('a loader polling the wrong USB controller: stock keeps answering, the mailbox says idle timeout', async () => {
-    const usb0 = Buffer.from(FW.x700.fastload);
-    for (let i = 0; i < usb0.length; i += 4) { const w = usb0.readUInt32LE(i); if ((w >>> 16) === 0xA4D9) usb0.writeUInt32LE((w - 0x10000) >>> 0, i); }
-    const {deck, p, t} = await run('xdj700', {files: {'fw/xdj700/fastload.bin': usb0}});
-    assert.match(p.stopped(), /stock still answers after GD \(\d+ replies\): the loader did not take the pipe; no data sent/);
-    assert.match(t, /loader mailbox 0x4a444631 \(it ran and reported\); got 0, skipped 0 packets, status idle timeout/);
-    assert.equal(deck.rd32(MODELS.xdj700.gdSlot), MODELS.xdj700.gdOriginal, 'GD restored');
-    assert.ok(!deck.boot);
-  });
-
-  it('a corrupted transfer fails the hash: nothing runs, GD and the scratch gap are restored', async () => {
-    const {deck, p, t} = await run('xdj700', {deckOpts: {corrupt: true}});
-    assert.equal(p.stopped(), 'stopped: the upload did not verify; nothing was run');
-    assert.match(t, /status ok; hash deck 0x[0-9a-f]{8}, ours 0x[0-9a-f]{8}/);
-    assert.ok(!deck.boot);
-    assert.equal(deck.rd32(MODELS.xdj700.gdSlot), MODELS.xdj700.gdOriginal);
-    assert.ok(deck.bytes(0x080f4400, 0x584).every(b => b === 0xFF));
-    assert.equal(deck.writesIn(0x14900000, 0x14900100).length, 0, 'no takeover written');
-  });
-
-  it('a scratch gap not as stock leaves it: refuses before writing anything', async () => {
-    const {deck, p} = await run('xdj700', {deckOpts: {gapDirty: true}});
-    assert.match(p.stopped(), /the scratch area is not as stock 1\.15 leaves it; stopping without changing anything/);
-    assert.equal(deck.lw.length, 0); assert.ok(!deck.cmds.includes('GD'));
-  });
-
-  it('a bad ?stage= is refused before anything is written', async () => {
-    const {deck, p} = await run('xdj700', {search: '?stage=0x14850000'});
-    assert.match(p.stopped(), /would overlap the takeover code and its args/);
-    assert.equal(deck.lw.length, 0);
+  it('XDJ-700: nothing is written into stock\'s RAM at 0x14000000..0x148FFF00', async () => {
+    const {deck} = await run('xdj700');
+    assert.equal(deck.writesIn(0x14000000, 0x148FFF00).length, 0);
   });
 
   it('a stock version no deck matches: says what it answered and writes nothing', async () => {
-    const {deck, t} = await run('xdj700', {deckOpts: {stock: '9.99'}});
-    assert.match(t, /deck answers \?V -> "9\.99"/);
-    assert.match(t, /nothing was written/);
-    assert.equal(deck.lw.length, 0); assert.ok(!deck.cmds.includes('GD'));
-  });
-
-  it('firmware not published for the deck: says so, writes nothing, and the build line leaves it out', async () => {
-    const deck = new SimDeck('xdj700');
-    const p = await page({deck, files: {'fw/xdj700/main.bin': null, 'fw/xdj700/manifest.json': null}}).click();
-    assert.match(p.stopped(), /XDJ-700 firmware is not published to this page yet \(fw\/xdj700\/\)/);
-    assert.doesNotMatch(p.el('build').textContent, /XDJ-700/);
-    assert.match(p.el('build').textContent, /XDJ-1000MK2 [0-9a-f]{7}, built /);
-    assert.equal(deck.lw.length, 0);
-  });
-
-  it('an image that does not match its manifest is refused', async () => {
-    const bad = Buffer.from(FW.x700.main); bad[100] ^= 0xFF;
-    const {deck, p} = await run('xdj700', {files: {'fw/xdj700/main.bin': bad}});
-    assert.match(p.stopped(), /does not match the manifest/);
-    assert.equal(deck.lw.length, 0);
+    for (const k of DECK_KEYS) {
+      const {deck, t} = await run(k, {deckOpts: {stock: '9.99'}});
+      assert.match(t, /deck answers \?V -> "9\.99"/);
+      assert.match(t, /nothing was written/);
+      assert.equal(deck.lw.length, 0, k); assert.ok(!deck.cmds.includes('GD'), k);
+    }
   });
 
   it('the build line lists both decks\' firmware', async () => {
@@ -526,18 +589,23 @@ describe('takeover from stock', () => {
 });
 
 describe('FreeDJ already running', () => {
-  it('auto-detect cannot tell which deck: asks to pick one, writes nothing', async () => {
-    const {deck, p} = await run('xdj700', {deckOpts: {stock: 'FREEDJ'}});
-    assert.match(p.stopped(), /pick your deck from the menu/);
-    assert.equal(deck.cmds.filter(c => /FL$|GO$|LW$/.test(c)).length, 0);
-  });
+  for (const k of DECK_KEYS) {
+    const T = title(k), {fw} = DK[k];
+    it(`${T}, auto-detect: cannot tell which deck, asks to pick one, writes nothing`, async () => {
+      const {deck, p} = await run(k, {deckOpts: {stock: 'FREEDJ'}});
+      assert.match(p.stopped(), /pick your deck from the menu/);
+      assert.equal(deck.cmds.filter(c => /FL$|GO$|LW$/.test(c)).length, 0);
+    });
 
-  it('XDJ-700 picked: reloads its image and the takeover through FreeDJ\'s FL, then GO', async () => {
-    const {deck, t} = await run('xdj700', {select: 'xdj700', deckOpts: {stock: 'FREEDJ'}});
-    assert.match(t, /done: FreeDJ is starting/, t);
-    assert.deepEqual(deck.go, {to: P2(0x14900000), src: P2(0x14800000), len: pad4(FW.x700.main).length});
-    assert.equal(sum(deck.bytes(0x14800000, pad4(FW.x700.main).length)), FW.x700.manifest.image_hash);
-  });
+    it(`${T} picked: reloads its own image and the takeover through FreeDJ's FL, then GO`, async () => {
+      const {deck, t} = await run(k, {select: k, deckOpts: {stock: 'FREEDJ'}});
+      assert.match(t, /done: FreeDJ is starting/, t);
+      assert.deepEqual(deck.go, {to: P2(0x14900000), src: P2(0x14800000), len: imgLen(k)});
+      assert.equal(sum(deck.bytes(0x14800000, imgLen(k))), fw.manifest.image_hash, `the ${T} image`);
+      assert.ok(deck.bytes(0x14900000, fw.takeover.length).equals(fw.takeover), 'the takeover');
+      assert.ok(!deck.cmds.includes('GD'), 'no stock commands');
+    });
+  }
 });
 
 describe('page and device', () => {
@@ -553,27 +621,30 @@ describe('page and device', () => {
     assert.equal(p.el('go').disabled, false, 'the button is usable again');
   });
 
-  it('the log names the device and the page build first', async () => {
-    const {t} = await run('xdj700');
-    assert.match(t, /^device: "xdj700 HID" 0x2b73:0x0008, 1 collection\(s\), output reports id 0$/m);
-    assert.match(t, /^page: XDJ-1000MK2 [0-9a-f]{7}, built [0-9-]+ · XDJ-700 [0-9a-f]{7}, built [0-9-]+; /m);
-  });
+  for (const k of DECK_KEYS) {
+    const T = title(k), cfg = D[k];
+    it(`${T}: the log names the device and the page build first`, async () => {
+      const {t} = await run(k);
+      assert.match(t, new RegExp(`^device: "${k} HID" 0x2b73:${hex(cfg.pid, 4)}, 1 collection\\(s\\), output reports id 0$`, 'm'));
+      assert.match(t, /^page: XDJ-1000MK2 [0-9a-f]{7}, built [0-9-]+ · XDJ-700 [0-9a-f]{7}, built [0-9-]+; /m);
+    });
 
-  it('?debug traces commands and replies, but not the ?V padding; without it, none', async () => {
-    const dbg = (await run('xdj700', {search: '?debug'})).t, plain = (await run('xdj700')).t;
-    assert.match(dbg, /^ {2}\d+ ms > a80f4500,[0-9a-f]+LW$/m);
-    assert.match(dbg, /^ {2}\d+ ms < "R\\r\\n"$/m);
-    assert.doesNotMatch(dbg, /> \?V$/m);
-    assert.doesNotMatch(plain, / ms > /);
-  });
+    it(`${T}: ?debug traces commands and replies, but not the ?V padding; without it, none`, async () => {
+      const dbg = (await run(k, {search: '?debug'})).t, quiet = (await run(k)).t;
+      assert.match(dbg, new RegExp(`^ {2}\\d+ ms > ${P2(cfg.code).toString(16)},[0-9a-f]+LW$`, 'm'), 'the loader written at its code address');
+      assert.match(dbg, /^ {2}\d+ ms < "R\\r\\n"$/m);
+      assert.doesNotMatch(dbg, /> \?V$/m);
+      assert.doesNotMatch(quiet, / ms > /);
+    });
 
-  it('every step is a timestamped line', async () => {
-    const {t} = await run('xdj700');
-    for (const s of ['checking the scratch area', 'saving the scratch area', 'writing the fast loader', 'writing the loader parameters',
-                     'pointing GD at the loader', 'GD: starting the fast loader', 'streaming the image', 'waiting for the loader to report',
-                     'writing the takeover code', 'handing the deck to FreeDJ'])
-      assert.match(t, new RegExp(`^\\[\\d+\\.\\d s\\] ${s}`, 'm'), s);
-  });
+    it(`${T}: every step is a timestamped line`, async () => {
+      const {t} = await run(k);
+      for (const s of ['checking the scratch area', 'saving the scratch area', 'writing the fast loader', 'writing the loader parameters',
+                       'pointing GD at the loader', 'GD: starting the fast loader', 'streaming the image', 'waiting for the loader to report',
+                       'writing the takeover code', 'handing the deck to FreeDJ'])
+        assert.match(t, new RegExp(`^\\[\\d+\\.\\d s\\] ${s}`, 'm'), s);
+    });
+  }
 });
 
 describe('diagnostics', () => {
@@ -586,19 +657,25 @@ describe('diagnostics', () => {
     assert.equal(deck.lw.length, 0); assert.ok(!deck.cmds.includes('GD'));
   });
 
-  it('?probe on the MK2 finds USB0', async () => {
-    const {t} = await run('xdj1000mk2', {search: '?probe'});
-    assert.match(t, /device-mode controller\(s\): 0xa4d80000/);
+  it('?probe on the XDJ-1000MK2 finds USB0 in function mode, writes nothing', async () => {
+    const {deck, t} = await run('xdj1000mk2', {search: '?probe'});
+    assert.match(t, /USB probe of 0xa4d80000[\s\S]*SYSCFG 0x0411: FUNCTION mode/);
+    assert.match(t, /device-mode controller\(s\): 0xa4d80000$/m);
+    assert.match(t, /probe done: nothing was written/);
+    assert.equal(deck.lw.length, 0); assert.ok(!deck.cmds.includes('GD'));
   });
 
-  it('?probe=pipes selects each pipe on the function controller only, then restores PIPESEL', async () => {
-    const {deck, t} = await run('xdj700', {search: '?probe=pipes'});
-    assert.match(t, /pipe 6: PIPESEL 0x0006 CFG 0x8006 .* -> ep6 OUT intr/);
-    assert.match(t, /pipe 7: PIPESEL 0x0007 CFG 0x8017 .* -> ep7 IN intr/);
-    assert.match(t, /PIPESEL restored to 0x0007 \(was 0x0007\)/);
-    assert.ok(deck.lw.length >= 10 && deck.lw.every(([a]) => a === 0xA4D90064), 'only USB1 PIPESEL written');
-    assert.equal(deck.regs[(0xA4D80000 >>> 16).toString(10)][0x64], 5, 'USB0 untouched');
-  });
+  for (const k of DECK_KEYS) {
+    const T = title(k), {hid, otherHid} = DK[k];
+    it(`${T}: ?probe=pipes selects each pipe on its function controller only, then restores PIPESEL`, async () => {
+      const {deck, t} = await run(k, {search: '?probe=pipes'});
+      assert.match(t, /pipe 6: PIPESEL 0x0006 CFG 0x8006 .* -> ep6 OUT intr/);
+      assert.match(t, /pipe 7: PIPESEL 0x0007 CFG 0x8017 .* -> ep7 IN intr/);
+      assert.match(t, /PIPESEL restored to 0x0007 \(was 0x0007\)/);
+      assert.ok(deck.lw.length >= 10 && deck.lw.every(([a]) => a === ((hid | 0x64) >>> 0)), `only ${hex(hid)} PIPESEL written`);
+      assert.equal(deck.regs[regKey(otherHid)][0x64], MODELS[k].usb[otherHid >>> 16][0][0x64], `${hex(otherHid)} untouched`);
+    });
+  }
 
   it('?probe=pipes where stock reselects its pipe (as the XDJ-700 did): stops after pipe 1 and restores', async () => {
     const {deck, p, t} = await run('xdj700', {search: '?probe=pipes', deckOpts: {pipeselResets: true}});
@@ -608,9 +685,9 @@ describe('diagnostics', () => {
   });
 
   it('?probe and ?memtest refuse to run on FreeDJ', async () => {
-    for (const search of ['?probe', '?memtest']) {
-      const {deck, p} = await run('xdj700', {search, select: 'xdj700', deckOpts: {stock: 'FREEDJ'}});
-      assert.match(p.stopped(), /power-cycle the deck first/, search);
+    for (const k of DECK_KEYS) for (const search of ['?probe', '?memtest']) {
+      const {deck, p} = await run(k, {search, select: k, deckOpts: {stock: 'FREEDJ'}});
+      assert.match(p.stopped(), /power-cycle the deck first/, `${k} ${search}`);
       assert.equal(deck.lw.length, 0);
     }
   });
@@ -634,6 +711,16 @@ describe('diagnostics', () => {
     assert.match(t, new RegExp(`sending ${filler} filler reports first`));
     assert.match(t, /memory test done/);
     assert.equal(deck.results[0].skipped, 150 + 1 + filler, 'the loader skipped the padding and the filler');
+  });
+
+  // Its 4 KB test area (0x080f5000) is the 0xFF run after the XDJ-700's
+  // scratch gap. On a deck where that address holds anything else it must
+  // stop before writing; the simulated MK2 has data there.
+  it('?memtest on the XDJ-1000MK2: its test area is not 0xFF, so it stops before writing anything', async () => {
+    const {deck, p, t} = await run('xdj1000mk2', {search: '?memtest'});
+    assert.match(t, /staging area samples: /, 'the read-only part ran');
+    assert.match(p.stopped(), /0x080f5000 is not all 0xFF in live RAM: not using it for the test/);
+    assert.equal(deck.lw.length, 0); assert.ok(!deck.cmds.includes('GD'));
   });
 
   it('?memtest=aa: no 0xAA on the XDJ-700 says so; on the MK2 it proposes a ?stage= inside the free run', async () => {
