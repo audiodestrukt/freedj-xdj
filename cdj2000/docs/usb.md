@@ -46,3 +46,52 @@ unchanged. `main/runtime.cpp` gives the C++ library a heap.
 `tools/test_usb.py` builds its own stick image (`tools/fatimage.py`, written
 from the FAT layout, not by the code under test) and checks the whole chain
 on the emulator.
+
+## Which block, on which deck
+
+| Deck | Stick host (`BOARD_USB_BASE`) | HID shell, function mode (`BOARD_SHELL_USB_BASE`) |
+|---|---|---|
+| CDJ-2000 (SH7763) | 0xFE400000 | none |
+| XDJ-1000MK2 (SH7724) | USB1, 0xA4D90000 (the stick DMA's D0FIFO) | USB0, 0xA4D80000 |
+| XDJ-700 (SH7724) | **USB0**, 0xA4D80000 (SYSCFG 0x04E1 on stock 1.15) | **USB1**, 0xA4D90000 (SYSCFG 0x0411) |
+
+The XDJ-700's roles were read off a running deck (freedj-xdj#1) and are the
+ones `host/payloads/fastload.c`'s XDJ-700 build uses on real hardware. The
+MK2's DMA read path is set up for USB1 (DMARS 0xAB), so the XDJ-700 reads its
+stick by the CPU.
+
+## Hot-plug
+
+`main/stick.cpp` polls the port from the main loop (one register read every
+50 ms):
+
+- **Absent.** The port idle: UACT off, no SOFs, as stock leaves an empty port
+  (DVSTCTR0 0x0000), the pull-downs on. A device plugged in pulls a data line
+  up (SYSSTS0.LNST J: every device, high-speed ones too, attaches at full
+  speed first). Held for 200 ms (USB 2.0 7.1.7.3 asks for 100 ms of debounce),
+  the stick is reset, enumerated, mounted and scanned, and its first track
+  loaded. A device that can't be used (not mass storage, no FAT) gets two
+  tries, then is left alone until the line has been empty for half a second.
+- **Mounted.** Gone is any of: INTSTS1 **DTCH** (enabled in INTENB1, cleared
+  once the stick is ready, since the bus reset's SE0 may latch it), or two
+  failed reads in a row -- confirmed by a TEST UNIT READY that gets no status
+  wrapper -- or that TEST UNIT READY, sent every 2 s, missed twice in a row
+  (in case DTCH never latches and nothing is reading). Then the deck is
+  emptied (`engine::eject`), the dbserver serves nothing, the FAT reader
+  forgets the stick's sectors, and the port goes back to idle (`usb::close`),
+  so the next stick shows on the line.
+
+A stick in at the takeover is found at boot as before: stock enumerated it, so
+its line reads SE0 at high speed, and DVSTCTR0.RHST still holds the speed.
+
+## Tracks
+
+The rekordbox analysis (PIONEER/USBANLZ) lists the analysed tracks first,
+with their grids, cues and export.pdb IDs. Then every other MP3, WAV and FLAC on the
+stick, by name within each folder, up to 3000 and 8 folders deep: a stick
+rekordbox never saw loads too, without a beat grid. Left out: names starting
+with '.' (macOS's `._` shadows, `.Trashes`), and the root's `PIONEER`,
+`CDJMODS`, `System Volume Information` and `$RECYCLE.BIN`.
+
+`tools/test_hotplug.py` boots the emulator with the port empty, then plugs in
+a plain stick through QEMU's monitor, pulls it, and plugs in a rekordbox one.

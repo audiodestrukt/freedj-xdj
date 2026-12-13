@@ -12,8 +12,7 @@
 #include "net_hw.h"
 #include "prolink.h"
 #include "usb.h"
-#include "fat.h"
-#include "rekordbox.h"
+#include "stick.h"
 #include "dsp.h"
 #include "meter.h"
 namespace meter { int cpu_pct = -1, dsp_pct = -1; }
@@ -23,13 +22,7 @@ namespace meter { int cpu_pct = -1, dsp_pct = -1; }
 #if BOARD_SH7724
 #include "hidshell.h"
 #endif
-#include "pdb.h"
-#include "nfsd.h"
-#include "dbserver.h"
 #include "aes67.h"
-#include <string.h>
-#include <string>
-#include <vector>
 
 namespace {
 void print_event(const hid::Out &o)
@@ -76,40 +69,7 @@ extern "C" int main()
     prolink::begin(2, BOARD_NAME);
     con_printf(dsp::boot() ? "dsp: running\n" : "dsp: did not start\n");
     engine::begin();
-    if (usb::open_stick(3000)) {
-        if (!fat::mount()) {
-            con_printf("usb: no FAT file system on the stick\n");
-        } else {
-            // The export's IDs by analysis path: our status names the loaded
-            // track by the ID a peer finds in the same export.pdb over NFS.
-            struct Id { std::string anlz; uint32_t id; std::string key; };
-            std::vector<Id> ids;
-            const bool pdb = pdb::tracks("/usb/PIONEER/rekordbox/export.pdb", [&](const pdb::Track &t) {
-                ids.push_back(Id{t.anlz, t.id, t.key});
-                dbserver::add_track(t);                     // what the dbserver serves of it
-            });
-            con_printf(pdb ? "usb: export.pdb, %d track%s\n" : "usb: no export.pdb\n", static_cast<int>(ids.size()), ids.size() == 1 ? "" : "s");
-            int n = 0;
-            rekordbox::scan("/usb", [&](const char *audio, const char *anlz, float bpm) {
-                uint32_t id = 0;
-                const char *key = "";
-                const char *rel = anlz + 4;    // past "/usb"
-                for (const auto &i : ids) if (!strcasecmp(i.anlz.c_str(), rel)) { id = i.id; key = i.key.c_str(); break; }
-                con_printf("track %d: %s  (%.2f BPM; analysis %s; id %u%s%s)\n", ++n, audio, static_cast<double>(bpm), anlz, static_cast<unsigned>(id), key[0] ? "; key " : "", key);
-                engine::add_track(audio, anlz, bpm, id, key);   // the first one is loaded
-                return true;
-            });
-            con_printf("usb: %d analysed track%s on the stick\n", n, n == 1 ? "" : "s");
-            // The playlist tree (folders + playlists) and their entries, for the touch browser.
-            int pn = 0, pe = 0;
-            pdb::playlists("/usb/PIONEER/rekordbox/export.pdb",
-                [&](uint32_t id, uint32_t parent, int sort, bool folder, const char *name) { engine::add_playlist_node(id, parent, sort, folder, name); dbserver::add_playlist_node(id, parent, sort, folder, name); ++pn; },
-                [&](uint32_t playlist, uint32_t track, int idx) { engine::add_playlist_entry(playlist, track, idx); dbserver::add_playlist_entry(playlist, track, idx); ++pe; });
-            if (pn) con_printf("usb: %d playlist node%s, %d entr%s\n", pn, pn == 1 ? "" : "s", pe, pe == 1 ? "y" : "ies");
-            nfsd::begin();
-            dbserver::begin();
-        }
-    }
+    stick::begin();                // a stick in now; later ones in the loop (main/stick.cpp)
 
     const hid::Map &hmap = hid::board_map();
     cdj::Frame lamps, report;
@@ -169,6 +129,7 @@ extern "C" int main()
 #if BOARD_SH7724
         hidshell::service();
 #endif
+        stick::service();          // a stick plugged in or pulled out
         stage(3);
         if (tmu_us64() >= next_summary) {
             next_summary += 5000000;

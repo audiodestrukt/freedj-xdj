@@ -22,5 +22,6 @@ namespace dbserver {
 void add_track(const pdb::Track &t);
 void add_playlist_node(uint32_t id, uint32_t parent, int sort, bool folder, const char *name);
 void add_playlist_entry(uint32_t playlist, uint32_t track, int idx);
+void clear();      // the stick was pulled out: serve an empty database until the next one's tracks come
 void begin();      // listen on 12523 and 1051, in a task of its own
 }

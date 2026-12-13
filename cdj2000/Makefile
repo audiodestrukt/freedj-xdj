@@ -52,8 +52,9 @@ LINK_LEN := 256M
 EXTRA   :=
 else ifeq ($(BOARD),xdj700)
 # Same SoC as the XDJ-1000MK2 (SH7724): shares the SH7724 family code
-# (BOARD_SH7724).  It differs in its USB: one controller, not two -- the
-# stick host is USB0 (main/board.h), so no USB1 DMA read path (usb.cpp).
+# (BOARD_SH7724).  It differs in its USB: the two blocks swap roles (the
+# stick host is USB0, the HID shell USB1: main/board.h), so the stick is read
+# by the CPU, not by the MK2's USB1 DMA (usb.cpp).
 B       := build-xdj700
 ARCH    += -DBOARD_XDJ700 -DBOARD_SH7724
 CFLAGS  += -DBOARD_XDJ700 -DBOARD_SH7724
@@ -67,7 +68,7 @@ else
 $(error BOARD is cdj2000, xdj1000mk2 or xdj700)
 endif
 OBJS    := $(B)/start.o $(B)/main.o $(B)/scif.o $(B)/tmu.o $(B)/libc.o $(B)/printf.o $(B)/panel.o $(B)/hid.o \
-           $(B)/coop.o $(B)/coop_switch.o $(B)/netstack.o $(B)/usb.o $(B)/fat.o $(B)/files.o $(B)/runtime.o \
+           $(B)/coop.o $(B)/coop_switch.o $(B)/netstack.o $(B)/usb.o $(B)/stick.o $(B)/fat.o $(B)/files.o $(B)/runtime.o \
            $(BOARD_OBJS) $(B)/engine.o \
            $(B)/stream.o $(B)/wsola.o $(B)/mp3.o $(B)/mpeg_pow43.o \
            $(B)/stems.o $(B)/stemstream.o $(B)/lossless_flac.o \
@@ -144,7 +145,7 @@ ifneq ($(B),build)
 $(B)/font.h: tools/font.py Makefile | $(B)
 	python3 tools/font.py $@ 1.7 xdj
 endif
-.PHONY: test-hid FORCE
+.PHONY: test-hid test-stick FORCE
 FORCE:
 # Rebuild deck_draw.o whenever SQ flips (the two variants share one object path).
 $(B)/sq.stamp: FORCE | $(B)
@@ -222,17 +223,22 @@ test-stemstream:
 test-hid:
 	mkdir -p build && g++ -std=c++17 -O1 -Wall -Wextra -Imain -I../src tools/test_hid.cpp main/hid.cpp ../src/deck_event.cpp -o build/test_hid && build/test_hid
 
+# main/stick.cpp's hot-plug state machine, on the host against a fake port.
+test-stick:
+	mkdir -p build && g++ -std=c++17 -O1 -Wall -Wextra -Imain -I../src -I../p4/deck/main tools/test_stick.cpp main/stick.cpp -o build/test_stick && build/test_stick
+
 emu: $(B)/main.bin build/gui.flash
 	tools/run_emu.sh $(B)/main.bin
 
 # The CDJ-2000 runs every test; the XDJ-1000MK2 all but the Blackfin's splash
 # (it has no display processor: the main board draws its screen).
 ifeq ($(BOARD),cdj2000)
-test: $(B)/main.bin build/gui.flash test-hid
+test: $(B)/main.bin build/gui.flash test-hid test-stick
 	python3 tools/test_splash.py $(B)/main.bin
 	python3 tools/test_panel.py $(B)/main.bin
 	python3 tools/test_link.py $(B)/main.bin
 	python3 tools/test_usb.py $(B)/main.bin
+	python3 tools/test_hotplug.py $(B)/main.bin
 	python3 tools/test_audio.py $(B)/main.bin
 	python3 tools/test_deck_link.py $(B)/main.bin
 	python3 tools/test_sync.py $(B)/main.bin
@@ -247,13 +253,14 @@ test: $(B)/main.bin build/gui.flash test-hid
 	python3 tools/test_nfs_freedj.py $(B)/main.bin
 	python3 tools/test_dbserver.py $(B)/main.bin
 else
-test: $(B)/main.bin test-hid
+test: $(B)/main.bin test-hid test-stick
 	BOARD=$(BOARD) python3 tools/test_panel.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_audio.py $(B)/main.bin
 	BOARD=$(BOARD) TRACK_FORMAT=flac16 python3 tools/test_audio.py $(B)/main.bin
 	BOARD=$(BOARD) TRACK_FORMAT=flac24 python3 tools/test_audio.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_link.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_usb.py $(B)/main.bin
+	BOARD=$(BOARD) python3 tools/test_hotplug.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_deck_link.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_sync.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_perform.py $(B)/main.bin

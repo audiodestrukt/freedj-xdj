@@ -580,6 +580,13 @@ void add_playlist_entry(uint32_t playlist, uint32_t track, int idx)
     entries.push_back(Entry{playlist, track, idx});
 }
 
+void clear()
+{
+    tracks.clear();
+    nodes.clear();
+    entries.clear();
+}
+
 void begin()
 {
     if (tcp_listen(kQueryPort) || tcp_listen(kDbPort)) { con_printf("dbserver: no listening slots\n"); return; }
