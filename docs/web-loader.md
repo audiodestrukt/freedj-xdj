@@ -212,9 +212,11 @@ The **XDJ-700** target is more provisional still: its takeover constants come
 from static analysis of stock v1.15 (the `GD` lever at `0x0806dd40`, the
 `0x08b2b34c` stub it points to, the dispatch table at `0x0806dc34`, and a
 scratch gap chosen from a 48 KB `0xFF` run) and are verified only in the
-emulator. A real XDJ-700 (stock 1.15, freedj-xdj#1) then confirmed the USB
-product id (`0x0008`), the `?V` reply (`1.15`) and that the scratch gap is
-free in live RAM, and showed three differences from the MK2:
+emulator. [Ben Versluis](https://github.com/benversluis) then brought it up
+on a real XDJ-700 (stock 1.15; issue #1, pull request #2), which confirmed the
+USB product id (`0x0008`), the `?V` reply (`1.15`) and that the scratch gap is
+free in live RAM, and found three differences from the MK2 — his work, with
+the diagnostics and the simulated-deck tests that found them:
 
 - **USB controller.** Its USB0 (`0xA4D80000`) is in host mode (the front
   USB-A port); the HID shell is on USB1 (`0xA4D90000`), with the same pipe

@@ -41,3 +41,12 @@ remain unverified. There is no working arbitrary-image loader yet.
 
 Firmware implementation remains in cdj2000/; host bootstrap investigation
 is in host/ and research/. No vendor firmware or unpacked images are included.
+
+## Credits
+
+- [Ben Versluis](https://github.com/benversluis) made the XDJ-700 install
+  work on a real deck (#2): he found its HID shell on the second USB
+  controller, relocated the fast loader to its scratch gap, found staging RAM
+  stock leaves alone, and added the installer's diagnostic modes and its
+  simulated-deck test suite (`make test-web`). See
+  [The WebHID loader](docs/web-loader.md).
