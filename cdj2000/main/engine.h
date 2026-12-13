@@ -39,6 +39,7 @@ struct View {
     uint32_t generation;                // goes up with every track loaded
     // The XDJ screen's extras.
     uint16_t track_no;                  // the loaded track's place in the list, 1-based (0 = none)
+    uint8_t source;                     // where it is read from: 0 nothing loaded, 1 our USB, 2 a linked player (LINK)
     bool auto_cue, linked;              // AUTO CUE on; another player heard on Link
     uint8_t player;                     // our Link player number
     uint8_t mem_n;                      // memory cues, sorted, the first 8

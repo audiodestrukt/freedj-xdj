@@ -37,6 +37,10 @@ struct Ours {
     // The loaded track's rekordbox ID (export.pdb), named in our status so a
     // peer can find it on our media; 0 = not known (the status's old value).
     uint32_t trackId = 0;
+    // Where the loaded track is: the player whose media holds it (0 = ours)
+    // and its slot there (3 USB), named in our status as a CDJ does.
+    uint8_t  trackPlayer = 0;
+    uint8_t  trackSlot = 3;
     // The next beat as it will be heard, for our beat packets: when
     // (esp_timer us; 0 = none), its number and position in the bar.
     int64_t  nextBeatUs = 0;

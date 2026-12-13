@@ -141,6 +141,7 @@ void tempoFromFader()
 uint32_t loaded_id;      // the loaded track's rekordbox ID, for Link
 char loaded_key[12];     // the loaded track's musical key ("" if none)
 int loaded_no;           // the loaded track's place in the list, 1-based
+uint8_t loaded_from;     // the linked player the loaded track was read from (LINK), 0 = our stick
 
 // Load a track: `audio` (on the stick, or /link/<player>/... over NFS),
 // its analysis file (may be ""), its rekordbox ID (0: none, or a linked
@@ -153,11 +154,13 @@ int loading;
 struct Loading { Loading() { loading++; } ~Loading() { loading--; } };
 
 bool loadPath(const std::string &audio, const std::string &anlz, uint32_t id, const std::string &key,
-              const std::vector<rekordbox::Beat> *beats, const std::vector<uint8_t> *preview, int no)
+              const std::vector<rekordbox::Beat> *beats, const std::vector<uint8_t> *preview, int no, uint8_t from = 0)
 {
     Loading busy;
-    struct { const std::string &audio, &anlz, &key; uint32_t id; } t{audio, anlz, key, beats ? 0u : id};
+    // A linked player's ID is that player's: no stems of ours go with it.
+    struct { const std::string &audio, &anlz, &key; uint32_t id; } t{audio, anlz, key, from ? 0u : id};
     loaded_id = 0;
+    loaded_from = 0;
     loaded_key[0] = 0;
     d.playing = d.previewing = d.looping = d.loopInSet = d.scratching = false;
     d.loaded = false;
@@ -201,7 +204,8 @@ bool loadPath(const std::string &audio, const std::string &anlz, uint32_t id, co
     d.cue = !d.mem.empty() ? d.mem.front() : (!grid.empty() && d.autoCue) ? grid.beats.front().ms * r / 1000.0 : 0;
     seek(d.cue);
     d.loaded = true;
-    loaded_id = t.id;
+    loaded_id = id;                              // our stick's ID, or the linked player's (its status names that player)
+    loaded_from = from;
     loaded_no = no;
     { int j = 0; for (; j < (int)sizeof loaded_key - 1 && t.key[j]; j++) loaded_key[j] = t.key[j]; loaded_key[j] = 0; }
     generation++;
@@ -242,7 +246,7 @@ bool loadLink(int k)
     const std::string audio = "/link/" + std::to_string(lt.player) + path;
     con_printf("deck: LINK player %u track %u: %s (%u beats; asked in %u ms)\n", lt.player, static_cast<unsigned>(lt.id), audio.c_str(),
                static_cast<unsigned>(beats.size()), static_cast<unsigned>((tmu_us() - t0) / 1000));
-    if (!loadPath(audio, "", lt.id, lt.key, &beats, &preview, 0)) { con_printf("deck: LINK load failed\n"); return false; }
+    if (!loadPath(audio, "", lt.id, lt.key, &beats, &preview, k + 1, lt.player)) { con_printf("deck: LINK load failed\n"); return false; }
     con_printf("deck: LINK loaded in %u ms\n", static_cast<unsigned>((tmu_us() - t0) / 1000));
     return true;
 }
@@ -549,6 +553,8 @@ void publish()
     o.sync = d.sync;
     o.pitch = d.tempo;
     o.trackId = d.loaded ? loaded_id : 0;
+    o.trackPlayer = d.loaded ? loaded_from : 0;
+    o.trackSlot = 3;                             // USB: ours, or the linked player's
     if (d.loaded && !grid.empty()) {
         const double ms = heardMs(), b = grid.beatAt(ms);
         o.trackBpm = grid.bpmAt(ms);
@@ -1082,6 +1088,7 @@ View view()
     v.player = prolink::player();
     v.linked = prolink::peers() > 0;
     v.track_no = d.loaded ? static_cast<uint16_t>(loaded_no) : 0;
+    v.source = !d.loaded ? 0 : loaded_from ? 2 : 1;
     v.mem_n = 0;
     v.perform = d.perform;
     v.stems = stems.state() == StemStream::kAligning ? 1 : stems.state() == StemStream::kReady ? 2 : stems.state() == StemStream::kFailed ? 3 : 0;

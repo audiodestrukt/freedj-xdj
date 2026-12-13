@@ -41,6 +41,7 @@ typedef struct {
     uint8_t player;                         /* our Link player number */
     int8_t  active_key;                     /* top key lit: 0 BROWSE .. 4 PERFORM, -1 none */
     uint16_t track_no;                      /* the loaded track's number, 0 = none */
+    uint8_t source;                         /* read from: 0 nothing, 1 our USB, 2 a linked player (LINK) */
     uint8_t mem_n;                          /* memory cues (ms), up to 8 */
     uint32_t mem_ms[8];
     uint8_t perform;                        /* PERFORM: the stem pads are up */

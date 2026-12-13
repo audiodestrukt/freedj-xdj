@@ -383,10 +383,11 @@ static int buildStatus(uint8_t* p, const Ours& o, uint32_t counter)
     p[0x1f] = 0x01;
     p[0x21] = s_player;
     p[0x24] = s_player;
-    // Track source: our own player's USB, rekordbox-analysed, so peers trust
-    // the BPM we report.
-    p[0x28] = o.loaded ? s_player : 0;
-    p[0x29] = o.loaded ? 0x03 : 0;
+    // Track source: the player whose media holds it (ours, or a linked one's
+    // we loaded over Link) and its slot there, rekordbox-analysed, so peers
+    // trust the BPM we report and look the track up where it is.
+    p[0x28] = o.loaded ? (o.trackPlayer ? o.trackPlayer : s_player) : 0;
+    p[0x29] = o.loaded ? o.trackSlot : 0;
     p[0x2a] = o.loaded ? 0x01 : 0;
     if (o.loaded && o.trackId) put32(p + 0x2c, o.trackId);
     // Our USB and SD slots read as empty. The template came from an XDJ with a
