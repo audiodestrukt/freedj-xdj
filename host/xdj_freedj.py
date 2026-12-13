@@ -100,6 +100,13 @@ class FreeDJ(Shell):
 def reload(build=True, sq=1):
     if build:
         subprocess.run(['make', '-s', '-C', os.path.join(ROOT, 'cdj2000'), 'BOARD=xdj1000mk2', f'SQ={sq}'], check=True)
+    else:
+        # The image on disk is whatever was built last: the emulator tests
+        # build SQ=0, whose blitter rolls the deck's screen. Refuse it.
+        stamp = os.path.join(ROOT, 'cdj2000', 'build-xdj1000mk2', 'sq.stamp')
+        built = open(stamp).read().strip() if os.path.exists(stamp) else '?'
+        if built != str(sq):
+            raise SystemExit(f'the image was built with SQ={built}, the deck needs SQ={sq}: reload without --no-build')
     b.make('takeover.bin')
     img = open(IMG, 'rb').read()
     take = open(os.path.join(b.PAYLOADS, 'takeover.bin'), 'rb').read()
