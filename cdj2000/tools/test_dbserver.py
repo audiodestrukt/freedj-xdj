@@ -99,6 +99,19 @@ def main(image):
     for tid, audio, where in TRACKS:
         files[audio] = b"RIFF" + struct.pack("<I", 36 + 4000) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 2, 44100, 176400, 4, 16) + b"data" + struct.pack("<I", 4000) + bytes(4000)
         files[where] = anlz(audio, 120.0, beats=64)
+    # Track 41's .EXT (PWV3 detail, PWV5 colour detail) and .2EX (PWV7 3-band):
+    # the sections the dbserver serves to a player, as they sit in the files.
+    def section(tag, entry, entries, extra):
+        hdr = 20 + len(extra)
+        return tag + struct.pack(">IIII", hdr, hdr + len(entries), entry, len(entries) // entry) + extra + entries
+    def pmai(*secs):
+        body = b"".join(secs)
+        return b"PMAI" + struct.pack(">II", 28, 28 + len(body)) + b"\0" * 16 + body
+    pwv3 = section(b"PWV3", 1, bytes((i * 7) & 0xff for i in range(1500)), struct.pack(">I", 0x00960000))
+    pwv5 = section(b"PWV5", 2, bytes((i * 13) & 0xff for i in range(3000)), struct.pack(">I", 0x00960305))
+    pwv7 = section(b"PWV7", 3, bytes((i * 5) & 0xff for i in range(4501)), struct.pack(">I", 0x00960000))
+    files[TRACKS[0][2][:-3] + "EXT"] = pmai(pwv3, pwv5)
+    files[TRACKS[0][2][:-3] + "2EX"] = pmai(pwv7)
     files["/PIONEER/rekordbox/export.pdb"] = export_pdb([(41, TRACKS[0][1], TRACKS[0][2], "Zebra"), (77, TRACKS[1][1], TRACKS[1][2], "Alpha")],
                                                        playlists=[(9, 0, 0, 0, "Warm up")], playlist_entries=[(9, 77, 1), (9, 41, 2)])
     stick = "build/test_dbserver_stick.img"
@@ -176,6 +189,25 @@ def main(image):
         e1 = blob[20 + 16:20 + 32]
         check("the beat grid: 64 beats from the ANLZ file, 16 bytes each",
               k == 0x4602 and n == 64 and len(blob) == 20 + 64 * 16 and e1[0] == 2 and struct.unpack("<HI", e1[2:8]) == (12000, 500), f"0x{k:04x}, {n} beats")
+        le = lambda t: struct.unpack("<I", t.ljust(4, b"\0"))[0]
+        _, k, a = ask(0x2904, [dmst(8), 41, 0])
+        blob = a[3] if len(a) > 3 and isinstance(a[3], bytes) else b""
+        check("the detail waveform: CDJ-3000's 20-byte header, then PWV3's 1500 entries",
+              k == 0x4a02 and a[2] == len(blob) and blob[:20] == struct.pack("<IIIII", 1500, 1, 1500, 150, 0xffffffff)
+              and blob[20:] == pwv3[24:], f"0x{k:04x}, {len(blob)} bytes")
+        _, k, a = ask(0x2904, [dmst(8), 77, 0])
+        check("no .EXT: 'no data' for the detail", k == 0x4a02 and a[1] == 0x32, f"0x{k:04x} {a[:3]}")
+        for tag, ext, sec in ((b"PWV5", b"EXT", pwv5), (b"PWV7", b"2EX", pwv7)):
+            _, k, a = ask(0x2c04, [dmst(8), 41, le(tag), le(ext)])
+            blob = a[3] if len(a) > 3 and isinstance(a[3], bytes) else b""
+            pad = (len(sec) + 3) & ~3
+            check(f"{tag.decode()} from the .{ext.decode()}: its padded length, then the section as in the file",
+                  k == 0x4f02 and a[1] == 0 and a[2] == len(blob) and blob == struct.pack("<I", pad) + sec + bytes(pad - len(sec)),
+                  f"0x{k:04x}, {len(blob)} bytes")
+        _, k, a = ask(0x2c04, [dmst(8), 41, le(b"PWV4"), le(b"EXT")])
+        check("a section the file lacks (PWV4): 'no data'", k == 0x4f02 and a[1] == 0x32, f"0x{k:04x} {a[:3]}")
+        _, k, a = ask(0x2c04, [dmst(8), 41, le(b"PWV5"), le(b"../")])
+        check("a file name that isn't one: 'no data'", k == 0x4f02 and a[1] == 0x32, f"0x{k:04x} {a[:3]}")
         _, k, a = ask(0x2104, [dmst(8), 41])
         check("an empty cue list (it must be answered)", k == 0x4702 and a[2] == 0, f"0x{k:04x} {a}")
         _, k, a = ask(0x2b04, [dmst(8), 41, 0])

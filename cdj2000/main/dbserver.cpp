@@ -5,6 +5,7 @@
 #include "con.h"
 #include "prolink.h"
 #include "rekordbox.h"
+#include <stdio.h>
 #include <string.h>
 #include <string>
 #include <vector>
@@ -313,6 +314,67 @@ bool wave_preview(const Track &t, std::vector<uint8_t> &b)
     return true;
 }
 
+inline uint32_t rd32(const uint8_t *p) { return static_cast<uint32_t>(p[0]) << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+
+// A section of the track's analysis, by fourcc ("PWV5"), from ANLZ0000.<ext>
+// ("DAT", "EXT", "2EX"): the whole section as it sits in the file, tag on.
+bool anlz_section(const Track &t, const char *ext, const char *fourcc, std::vector<uint8_t> &sec)
+{
+    if (t.anlz.size() < 4) return false;
+    const std::string path = "/usb" + t.anlz.substr(0, t.anlz.size() - 3) + ext;
+    FILE *f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    uint8_t h[12];
+    bool ok = false;
+    if (fread(h, 1, 12, f) == 12 && !memcmp(h, "PMAI", 4)) {
+        uint32_t off = rd32(h + 4);
+        const uint32_t file_len = rd32(h + 8);
+        while (off + 12 <= file_len && !fseek(f, static_cast<long>(off), SEEK_SET) && fread(h, 1, 12, f) == 12) {
+            const uint32_t hdr = rd32(h + 4), len = rd32(h + 8);
+            if (len < 12 || hdr < 12 || hdr > len || len > file_len - off) break;
+            if (!memcmp(h, fourcc, 4)) {
+                if (len > (4u << 20)) break;                // no section is near this
+                sec.resize(len);
+                memcpy(sec.data(), h, 12);
+                ok = fread(sec.data() + 12, 1, len - 12, f) == len - 12;
+                break;
+            }
+            off += len;
+        }
+    }
+    fclose(f);
+    return ok;
+}
+
+// An analysis section as a player serves it (0x4f02's blob): its padded
+// length (u32 LE), the section, zero padding to 4 bytes (freedj-3000's
+// anlz_raw, from a CDJ-3000's answers).
+std::vector<uint8_t> anlz_blob(const std::vector<uint8_t> &sec)
+{
+    const uint32_t padded = static_cast<uint32_t>((sec.size() + 3) & ~size_t{3});
+    std::vector<uint8_t> b(4 + padded, 0);
+    put32le(b, 0, padded);
+    memcpy(b.data() + 4, sec.data(), sec.size());
+    return b;
+}
+
+// The detail waveform (0x4a02): a 20-byte header (entries, 1, entries, 150
+// a second, 0xffffffff, LE: as a CDJ-3000 sends it; zeros there and a
+// player draws nothing), then PWV3's byte a half-frame (height 0-4,
+// whiteness 5-7) from the .EXT.
+bool wave_detail(const Track &t, std::vector<uint8_t> &b)
+{
+    std::vector<uint8_t> sec;
+    if (!anlz_section(t, "EXT", "PWV3", sec) || sec.size() < 20) return false;
+    const uint32_t hdr = rd32(sec.data() + 4);
+    if (hdr > sec.size()) return false;
+    const uint32_t n = static_cast<uint32_t>(sec.size() - hdr);
+    b.assign(20, 0);
+    put32le(b, 0, n); put32le(b, 4, 1); put32le(b, 8, n); put32le(b, 12, 150); put32le(b, 16, 0xffffffffu);
+    b.insert(b.end(), sec.begin() + hdr, sec.end());
+    return n != 0;
+}
+
 // ── Connections ──
 struct Conn {
     int c = -1;
@@ -405,7 +467,32 @@ bool handle(Conn &k, const Request &r)
     case kind::CUES:                             // must be answered (a CDJ-3000 asks again and again): the empty list
         w.msg(r.txid, kind::CUES_BLOB, {u(kind::CUES), u(0), u(0), blob({}), u(0x24), u(0), u(0)});
         break;
-    case kind::CUES_EXT: case kind::ANLZ_TAG: case kind::ANLZ_TAG2: case kind::LOAD_INFO: case kind::WAVE_DETAIL:
+    case kind::WAVE_DETAIL: {                    // (dmst, id, 0)
+        std::vector<uint8_t> b;
+        const Track *t = find(arg(1));
+        if (t && wave_detail(*t, b)) blob_reply(w, r.txid, kind::WAVE_DETAIL_BLOB, r.kind, std::move(b), false);
+        else no_data(w, r.txid, r.kind);
+        break;
+    }
+    case kind::ANLZ_TAG: case kind::ANLZ_TAG2: { // (dmst, id, fourcc, file): both as LE ASCII ("PWV5", "EXT")
+        // The colour (PWV4/PWV5) and 3-band (PWV6/PWV7) waveforms, the
+        // phrases (PSSI): whatever section of the stick's analysis is asked for.
+        char tag[5] = {}, ext[5] = {};
+        for (int i = 0; i < 4; i++) { tag[i] = static_cast<char>(arg(2) >> 8 * i); ext[i] = static_cast<char>(arg(3) >> 8 * i); }
+        bool sane = ext[0] != 0;
+        for (int i = 0; i < 4 && ext[i]; i++) sane = sane && ((ext[i] >= 'A' && ext[i] <= 'Z') || (ext[i] >= '0' && ext[i] <= '9'));
+        std::vector<uint8_t> sec;
+        const Track *t = find(arg(1));
+        if (t && sane && anlz_section(*t, ext, tag, sec)) {
+            std::vector<uint8_t> b = anlz_blob(sec);
+            const uint32_t n = static_cast<uint32_t>(b.size());
+            w.msg(r.txid, kind::ANLZ_TAG_BLOB, {u(r.kind), u(0), u(n), blob(std::move(b)), u(1)});
+        } else {
+            no_data(w, r.txid, r.kind);
+        }
+        break;
+    }
+    case kind::CUES_EXT: case kind::LOAD_INFO:
         no_data(w, r.txid, r.kind);
         break;
     default:
