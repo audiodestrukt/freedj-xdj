@@ -194,9 +194,9 @@ void command(const char *s, int len)
         reply("EV");
     } else if (c0 == 'A' && c1 == 'E' && na >= 1) {
         // RTP audio out (main/aes67.h): "ip,port AE", ip as hex a.b.c.d
-        // (c0a84440 = 192.168.68.64); 0 stops.
+        // (c0a84440 = 192.168.68.64); 0 stops. No port: by player number.
         const uint32_t ip = (v[0] >> 24 & 255) | (v[0] >> 8 & 0xFF00) | (v[0] << 8 & 0xFF0000) | v[0] << 24;
-        aes67::start(ip, static_cast<uint16_t>(na >= 2 ? v[1] : 5004));
+        aes67::start(ip, static_cast<uint16_t>(na >= 2 ? v[1] : 0));
         reply("AE");
     } else if (c0 == 'G' && c1 == 'O' && na >= 1) {
         reply("GO");

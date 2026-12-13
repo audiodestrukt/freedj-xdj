@@ -3,6 +3,7 @@
 #include "con.h"
 #include "dsp.h"
 #include "net_hw.h"
+#include "prolink.h"
 #include <string.h>
 
 namespace aes67 {
@@ -13,7 +14,7 @@ constexpr int kFifo = 8192;                      // frames tapped, not yet sent 
 int16_t fifo[2 * kFifo];
 uint32_t fifo_w, fifo_r;                         // frame counts, free-running
 uint32_t dst;
-uint16_t dport;
+uint16_t dport;                                  // 0: by player number, port_for(prolink::player())
 int sock = -1;
 bool on;
 uint32_t sent;                                   // frames sent: the RTP timestamp
@@ -40,7 +41,8 @@ void send(const int16_t *lr)                     // kFrames frames, or silence w
         memset(o, 0, kFrames * 6);
         silent++;
     }
-    if (udp_send(sock, dst, __builtin_bswap16(dport), p, sizeof p) < 0) failed++;
+    const uint16_t port = dport ? dport : port_for(prolink::player());
+    if (!port || udp_send(sock, dst, __builtin_bswap16(port), p, sizeof p) < 0) failed++;   // no number yet: not sent
     packets++;
     seq++;
     sent += kFrames;
@@ -48,6 +50,8 @@ void send(const int16_t *lr)                     // kFrames frames, or silence w
 } // namespace
 
 bool running() { return on; }
+
+uint16_t port_for(uint8_t player) { return player ? static_cast<uint16_t>(5002 + 2 * player) : 0; }
 
 void start(uint32_t ip, uint16_t port)
 {
@@ -58,13 +62,17 @@ void start(uint32_t ip, uint16_t port)
     }
     if (sock < 0 && (sock = udp_open()) >= 0) udp_bind(sock, __builtin_bswap16(5004));   // from 5004, as AES67 devices send
     if (sock < 0) { con_printf("aes67: no socket\n"); return; }
-    dst = ip; dport = port ? port : 5004;
+    dst = ip; dport = port;
     fifo_r = fifo_w;
     sent = dac_frames();
     packets = silent = failed = 0;
     on = true;
-    con_printf("aes67: L24/%u/2 to %u.%u.%u.%u:%u, %d frames a packet\n",
-               kRate, ip & 255, ip >> 8 & 255, ip >> 16 & 255, ip >> 24, dport, kFrames);
+    if (dport)
+        con_printf("aes67: L24/%u/2 to %u.%u.%u.%u:%u, %d frames a packet\n",
+                   kRate, ip & 255, ip >> 8 & 255, ip >> 16 & 255, ip >> 24, dport, kFrames);
+    else
+        con_printf("aes67: L24/%u/2 to %u.%u.%u.%u, port by player number (player %u: %u), %d frames a packet\n",
+                   kRate, ip & 255, ip >> 8 & 255, ip >> 16 & 255, ip >> 24, prolink::player(), port_for(prolink::player()), kFrames);
 }
 
 void tap(const int16_t *lr, int frames)
