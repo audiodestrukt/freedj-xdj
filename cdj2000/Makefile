@@ -159,8 +159,9 @@ $(B)/deck_event.o: ../src/deck_event.cpp ../src/deck_event.h | $(B)
 # vendored in third_party/mpeg-decoders) and the shared WSOLA.
 MP3DIR  := ../p4/deck/main/third_party/mpeg-decoders
 MP3DEFS := -I$(MP3DIR)/include
-$(B)/stream.o: ../p4/deck/main/stream.cpp ../p4/deck/main/stream.h | $(B)
-	$(DOCKER) $(CROSS)g++ $(CXXFLAGS) $(MP3DEFS) -c $< -o $@
+# Tracks: WAV, MP3 (mpeg-decoders) and FLAC (lossless-decoders, as the stems).
+$(B)/stream.o: ../p4/deck/main/stream.cpp ../p4/deck/main/stream.h ../p4/deck/main/third_party/lossless-decoders/include/lossless_flac.h | $(B)
+	$(DOCKER) $(CROSS)g++ $(CXXFLAGS) $(MP3DEFS) -I$(LDDIR)/include -c $< -o $@
 # OverCue-prepared stems (CDJMODS/), FLAC pages through
 # backspin-dj/lossless-decoders (vendored in third_party/lossless-decoders).
 LDDIR := ../p4/deck/main/third_party/lossless-decoders
@@ -249,6 +250,8 @@ else
 test: $(B)/main.bin test-hid
 	BOARD=$(BOARD) python3 tools/test_panel.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_audio.py $(B)/main.bin
+	BOARD=$(BOARD) TRACK_FORMAT=flac16 python3 tools/test_audio.py $(B)/main.bin
+	BOARD=$(BOARD) TRACK_FORMAT=flac24 python3 tools/test_audio.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_link.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_usb.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_deck_link.py $(B)/main.bin

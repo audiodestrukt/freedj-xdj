@@ -1,11 +1,13 @@
 /* The track's decode on the DSP (docs/xdj-dsp-engine.md, stage 3): the
  * main board's jobs of MP3 frames (backspin-dj/mpeg-decoders, as
- * p4/deck/main/stream.cpp's Mp3Source used on the SH-4) or PCM, into the
+ * p4/deck/main/stream.cpp's Mp3Source used on the SH-4), FLAC frames
+ * (lossless-decoders, the stems' decoder: FlacSource) or PCM, into the
  * track ring the renderer reads; a peak byte a 128 frames back for the
  * waveform. A job is decoded a frame a call, between the audio's turns. */
 #include <stdint.h>
 #include "shared.h"
 #include "mp3.h"
+#include "lossless_flac.h"
 
 #define REG(a) (*(volatile uint32_t *)(a))
 #define L2WBAR  0x01844000u
@@ -21,6 +23,8 @@ int32_t track_lo, track_hi;                     /* what the ring holds (render.c
 static struct mpeg_mp3_state st;
 static struct mpeg_mp3_scratch scr;
 static float pl[MPEG_MP3_MAX_FRAME_SAMPLES], pr[MPEG_MP3_MAX_FRAME_SAMPLES];
+static struct lossless_flac_stream_info fsi;   /* a FLAC job's STREAMINFO */
+static int32_t fl[DSPX_TFLAC_BLOCK], fr[DSPX_TFLAC_BLOCK];
 static struct dspx_tjob *const job = (struct dspx_tjob *)DSPX_TJOB;
 static uint8_t *const peaks = (uint8_t *)DSPX_TPEAKS;
 static int busy;
@@ -33,6 +37,20 @@ static inline int16_t s16(float v)
     if (x >= 32767.0f) return 32767;
     if (x <= -32768.0f) return -32768;
     return (int16_t)(x >= 0 ? x + 0.5f : x - 0.5f);
+}
+
+/* A FLAC sample to 16 bits: 24-bit (or more than 16) rounded, fewer shifted up. */
+static inline int16_t f16(int32_t v)
+{
+    const int b = fsi.bits_per_sample;
+    if (b > 16) {
+        const int s = b - 16;
+        v = (v + (1 << (s - 1))) >> s;
+        if (v > 32767) v = 32767;
+    } else if (b < 16) {
+        v <<= 16 - b;
+    }
+    return (int16_t)v;
 }
 
 static inline void put(int16_t l, int16_t r)
@@ -81,6 +99,9 @@ int track_poll(void)
         t0 = tscl();
         if (job->len > DSPX_TIN_BYTES || job->nfr > DSPX_TMAXFR) { done(DSPX_ERROR, 1000 + __LINE__); return 0; }
         inv((const void *)DSPX_TIN, job->len);
+        if ((job->flags & DSPX_T_FLAC) && (job->len < DSPX_TFLAC_INFO
+                || lossless_flac_parse_stream_info((const uint8_t *)DSPX_TIN, 34, &fsi) != LOSSLESS_FLAC_OK
+                || fsi.max_block_size > DSPX_TFLAC_BLOCK)) { done(DSPX_ERROR, 1000 + __LINE__); return 0; }
         if (job->flags & DSPX_T_RESET) {
             track_lo = track_hi = job->first;
             if (job->flags & DSPX_T_MP3) mpeg_mp3_init(&st);
@@ -107,6 +128,22 @@ int track_poll(void)
     if (at_fr >= job->nfr || kept >= job->count) { done(DSPX_DONE, 0); return 1; }
     const uint32_t o = job->off[at_fr++];
     if (o >= job->len) { done(DSPX_ERROR, 1000 + __LINE__); return 1; }
+    if (job->flags & DSPX_T_FLAC) {              /* a FLAC frame a call */
+        const int fm = mono || fsi.channels == 1;
+        struct lossless_flac_frame_info fi;
+        const uint32_t st = lossless_flac_decode_frame(&fsi, (const uint8_t *)DSPX_TIN + o, job->len - o, fl,
+                                                       fsi.channels == 2 ? fr : 0, DSPX_TFLAC_BLOCK, &fi);
+        uint32_t i;
+        if (st != LOSSLESS_FLAC_OK) {            /* keep time: the frame's length, from the next one's start */
+            struct lossless_flac_frame_header h;
+            const uint32_t n = lossless_flac_parse_frame_header(&fsi, (const uint8_t *)DSPX_TIN + o, job->len - o, &h)
+                               == LOSSLESS_FLAC_OK ? h.block_size : fsi.max_block_size;
+            for (i = 0; i < n; i++) put(0, 0);
+            return 1;
+        }
+        for (i = 0; i < fi.block_size; i++) put(f16(fl[i]), f16(fm ? fl[i] : fr[i]));
+        return 1;
+    }
     struct mpeg_mp3_frame_info info;
     uint32_t n = mpeg_mp3_decode_planar(&st, &scr, (const uint8_t *)DSPX_TIN + o, job->len - o, pl, pr, &info);
     uint32_t i;

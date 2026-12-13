@@ -9,6 +9,11 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "mp3.h"            // backspin-dj/mpeg-decoders
+extern "C" {                 // lossless-decoders: FLAC (the stems' decoder too), a C header
+#define _Static_assert static_assert
+#include "lossless_flac.h"
+#undef _Static_assert
+}
 
 static const char* TAG = "stream";
 
@@ -399,6 +404,301 @@ struct Mp3Source : TrackStream::Source {
     }
 };
 
+// --- FLAC: lossless-decoders' FLAC (the stems' decoder), frame-exact seek ----
+// The frames are found by their headers: each one after the first is the
+// next good header (sync, fields, CRC-8) whose first sample is exactly where
+// the last frame ended, so a false sync inside a frame's data can't pass.
+// A frame decodes on its own: a seek starts at the frame holding the target
+// and drops the samples before it, with no pre-roll. Samples are scaled to
+// 16 bits (24-bit: rounded); any rate, mono or stereo.
+struct FlacSource : TrackStream::Source {
+    static constexpr uint32_t kBuf = 64 * 1024;      // file window: one read per refill
+    static constexpr uint32_t kMaxBlock = 16384;     // FLAC's subset limit (the DSP's buffers)
+    struct Frame { uint32_t off, start; uint32_t block; };
+    FILE* f = nullptr;
+    uint8_t* buf = nullptr;
+    uint32_t bufAt = 0, bufLen = 0;
+    uint8_t* sbuf = nullptr;                         // the index walk's own window
+    uint32_t sbufAt = 0, sbufLen = 0;
+    uint32_t fileSize = 0;
+    lossless_flac_stream_info si{};
+    uint8_t siRaw[TrackOffload::kFlacInfo] = {};     // STREAMINFO's body, for the DSP
+    uint32_t minFrame = 0;                           // STREAMINFO's smallest frame (bytes), 0 if unknown
+    uint32_t strategy = 0;                           // 0 fixed, 1 variable block size
+    Frame* idx = nullptr;
+    uint32_t nFrames = 0, idxCap = 0;
+    bool complete = false;                           // the walk reached the last frame
+    bool pendingSeek = false;
+    uint64_t seekPos = 0;
+    uint32_t next = 0;                               // next frame to decode / send
+    uint64_t skip = 0;                               // samples of it still to drop
+    uint64_t out = 0;                                // frames given out (track frame of the next one)
+    int32_t* pl = nullptr;                           // decode here (read(): no offload)
+    int32_t* pr = nullptr;
+    uint32_t have = 0, used = 0;
+
+    ~FlacSource() override
+    {
+        free(idx); free(buf); free(sbuf); free(pl); free(pr);
+        if (f) fclose(f);
+    }
+
+    const uint8_t* fill(uint8_t* b, uint32_t& bAt, uint32_t& bLen, uint32_t at, uint32_t need, uint32_t& got)
+    {
+        if (at < bAt || at + need > bAt + bLen) {
+            if (fseek(f, (long)at, SEEK_SET)) { got = 0; return nullptr; }
+            bAt = at;
+            bLen = (uint32_t)fread(b, 1, kBuf, f);
+        }
+        got = bAt + bLen > at ? bAt + bLen - at : 0;
+        return got ? b + (at - bAt) : nullptr;
+    }
+    const uint8_t* window(uint32_t at, uint32_t need, uint32_t& got) { return fill(buf, bufAt, bufLen, at, need, got); }
+    const uint8_t* swindow(uint32_t at, uint32_t need, uint32_t& got) { return fill(sbuf, sbufAt, sbufLen, at, need, got); }
+
+    void add(uint32_t at, const lossless_flac_frame_header& h)
+    {
+        if (nFrames == idxCap) {
+            const uint32_t cap = idxCap ? idxCap * 2 : 4096;
+            Frame* n = (Frame*)realloc(idx, cap * sizeof *idx);
+            if (!n) { finish(); return; }
+            idx = n; idxCap = cap;
+        }
+        idx[nFrames++] = {at, (uint32_t)h.starting_sample, h.block_size};
+    }
+
+    // Walk on until `upTo` frames are indexed or `bytes` of the file walked.
+    void indexMore(uint32_t upTo, uint32_t bytes)
+    {
+        uint32_t walked = 0;
+        while (!complete && nFrames < upTo && walked < bytes) {
+            const Frame& l = idx[nFrames - 1];
+            const uint64_t want = (uint64_t)l.start + l.block;
+            if (si.total_samples && want >= si.total_samples) { finish(); return; }
+            // The next frame starts no sooner than the smallest frame allows.
+            uint32_t from = l.off + (minFrame > 16 ? minFrame : 16), found = 0;
+            lossless_flac_frame_header h{};
+            bool ok = false;
+            while (from < fileSize && from - l.off < LOSSLESS_FLAC_MAX_FRAME_BYTES) {
+                // A whole window from `from` (to the file's end): a short
+                // tail left in the buffer would look like the end of the file.
+                const uint32_t need = fileSize - from < kBuf ? fileSize - from : kBuf;
+                uint32_t got;
+                const uint8_t* p = swindow(from, need, got);
+                if (!p || got < 2) break;
+                uint32_t o;
+                if (lossless_flac_find_next_header(&si, p, got, 0, got, want, want, strategy, &o, &h) == LOSSLESS_FLAC_OK) {
+                    found = from + o; ok = true; break;
+                }
+                if (from + got >= fileSize || got <= 16) break;   // the file's end
+                from += got - 16;                    // a header may straddle the window's end
+            }
+            if (!ok) { finish(); return; }
+            walked += found - l.off;
+            add(found, h);
+        }
+    }
+
+    void finish()
+    {
+        complete = true;
+        if (nFrames) frames = (size_t)idx[nFrames - 1].start + idx[nFrames - 1].block;
+        if (si.total_samples && si.total_samples < frames) frames = (size_t)si.total_samples;
+        ESP_LOGI(TAG, "indexed %u FLAC frames, %u Hz", (unsigned)nFrames, (unsigned)rate);
+    }
+
+    bool open(const char* path)
+    {
+        f = fopen(path, "rb");
+        if (!f) return false;
+        buf = (uint8_t*)malloc(kBuf + 16);
+        sbuf = (uint8_t*)malloc(kBuf + 16);
+        if (!buf || !sbuf) return false;
+        fseek(f, 0, SEEK_END); fileSize = (uint32_t)ftell(f);
+        uint32_t got, at = 0;
+        const uint8_t* p = window(0, 10, got);
+        if (p && got >= 10 && !memcmp(p, "ID3", 3))           // a tagger's ID3v2 in front
+            at = 10 + ((p[6] & 0x7F) << 21 | (p[7] & 0x7F) << 14 | (p[8] & 0x7F) << 7 | (p[9] & 0x7F)) + ((p[5] & 0x10) ? 10 : 0);
+        p = window(at, 4, got);
+        if (!p || got < 4 || memcmp(p, "fLaC", 4)) { ESP_LOGE(TAG, "not a FLAC file"); return false; }
+        at += 4;
+        bool haveInfo = false;
+        for (bool last = false; !last;) {                     // the metadata blocks
+            p = window(at, 4, got);
+            if (!p || got < 4) { ESP_LOGE(TAG, "FLAC metadata cut short"); return false; }
+            last = p[0] & 0x80;
+            const uint32_t type = p[0] & 0x7F, len = (uint32_t)p[1] << 16 | p[2] << 8 | p[3];
+            if (type == 0) {
+                p = window(at + 4, 34, got);
+                if (!p || got < 34 || len < 34 || lossless_flac_parse_stream_info(p, 34, &si) != LOSSLESS_FLAC_OK) {
+                    ESP_LOGE(TAG, "FLAC STREAMINFO rejected"); return false;
+                }
+                memcpy(siRaw, p, 34);
+                minFrame = (uint32_t)p[4] << 16 | p[5] << 8 | p[6];
+                haveInfo = true;
+            }
+            at += 4 + len;
+        }
+        if (!haveInfo) { ESP_LOGE(TAG, "FLAC without STREAMINFO"); return false; }
+        if (si.max_block_size > kMaxBlock) { ESP_LOGE(TAG, "FLAC blocks of %u samples: at most %u", (unsigned)si.max_block_size, (unsigned)kMaxBlock); return false; }
+        lossless_flac_frame_header h{};
+        uint32_t o;
+        p = swindow(at, 16, got);
+        if (!p || lossless_flac_find_next_header(&si, p, got, 0, got, 0, 0, LOSSLESS_FLAC_ANY_BLOCKING_STRATEGY, &o, &h) != LOSSLESS_FLAC_OK) {
+            ESP_LOGE(TAG, "no FLAC frame after the metadata"); return false;
+        }
+        strategy = h.blocking_strategy;
+        add(at + o, h);
+        channels = si.channels == 1 ? 1 : 2;
+        rate = si.sample_rate;
+        // The length: STREAMINFO's (exact), else an estimate until the walk ends.
+        frames = si.total_samples ? (size_t)si.total_samples : (size_t)((uint64_t)(fileSize - at) / (minFrame ? minFrame : 4096) * h.block_size);
+        indexMore(64, kBuf);                                  // the first frames: enough to start
+        ESP_LOGI(TAG, "FLAC %u Hz, %u bit, %s, block %u", (unsigned)rate, (unsigned)si.bits_per_sample,
+                 channels == 2 ? "stereo" : "mono", (unsigned)h.block_size);
+        return seek(0);
+    }
+
+    bool pending() const override { return pendingSeek || (!complete && next >= nFrames); }
+    bool background() override { if (complete) return false; indexMore(UINT32_MAX, 64 * 1024); return true; }
+
+    bool seek(size_t frame) override
+    {
+        pendingSeek = true;
+        seekPos = frame;
+        out = frame;
+        have = used = 0;
+        settle();
+        return true;
+    }
+
+    // A pending seek, once the index has the frame holding it.
+    void settle()
+    {
+        if (!pendingSeek) return;
+        auto reached = [&] { const Frame& l = idx[nFrames - 1]; return (uint64_t)l.start + l.block > seekPos; };
+        if (!complete && !reached()) { indexMore(UINT32_MAX, 256 * 1024); if (!complete && !reached()) return; }
+        pendingSeek = false;
+        uint32_t lo = 0, hi = nFrames;                        // the last frame starting at or before it
+        while (hi - lo > 1) { const uint32_t m = (lo + hi) / 2; if (idx[m].start <= seekPos) lo = m; else hi = m; }
+        next = lo;
+        skip = seekPos > idx[lo].start ? seekPos - idx[lo].start : 0;
+        have = used = 0;
+    }
+
+    // The frame's end: the next one's start, or the file's.
+    bool frameEnd(uint32_t i, uint32_t& e) const
+    {
+        if (i + 1 < nFrames) { e = idx[i + 1].off; return true; }
+        if (complete) { e = fileSize; return true; }
+        return false;
+    }
+
+    // Whole frames from `next` to the offload, after STREAMINFO.
+    long offload(TrackOffload* o, size_t first, size_t want, bool reset) override
+    {
+        static uint8_t bytes[TrackOffload::kInBytes];
+        constexpr uint32_t kHead = TrackOffload::kFlacInfo;
+        // The most a job makes: what TrackStream::serviceOff budgets for.
+        constexpr uint64_t kMost = (uint64_t)TrackOffload::kMaxFrames * 1152;
+        settle();
+        if (pendingSeek || out >= frames) return -1;
+        if (!complete && next + TrackOffload::kMaxFrames + 1 >= nFrames) indexMore(next + TrackOffload::kMaxFrames + 2, 256 * 1024);
+        if (next >= nFrames) return -1;
+        const uint32_t b0 = idx[next].off;
+        uint32_t k = 0, end = b0;
+        uint64_t samples = 0;
+        while (k < TrackOffload::kMaxFrames && next + k < nFrames && samples < want + skip) {
+            uint32_t e;
+            if (!frameEnd(next + k, e)) break;
+            if (kHead + (e - b0) > TrackOffload::kInBytes) break;
+            if (k && samples + idx[next + k].block > kMost) break;
+            end = e; samples += idx[next + k].block; k++;
+        }
+        if (!k) {
+            uint32_t e;
+            if (frameEnd(next, e)) ESP_LOGE(TAG, "a FLAC frame of %u bytes: too big to send", (unsigned)(e - b0));
+            return -1;
+        }
+        memcpy(bytes, siRaw, kHead);
+        for (uint32_t at = b0; at < end;) {
+            uint32_t got;
+            const uint8_t* p = window(at, end - at < kBuf ? end - at : kBuf, got);
+            if (!p || !got) return -1;
+            if (got > end - at) got = end - at;
+            memcpy(bytes + kHead + (at - b0), p, got);
+            at += got;
+        }
+        uint32_t offs[TrackOffload::kMaxFrames];
+        for (uint32_t i = 0; i < k; i++) offs[i] = kHead + idx[next + i].off - b0;
+        const uint32_t sk = (uint32_t)(skip < samples ? skip : samples);
+        uint64_t count = samples - sk;
+        if (count > frames - out) count = frames - out;
+        o->write(bytes, kHead + (end - b0));
+        o->post(TrackOffload::kFlac | (channels == 1 ? TrackOffload::kMono : 0) | (reset ? TrackOffload::kReset : 0),
+                offs, k, kHead + (end - b0), sk, first, (uint32_t)count, 0);
+        skip -= sk; next += k; out += count;
+        return (long)count;
+    }
+
+    int16_t s16(int32_t v) const
+    {
+        const int b = si.bits_per_sample;
+        if (b > 16) {
+            const int s = b - 16;
+            v = (v + (1 << (s - 1))) >> s;
+            if (v > 32767) v = 32767;
+        } else if (b < 16) {
+            v <<= 16 - b;
+        }
+        return (int16_t)v;
+    }
+
+    // Decoded here (no offload): a frame at a time.
+    size_t read(int16_t* dst, size_t n) override
+    {
+        size_t done = 0;
+        settle();
+        if (pendingSeek) return 0;
+        if (!pl) {
+            pl = (int32_t*)malloc(kMaxBlock * sizeof *pl);
+            pr = (int32_t*)malloc(kMaxBlock * sizeof *pr);
+            if (!pl || !pr) return 0;
+        }
+        while (done < n && out < frames) {
+            if (used == have) {
+                if (!complete && next + 1 >= nFrames) indexMore(next + 8, 256 * 1024);
+                uint32_t e;
+                if (next >= nFrames || !frameEnd(next, e)) break;
+                const uint32_t b0 = idx[next].off;
+                uint32_t got;
+                const uint8_t* p = window(b0, e - b0, got);
+                if (!p) break;
+                lossless_flac_frame_info fi{};
+                const uint32_t st = lossless_flac_decode_frame(&si, p, got < e - b0 ? got : e - b0, pl, channels == 2 ? pr : nullptr, kMaxBlock, &fi);
+                have = idx[next].block;
+                if (st != LOSSLESS_FLAC_OK) {                 // keep time
+                    memset(pl, 0, have * sizeof *pl); memset(pr, 0, have * sizeof *pr);
+                    ESP_LOGE(TAG, "FLAC frame %u: status %u", (unsigned)next, (unsigned)st);
+                }
+                used = 0;
+                next++;
+                if (skip) { const uint32_t k = skip < have ? (uint32_t)skip : have; used = k; skip -= k; }
+                continue;
+            }
+            size_t k = have - used;
+            if (k > n - done) k = n - done;
+            if (k > frames - out) k = (size_t)(frames - out);
+            for (size_t j = 0; j < k; j++) {
+                if (channels == 2) { dst[2 * (done + j)] = s16(pl[used + j]); dst[2 * (done + j) + 1] = s16(pr[used + j]); }
+                else dst[done + j] = s16(pl[used + j]);
+            }
+            used += (uint32_t)k; done += k; out += k;
+        }
+        return done;
+    }
+};
+
 } // namespace
 
 // PCM (a WAV): read here, its frames sent as they are.
@@ -456,6 +756,9 @@ bool TrackStream::open(const char* path)
     if (dot && !strcasecmp(dot, ".mp3")) {
         auto* m = new Mp3Source;
         if (m->open(path)) src = m; else delete m;
+    } else if (dot && !strcasecmp(dot, ".flac")) {
+        auto* fl = new FlacSource;
+        if (fl->open(path)) src = fl; else delete fl;
     } else {
         auto* w = new WavSource;
         if (w->open(path)) src = w; else delete w;

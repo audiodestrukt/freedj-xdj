@@ -116,8 +116,10 @@ struct dspx_cmd {
 
 /* ---- the track's decode (docs/xdj-dsp-engine.md, stage 3) --------------
    The main board reads the track's file and sends its bytes a job at a
-   time: whole MP3 frames (their offsets in TIN), or 16-bit PCM (a WAV).
-   We decode into the track ring, and give back a peak a 128 frames. */
+   time: whole MP3 or FLAC frames (their offsets in TIN), or 16-bit PCM (a
+   WAV). A FLAC job's TIN starts with the stream's STREAMINFO body (34
+   bytes, in DSPX_TFLAC_INFO). We decode into the track ring, and give back
+   a peak a 128 frames. */
 #define DSPX_TJOB       (DSPX_SHARED + 0x500u)          /* struct dspx_tjob */
 #define DSPX_TIN        0xC0A10000u                     /* the job's bytes */
 #define DSPX_TIN_BYTES  0x10000u
@@ -125,18 +127,20 @@ struct dspx_cmd {
 #define DSPX_TRACK      0xC2000000u                     /* the track ring: stereo int16 frames, L in the low half */
 #define DSPX_TFRAMES    (1u << 23)                      /* 32 MB: 190 s at 44.1 kHz */
 #define DSPX_TMAXFR     48u                             /* MP3 frames a job */
-enum { DSPX_T_RESET = 1, DSPX_T_MP3 = 2, DSPX_T_PCM = 4, DSPX_T_MONO = 8 };
+enum { DSPX_T_RESET = 1, DSPX_T_MP3 = 2, DSPX_T_PCM = 4, DSPX_T_MONO = 8, DSPX_T_FLAC = 16 };
+#define DSPX_TFLAC_INFO 36u                             /* FLAC: STREAMINFO's room at TIN's start */
+#define DSPX_TFLAC_BLOCK 16384u                         /* FLAC: the largest block (FLAC's subset) */
 
 struct dspx_tjob {
     uint32_t state;                     /* DSPX_IDLE .. DSPX_ERROR, as a stem job */
     uint32_t flags;                     /* DSPX_T_* */
     uint32_t len;                       /* bytes in TIN */
-    uint32_t nfr;                       /* MP3 frames */
+    uint32_t nfr;                       /* MP3 or FLAC frames */
     uint32_t skip;                      /* decoded frames to drop first (a seek's pre-roll) */
     int32_t  first;                     /* the track frame the first kept one is */
     uint32_t count;                     /* frames to keep */
     uint32_t spf;                       /* MP3: samples a frame (a lost frame is that much silence) */
     uint32_t made, err, cycles;         /* (ours) */
     uint32_t pad[5];
-    uint32_t off[DSPX_TMAXFR];          /* MP3: each frame's offset in TIN */
+    uint32_t off[DSPX_TMAXFR];          /* MP3, FLAC: each frame's offset in TIN */
 };

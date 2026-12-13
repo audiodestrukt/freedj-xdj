@@ -377,6 +377,8 @@ struct DspStems : StemOffload {
 struct DspTrack : TrackOffload {
     static_assert(sizeof(dspx_tjob) == 64 + 4 * DSPX_TMAXFR && DSPX_TMAXFR == kMaxFrames && DSPX_TIN_BYTES == kInBytes, "the DSP's layout");
     static_assert(DSPX_TFRAMES * 4 >= (32u << 20), "the ring holds engine.cpp's window");
+    static_assert(+kFlac == +DSPX_T_FLAC && +kMp3 == +DSPX_T_MP3 && +kPcm == +DSPX_T_PCM && +kMono == +DSPX_T_MONO
+                  && +kReset == +DSPX_T_RESET && kFlacInfo == DSPX_TFLAC_INFO, "the track job's flags and FLAC header, both sides");
     void write(const void *p, uint32_t n) override
     {
         const uint8_t *b = static_cast<const uint8_t *>(p);

@@ -11,6 +11,10 @@ position, each over 5 s of the deck's time; the content from the DSP's
 ping-pong buffer, read through the host-port window with the QEMU monitor:
 every frame in it must be the WAV's, in order.
 
+TRACK_FORMAT=flac16 or flac24 plays the same tones as a FLAC (the `flac`
+encoder makes it): 16-bit must come out bit for bit as the WAV, 24-bit (each
+sample the WAV's << 8 plus low bits under half) must round to it.
+
   python3 tools/test_audio.py build/main.bin      (CDJ_QEMU= another qemu)
 """
 import math, os, re, socket, struct, subprocess, sys, time
@@ -28,7 +32,9 @@ IDLE_FILE, IDLE_ENV = ("build/dsp_c6747.idle", "CDJ_C6747_IDLE") if XDJ else ("b
 PP_DSP, L2_BASE = 0x11821000, 0x11800000   # dsp/stems/shared.h DSPX_PP
 HALF = 512 if XDJ else 16                     # frames a ping-pong half (DSPX_HALF)
 
-AUDIO = "/Contents/Tones/440 and 660.wav"
+FORMAT = os.environ.get("TRACK_FORMAT", "wav")
+assert FORMAT in ("wav", "flac16", "flac24"), FORMAT
+AUDIO = "/Contents/Tones/440 and 660." + ("wav" if FORMAT == "wav" else "flac")
 SECONDS = 45
 
 
@@ -41,10 +47,23 @@ def tones():
         l = (int(12000 * math.sin(2 * math.pi * 440 * i / 44100)) & ~2047) | (i & 2047)
         r = (int(12000 * math.sin(2 * math.pi * 660 * i / 44100 + 0.5)) & ~2047) | (i >> 11 & 2047)
         frames.append((l, r))
-    pcm = b"".join(struct.pack("<hh", l, r) for l, r in frames)
-    fmt = struct.pack("<HHIIHH", 1, 2, 44100, 44100 * 4, 4, 16)
+    if FORMAT == "flac24":                   # 24-bit: low bits under half a 16-bit step, rounded away
+        pcm = b"".join(struct.pack("<i", (v << 8) | ((i * 37 + c * 11) & 0x7F))[:3]
+                       for i, fr in enumerate(frames) for c, v in enumerate(fr))
+        bits = 24
+    else:
+        pcm = b"".join(struct.pack("<hh", l, r) for l, r in frames)
+        bits = 16
+    fmt = struct.pack("<HHIIHH", 1, 2, 44100, 44100 * 2 * bits // 8, 2 * bits // 8, bits)
     wav = b"RIFF" + struct.pack("<I", 4 + 8 + len(fmt) + 8 + len(pcm)) + b"WAVE" + b"fmt " + struct.pack("<I", len(fmt)) + fmt
-    return wav + b"data" + struct.pack("<I", len(pcm)) + pcm, frames
+    wav += b"data" + struct.pack("<I", len(pcm)) + pcm
+    if FORMAT != "wav":
+        src, dst = f"build/test_audio_{os.getpid()}.wav", f"build/test_audio_{os.getpid()}.flac"
+        open(src, "wb").write(wav)
+        subprocess.run(["flac", "--silent", "--force", "-o", dst, src], check=True)
+        wav = open(dst, "rb").read()
+        os.unlink(src); os.unlink(dst)
+    return wav, frames
 
 
 class Monitor:
@@ -69,8 +88,8 @@ class Monitor:
 
 
 def main(image):
-    wav, frames = tones()
     os.makedirs("build", exist_ok=True)
+    wav, frames = tones()
     stick = "build/test_audio_stick.img"
     make_image(stick, {AUDIO: wav, "/PIONEER/USBANLZ/P001/00000001/ANLZ0000.DAT": anlz(AUDIO, 120.0)}, size_mb=32)
     idle = open(IDLE_FILE).read().strip()
@@ -109,7 +128,7 @@ def main(image):
         if not ok: fails.append(name)
     try:
         check("the DSP runs our program", wait_for(r"dsp: running", 10) is not None)
-        check("the WAV is loaded, cued at its first beat", wait_for(r"deck: loaded 440 and 660.wav \(45\.0 s, 44100 Hz, 400 beats", 15) is not None)
+        check(f"the {FORMAT} is loaded, cued at its first beat", wait_for(r"deck: loaded 440 and 660\.%s \(45\.0 s, 44100 Hz, 400 beats" % AUDIO.rsplit(".", 1)[1], 15) is not None)
         wait_for(r"panel: link up", 10)
         m = Monitor(mon)
         key("0x10:0x01:200")

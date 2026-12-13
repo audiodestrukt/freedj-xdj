@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Dan Newcome
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-// Streams a WAV or MP3 from SD through a PSRAM window around the playhead.
+// Streams a WAV, MP3 or FLAC from SD through a PSRAM window around the playhead.
 // A background task (service()) keeps ~25 s behind and the rest of the
 // window ahead filled; the audio task reads frames with get(). Track length
 // doesn't matter, and jog/cue/short seeks inside the window are instant.
@@ -12,10 +12,13 @@
 
 // Something that decodes the track in our place, into a ring of its own
 // (the XDJ's DSP: cdj2000/main/dsp_c6747.cpp, dsp/stems/track.c). A job at
-// a time: the file's bytes (whole MP3 frames, or 16-bit PCM) in, frames
-// [first, first + count) of the track out, and a peak a kPeakFrames back.
+// a time: the file's bytes (whole MP3 or FLAC frames, or 16-bit PCM) in,
+// frames [first, first + count) of the track out, and a peak a kPeakFrames
+// back. A FLAC job's bytes start with the stream's 34-byte STREAMINFO (kFlacInfo
+// bytes, padded), its frames' offsets counted from the job's start.
 struct TrackOffload {
-    enum { kReset = 1, kMp3 = 2, kPcm = 4, kMono = 8 };
+    enum { kReset = 1, kMp3 = 2, kPcm = 4, kMono = 8, kFlac = 16 };
+    static constexpr uint32_t kFlacInfo = 36;
     static constexpr uint32_t kInBytes = 65536, kMaxFrames = 48;
     virtual void write(const void* p, uint32_t n) = 0;          // the job's bytes (from 0)
     virtual void post(uint32_t flags, const uint32_t* offs, uint32_t nfr, uint32_t len, uint32_t skip,
@@ -34,7 +37,7 @@ public:
     bool begin(size_t windowBytes);   // allocate the PSRAM window once
 
     // Loader-task side.
-    bool open(const char* path);      // WAV or MP3 by extension; start filling at frame 0
+    bool open(const char* path);      // MP3 or FLAC by extension, else WAV; start filling at frame 0
     void close();
     // The source is gone (USB stick pulled): close its file but keep the
     // decoded window, so playback can continue from memory (emergency loop).
