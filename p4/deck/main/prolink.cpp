@@ -71,6 +71,8 @@ static float pitchOf(const uint8_t* p)
 struct Peer {
     uint8_t  player = 0;
     uint32_t ip = 0;              // network byte order
+    char     name[21] = {};       // from its keep-alive ("XDJ-1000MK2", "freedj-3000")
+    bool     usb = false;         // its status says a USB slot is loaded (0x6f = 0): media to browse
     int64_t  seenUs = 0;          // last packet of any kind
     // From status packets.
     int64_t  statusUs = 0;
@@ -171,7 +173,7 @@ static void onAnnounce(const uint8_t* d, int n, int64_t now)
     uint32_t ip;
     memcpy(&ip, d + 0x2c, 4);
     taskENTER_CRITICAL(&s_mux);
-    peerFor(player, ip, now);
+    if (Peer* p = peerFor(player, ip, now)) { memcpy(p->name, d + 0x0c, 20); p->name[20] = 0; }
     taskEXIT_CRITICAL(&s_mux);
 }
 
@@ -200,6 +202,7 @@ static void onStatus(const uint8_t* d, int n, uint32_t fromIp, int64_t now)
     taskENTER_CRITICAL(&s_mux);
     if (Peer* p = peerFor(player, fromIp, now)) {
         p->statusUs = now;
+        if (n > 0x6f) p->usb = d[0x6f] == 0;
         p->master = f & 0x20;
         p->playing = f & 0x40;
         p->trackBpm = bpm == 0xffff ? 0 : bpm / 100.0f;
@@ -299,6 +302,21 @@ void publish(const Ours& o)
 }
 
 uint8_t player() { return s_player; }
+
+int sources(Source* out, int max)
+{
+    int n = 0;
+    const int64_t now = esp_timer_get_time();
+    taskENTER_CRITICAL(&s_mux);
+    for (const auto& p : s_peers) {
+        if (n >= max || !p.seenUs || now - p.seenUs >= kForgetUs || !p.ip || p.player > 6) continue;   // players only, not a mixer (33+)
+        Source& o = out[n++];
+        o.player = p.player; o.ip = p.ip; o.usb = p.usb;
+        memcpy(o.name, p.name, sizeof o.name);
+    }
+    taskEXIT_CRITICAL(&s_mux);
+    return n;
+}
 
 int peers()
 {

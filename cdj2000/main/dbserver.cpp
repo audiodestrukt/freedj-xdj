@@ -5,6 +5,7 @@
 #include "con.h"
 #include "prolink.h"
 #include "rekordbox.h"
+#include "tmu.h"
 #include <stdio.h>
 #include <string.h>
 #include <string>
@@ -109,7 +110,7 @@ struct Wire {
 
 // Reading: one field from `p` (n bytes there); its size, 0 if it isn't all
 // in yet, -1 if it isn't a field.
-int field(const uint8_t *p, int n, Arg &out)
+int field(const uint8_t *p, int n, Arg &out, uint32_t blob_max = 4096)
 {
     if (n < 1) return 0;
     auto be32 = [](const uint8_t *q) { return static_cast<uint32_t>(q[0]) << 24 | q[1] << 16 | q[2] << 8 | q[3]; };
@@ -120,7 +121,7 @@ int field(const uint8_t *p, int n, Arg &out)
     case 0x14: {
         if (n < 5) return 0;
         const uint32_t len = be32(p + 1);
-        if (len > 4096) return -1;
+        if (len > blob_max) return -1;
         if (static_cast<uint32_t>(n) < 5 + len) return 0;
         out = blob(std::vector<uint8_t>(p + 5, p + 5 + len));
         return static_cast<int>(5 + len);
@@ -148,12 +149,12 @@ int field(const uint8_t *p, int n, Arg &out)
 struct Request { uint32_t txid; uint16_t kind; Args args; };
 
 // A whole request at `p`: its size, 0 if not all in yet, -1 if malformed.
-int request(const uint8_t *p, int n, Request &r)
+int request(const uint8_t *p, int n, Request &r, uint32_t blob_max = 4096)
 {
     int at = 0, k;
     Arg f[5];
     for (int i = 0; i < 5; i++) {
-        if ((k = field(p + at, n - at, f[i])) <= 0) return k;
+        if ((k = field(p + at, n - at, f[i], blob_max)) <= 0) return k;
         at += k;
     }
     if (f[0].type != Arg::U32 || f[0].v != kMagic || (f[4].type != Arg::Blob && f[4].type != Arg::U32)) return -1;
@@ -168,7 +169,7 @@ int request(const uint8_t *p, int n, Request &r)
             continue;
         }
         Arg a;
-        if ((k = field(p + at, n - at, a)) <= 0) return k;
+        if ((k = field(p + at, n - at, a, blob_max)) <= 0) return k;
         at += k;
         r.args.push_back(a);
     }
@@ -588,3 +589,198 @@ void begin()
                static_cast<unsigned>(tracks.size()), static_cast<unsigned>(nodes.size()), kQueryPort, kDbPort);
 }
 } // namespace dbserver
+
+// ── The client: a linked player's database, as freedj-3000's Client
+// (crates/dbserver/src/lib.rs) asks it, for LINK browsing and loading ──
+namespace dbclient {
+using namespace dbserver;
+namespace {
+constexpr uint16_t kQuery = 12523;
+uint32_t sess_ip;
+int sess = -1;
+uint32_t txid;
+std::vector<uint8_t> in;
+
+bool wait_open(int c)
+{
+    const uint32_t t0 = tmu_us();
+    for (;;) {
+        const int st = tcp_state(c);
+        if (st == 1) return true;
+        if (st < 0 || tmu_us() - t0 > 6000000u) return false;
+        coop_yield();
+    }
+}
+
+int connect(uint32_t ip, uint16_t port)
+{
+    const uint32_t t0 = tmu_us();
+    int c;
+    while ((c = tcp_connect(ip, port)) == -1) {          // its MAC not known yet: ARP asked
+        if (tmu_us() - t0 > 2000000u) return -1;
+        coop_yield();
+    }
+    if (c < 0) return -1;
+    if (!wait_open(c)) { tcp_close(c); return -1; }
+    return c;
+}
+
+bool send_all(int c, const std::vector<uint8_t> &b)
+{
+    const uint32_t t0 = tmu_us();
+    for (size_t at = 0; at < b.size();) {
+        const int n = tcp_send(c, b.data() + at, static_cast<int>(b.size() - at));
+        if (n < 0 || tmu_us() - t0 > 5000000u) return false;
+        at += static_cast<size_t>(n);
+        if (at < b.size()) coop_yield();
+    }
+    return true;
+}
+
+// At least `want` bytes in `in`, or false (closed, or 6 s of nothing).
+bool fill(int c, size_t want)
+{
+    uint32_t t0 = tmu_us();
+    uint8_t buf[1024];
+    while (in.size() < want) {
+        const int n = tcp_recv(c, buf, sizeof buf);
+        if (n < 0) return false;
+        if (n > 0) { in.insert(in.end(), buf, buf + n); t0 = tmu_us(); continue; }
+        if (tmu_us() - t0 > 6000000u) return false;
+        coop_yield();
+    }
+    return true;
+}
+
+// The next whole message on the session.
+bool next(Request &m)
+{
+    for (;;) {
+        const int used = request(in.data(), static_cast<int>(in.size()), m, 1u << 20);
+        if (used > 0) { in.erase(in.begin(), in.begin() + used); return true; }
+        if (used < 0 || !fill(sess, in.size() + 1)) return false;
+    }
+}
+
+void drop() { if (sess >= 0) tcp_close(sess); sess = -1; sess_ip = 0; in.clear(); }
+
+bool session(uint32_t ip)
+{
+    if (sess >= 0 && sess_ip == ip && tcp_state(sess) == 1) return true;
+    drop();
+    // The port query: u32 15, "RemoteDBServer\0"; the answer, a u16.
+    const int q = connect(ip, kQuery);
+    if (q < 0) { con_printf("dbclient: %u.%u.%u.%u: no port query on 12523\n", ip & 255, ip >> 8 & 255, ip >> 16 & 255, ip >> 24); return false; }
+    std::vector<uint8_t> ask = {0, 0, 0, 0x0f};
+    for (const char *p = "RemoteDBServer"; *p; p++) ask.push_back(static_cast<uint8_t>(*p));
+    ask.push_back(0);
+    uint16_t port = 0;
+    {
+        const int was = sess; sess = q; in.clear();
+        const bool ok = send_all(q, ask) && fill(q, 2);
+        if (ok) port = static_cast<uint16_t>(in[0] << 8 | in[1]);
+        sess = was; in.clear();
+        tcp_close(q);
+        if (!ok || !port) { con_printf("dbclient: port query unanswered\n"); return false; }
+    }
+    sess = connect(ip, port);
+    if (sess < 0) { con_printf("dbclient: no dbserver on %u\n", port); return false; }
+    sess_ip = ip;
+    // Greeting: a lone u32 field, 1, echoed; then setup (txid 0xfffffffe) as our player number.
+    Wire g; g.u32f(1);
+    if (!send_all(sess, g.b) || !fill(sess, 5) || in[0] != 0x11) { drop(); return false; }
+    in.erase(in.begin(), in.begin() + 5);
+    Wire w; w.msg(0xfffffffeu, kind::SETUP, {u(prolink::player())});
+    Request r;
+    if (!send_all(sess, w.b) || !next(r) || r.kind != kind::MENU_AVAILABLE) { con_printf("dbclient: setup refused\n"); drop(); return false; }
+    con_printf("dbclient: session with %u.%u.%u.%u:%u (its player %u)\n", ip & 255, ip >> 8 & 255, ip >> 16 & 255, ip >> 24, port,
+               r.args.size() > 1 ? static_cast<unsigned>(r.args[1].v) : 0u);
+    return true;
+}
+
+// DMST: our player, the menu location, the slot (3: USB), the track type (1: rekordbox).
+uint32_t dmst(uint8_t menu) { return static_cast<uint32_t>(prolink::player()) << 24 | static_cast<uint32_t>(menu) << 16 | 3u << 8 | 1u; }
+
+bool ask(uint16_t k, const Args &a, Request &r)
+{
+    Wire w; w.msg(++txid, k, a);
+    if (!send_all(sess, w.b) || !next(r)) { drop(); return false; }
+    return r.txid == txid || (drop(), false);
+}
+
+// A menu request, then its render: every row.
+bool menu(uint16_t k, Args rest, std::vector<Item> &out)
+{
+    Args a = {u(dmst(1))};
+    a.insert(a.end(), rest.begin(), rest.end());
+    Request r;
+    if (!ask(k, a, r)) return false;
+    if (r.kind != kind::MENU_AVAILABLE) return false;
+    const uint32_t count = r.args.size() > 1 ? r.args[1].v : 0;
+    if (!count) return true;
+    Wire w; w.msg(++txid, kind::RENDER, {u(dmst(1)), u(0), u(count), u(0), u(count), u(0)});
+    if (!send_all(sess, w.b)) { drop(); return false; }
+    for (;;) {
+        Request m;
+        if (!next(m)) { drop(); return false; }
+        if (m.kind == kind::MENU_FOOTER) return true;
+        if (m.kind == kind::MENU_HEADER) continue;
+        if (m.kind != kind::MENU_ITEM) { drop(); return false; }
+        if (m.args.size() < 10) continue;
+        Item it;
+        it.id = m.args[1].v; it.label = m.args[3].s; it.label2 = m.args[5].s; it.type = m.args[6].v;
+        if (m.args.size() > 15) { it.key = m.args[14].s; it.bpm100 = m.args[15].v; }
+        for (std::string *t : {&it.label, &it.label2})       // a category's U+FFFA ... U+FFFB marks
+            if (t->size() >= 6 && !t->compare(0, 3, "\xEF\xBF\xBA")) *t = t->substr(3, t->size() - 6);
+        out.push_back(std::move(it));
+    }
+}
+
+// One call at a time on the one session (tasks interleave at every yield).
+bool busy;
+struct Lock {
+    Lock() { while (busy) coop_yield(); busy = true; }
+    ~Lock() { busy = false; }
+};
+
+bool blob_of(uint16_t k, uint16_t want, const Args &a, std::vector<uint8_t> &out)
+{
+    Request r;
+    if (!ask(k, a, r) || r.kind != want) return false;
+    for (const Arg &x : r.args) if (x.type == Arg::Blob) { out = x.b; return !out.empty(); }
+    return false;
+}
+} // namespace
+
+bool tracks(uint32_t ip, std::vector<Item> &out)
+{
+    Lock l;
+    out.clear();
+    if (!session(ip) || !menu(kind::ALL_TRACKS, {u(0)}, out)) return false;
+    std::vector<Item> keep;                                  // track rows only (type 0x..04)
+    for (Item &i : out) if ((i.type & 0xff) == 0x04) keep.push_back(std::move(i));
+    out.swap(keep);
+    return true;
+}
+
+bool path(uint32_t ip, uint32_t id, std::string &out)
+{
+    Lock l;
+    std::vector<Item> rows;
+    if (!session(ip) || !menu(kind::TRACK_INFO, {u(id)}, rows)) return false;
+    for (const Item &r : rows) if ((r.type & 0xffff) == 0 && !r.label.empty()) { out = r.label; return true; }
+    return false;
+}
+
+bool beat_grid(uint32_t ip, uint32_t id, std::vector<uint8_t> &out)
+{
+    Lock l;
+    return session(ip) && blob_of(kind::BEAT_GRID, kind::BEAT_GRID_BLOB, {u(dmst(8)), u(id)}, out);
+}
+
+bool preview(uint32_t ip, uint32_t id, std::vector<uint8_t> &out)
+{
+    Lock l;
+    return session(ip) && blob_of(kind::WAVE_PREVIEW, kind::WAVE_PREVIEW_BLOB, {u(dmst(8)), u(4), u(id), u(0)}, out);
+}
+} // namespace dbclient

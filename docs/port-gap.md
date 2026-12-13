@@ -66,7 +66,7 @@ Deliberately not targeted for this port, by hardware reality or decision:
 | Factory XDJ feature | Reference | Firmware today | Gap / plan |
 | --- | --- | --- | --- |
 | USB stick playback (MP3/AAC/WAV/AIFF/FLAC/ALAC) | ✅ all | **partial** — WAV, MP3, FLAC (16/24-bit, any rate, decoded on the DSP) | Add AAC/M4A, ALAC, AIFF, OGG decoders |
-| LAN / rekordbox-linked USB playback (read remote) | ✅ | **missing** | Add NFS/dbserver *client* to load from other players |
+| LAN / rekordbox-linked USB playback (read remote) | ✅ | ✅ (partial) | BROWSE root lists each linked player with media (LINK); its All Tracks come from its dbserver, the grid and overview too, the audio over NFS (`/link/<player>/...`, cdj2000/main/nfsc.cpp). Verified on the MK2 against freedj-3000's `opendeck-serve`: MP3 and 24-bit FLAC in real time. Still missing: playlists/folders of the remote, its cues and colour waveforms, an export.pdb fallback for a source without a dbserver, and reads that don't block the engine (each 64 KB read stalls it 30-130 ms while the read-ahead fills) |
 | rekordbox library: grid, cues, waveforms | ✅ | **done** (ANLZ + export.pdb parsed) | — |
 | Browse: categories, playlist, tag list, search | ✅ | **partial** — track list + playlist tree done | The BROWSE knob opens a browse view over the deck: a flat track list, or the rekordbox playlist tree (folders + playlists, pdb types 7/8) that drills in on a tap; BACK walks up (`test_browse.py`, `test_playlist.py`). Categories (artist/key/BPM) and a search keyboard still to build on it. |
 | Track filter / sort / key sync | ✅ (planned) | **missing** | Lower priority |

@@ -53,6 +53,10 @@ void summary(char* out, int n);
 // Our player number, and how many other players we hear now.
 uint8_t player();
 int peers();
+// The players we hear, for LINK browsing: number, address (network order),
+// keep-alive name, and whether their status says a USB slot is loaded.
+struct Source { uint8_t player; uint32_t ip; char name[21]; bool usb; };
+int sources(Source* out, int max);
 
 // Tempo master. requestMaster(): take it now if nobody has it, else ask the
 // current master to hand it over (it yields, names us, then we take it).

@@ -71,7 +71,7 @@ OBJS    := $(B)/start.o $(B)/main.o $(B)/scif.o $(B)/tmu.o $(B)/libc.o $(B)/prin
            $(BOARD_OBJS) $(B)/engine.o \
            $(B)/stream.o $(B)/wsola.o $(B)/mp3.o $(B)/mpeg_pow43.o \
            $(B)/stems.o $(B)/stemstream.o $(B)/lossless_flac.o \
-           $(B)/deck_event.o $(B)/prolink.o $(B)/rekordbox.o $(B)/pdb.o $(B)/nfsd.o $(B)/dbserver.o $(B)/aes67.o
+           $(B)/deck_event.o $(B)/prolink.o $(B)/rekordbox.o $(B)/pdb.o $(B)/nfsd.o $(B)/nfsc.o $(B)/dbserver.o $(B)/aes67.o
 
 all: $(B)/main.bin $(EXTRA)
 

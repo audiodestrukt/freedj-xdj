@@ -15,6 +15,7 @@
 #include "wsola.h"
 #include "rekordbox.h"
 #include "prolink.h"
+#include "dbserver.h"
 #include "dsp.h"
 #include "../dsp/stems/shared.h"   // the DSP render engine's commands
 namespace stems { struct BgRead; }
@@ -66,8 +67,12 @@ std::vector<PlNode> plTree;
 struct PlEntry { uint32_t playlist, track; int idx; };
 std::vector<PlEntry> plEntries;
 // The rows of the browse view as it stands (rebuilt on each navigation).
-// kind: 0 folder, 1 playlist, 2 track (ref = list index), 3 all-tracks.
+// kind: 0 folder, 1 playlist, 2 track (ref = list index), 3 all-tracks,
+// 4 a linked player's media (ref = its player number), 5 one of its tracks (ref = linkList index).
 struct BrowseRow { std::string label, tag; int kind; uint32_t ref; };
+// The tracks of the linked player being browsed (LINK), from its dbserver.
+struct LinkTrack { uint8_t player; uint32_t ip, id; std::string title, key; };
+std::vector<LinkTrack> linkList;
 std::vector<BrowseRow> browseRows;
 
 struct HotCue { bool set = false, loop = false; double start = 0, end = 0; };
@@ -86,6 +91,7 @@ struct Deck {
     bool browsing = false;
     bool browseTree = false;      // Tree view (folders/playlists) vs Tracks view
     uint32_t browseNode = 0;      // current folder (Tree) or playlist (Tracks); 0 = root/all
+    uint8_t browseLink = 0;       // the linked player whose tracks are listed (LINK); 0 = our stick
     int browseTop = 0;             // first visible row of the browse list
     int waveZoom = 0;             // detailed-waveform zoom level (0 = default)
     bool menuOpen = false;        // the Utility (settings) overlay
@@ -136,10 +142,21 @@ uint32_t loaded_id;      // the loaded track's rekordbox ID, for Link
 char loaded_key[12];     // the loaded track's musical key ("" if none)
 int loaded_no;           // the loaded track's place in the list, 1-based
 
-bool load(int i)
+// Load a track: `audio` (on the stick, or /link/<player>/... over NFS),
+// its analysis file (may be ""), its rekordbox ID (0: none, or a linked
+// player's: no stems then) and key; `beats` / `preview`, when given, the
+// grid and overview from a linked player's dbserver instead of the file.
+// A load in progress. A linked player's file reads over the network and
+// yields while it waits: the main loop must not service the stream it is
+// opening, nor take another event, until it is done.
+int loading;
+struct Loading { Loading() { loading++; } ~Loading() { loading--; } };
+
+bool loadPath(const std::string &audio, const std::string &anlz, uint32_t id, const std::string &key,
+              const std::vector<rekordbox::Beat> *beats, const std::vector<uint8_t> *preview, int no)
 {
-    if (i < 0 || i >= static_cast<int>(list.size())) return false;
-    const Track &t = list[i];
+    Loading busy;
+    struct { const std::string &audio, &anlz, &key; uint32_t id; } t{audio, anlz, key, beats ? 0u : id};
     loaded_id = 0;
     loaded_key[0] = 0;
     d.playing = d.previewing = d.looping = d.loopInSet = d.scratching = false;
@@ -165,6 +182,8 @@ bool load(int i)
     }
     grid = rekordbox::Grid{};
     rekordbox::readAnlz(t.anlz.c_str(), nullptr, &grid.beats, &grid.preview);
+    if (beats) grid.beats = *beats;
+    if (preview) grid.preview = *preview;
     grid.cues = rekordbox::readCues(t.anlz.c_str());
     grid.color = rekordbox::readColorWave(t.anlz.c_str());
     for (auto &h : d.hot) h = HotCue{};
@@ -183,13 +202,59 @@ bool load(int i)
     seek(d.cue);
     d.loaded = true;
     loaded_id = t.id;
-    loaded_no = i + 1;
+    loaded_no = no;
     { int j = 0; for (; j < (int)sizeof loaded_key - 1 && t.key[j]; j++) loaded_key[j] = t.key[j]; loaded_key[j] = 0; }
     generation++;
     con_printf("deck: loaded %s (%.1f s, %u Hz, %u beats, %u cues)\n", stream.name(), static_cast<double>(stream.seconds()),
                static_cast<unsigned>(stream.sampleRate()), static_cast<unsigned>(grid.beats.size()),
                static_cast<unsigned>(grid.cues.size()));
     return true;
+}
+
+bool load(int i)
+{
+    if (i < 0 || i >= static_cast<int>(list.size())) return false;
+    const Track &t = list[i];
+    return loadPath(t.audio, t.anlz, t.id, t.key, nullptr, nullptr, i + 1);
+}
+
+// A linked player's track (LINK): its path, grid and overview from the
+// player's dbserver, the audio over NFS (as freedj-3000 loads one).
+bool loadLink(int k)
+{
+    if (k < 0 || k >= static_cast<int>(linkList.size())) return false;
+    Loading busy;
+    const LinkTrack lt = linkList[k];
+    const uint32_t t0 = tmu_us();
+    std::string path;
+    if (!dbclient::path(lt.ip, lt.id, path)) { con_printf("deck: player %u has no path for track %u\n", lt.player, static_cast<unsigned>(lt.id)); return false; }
+    std::vector<rekordbox::Beat> beats;
+    std::vector<uint8_t> blob, preview;
+    if (dbclient::beat_grid(lt.ip, lt.id, blob))          // 20-byte header, then 16 a beat: in-bar, 0, BPM x100 (LE), ms (LE)
+        for (size_t at = 20; at + 16 <= blob.size(); at += 16) {
+            const uint8_t *e = blob.data() + at;
+            const uint16_t bpm = static_cast<uint16_t>(e[2] | e[3] << 8);
+            if (!e[0] || !bpm) continue;
+            beats.push_back(rekordbox::Beat{static_cast<uint32_t>(e[4] | e[5] << 8 | e[6] << 16 | static_cast<uint32_t>(e[7]) << 24), bpm, e[0]});
+        }
+    if (dbclient::preview(lt.ip, lt.id, blob) && blob.size() >= 2)   // (height, whiteness) pairs, as PWAV's bytes
+        for (size_t at = 0; at + 1 < blob.size(); at += 2) preview.push_back(static_cast<uint8_t>((blob[at] & 0x1f) | (blob[at + 1] & 7) << 5));
+    const std::string audio = "/link/" + std::to_string(lt.player) + path;
+    con_printf("deck: LINK player %u track %u: %s (%u beats; asked in %u ms)\n", lt.player, static_cast<unsigned>(lt.id), audio.c_str(),
+               static_cast<unsigned>(beats.size()), static_cast<unsigned>((tmu_us() - t0) / 1000));
+    if (!loadPath(audio, "", lt.id, lt.key, &beats, &preview, 0)) { con_printf("deck: LINK load failed\n"); return false; }
+    con_printf("deck: LINK loaded in %u ms\n", static_cast<unsigned>((tmu_us() - t0) / 1000));
+    return true;
+}
+
+// The linked players with media to browse.
+int linkSources(prolink::Source *src, int max)
+{
+    prolink::Source all[8];
+    int n = 0;
+    const int k = prolink::sources(all, 8);
+    for (int i = 0; i < k && n < max; i++) if (all[i].usb) src[n++] = all[i];
+    return n;
 }
 
 // The track as it plays, formed here before varispeed or keylock read it:
@@ -517,8 +582,19 @@ uint32_t plParent(uint32_t id)
 void browseRebuild()
 {
     browseRows.clear();
-    if (d.browseTree) {                               // folders + playlists at this node
+    if (d.browseLink) {                               // a linked player's tracks
+        for (int i = 0; i < static_cast<int>(linkList.size()); i++) browseRows.push_back({linkList[i].title, linkList[i].key, 5, static_cast<uint32_t>(i)});
+    } else if (d.browseTree) {                        // folders + playlists at this node
         if (d.browseNode == 0 && !list.empty()) browseRows.push_back({"All Tracks", "ALL", 3, 0});
+        if (d.browseNode == 0) {                      // and the linked players' media (LINK)
+            prolink::Source src[8];
+            const int n = linkSources(src, 8);
+            for (int i = 0; i < n; i++) {
+                char label[48];
+                snprintf(label, sizeof label, "LINK %s (player %u)", src[i].name[0] ? src[i].name : "player", src[i].player);
+                browseRows.push_back({label, "LINK", 4, src[i].player});
+            }
+        }
         std::vector<const PlNode *> kids;
         for (const auto &nd : plTree) if (nd.parent == d.browseNode) kids.push_back(&nd);
         std::sort(kids.begin(), kids.end(), [](const PlNode *a, const PlNode *b) { return a->sort != b->sort ? a->sort < b->sort : a->id < b->id; });
@@ -543,7 +619,8 @@ void browseScroll()
 }
 void browseOpen()
 {
-    d.browsing = true; d.browseTree = !plTree.empty(); d.browseNode = 0; d.selected = 0;
+    prolink::Source src[8];
+    d.browsing = true; d.browseTree = !plTree.empty() || linkSources(src, 8) > 0; d.browseNode = 0; d.browseLink = 0; d.selected = 0;
     browseRebuild();
 }
 void browseActivate(int row)
@@ -551,6 +628,24 @@ void browseActivate(int row)
     if (row < 0 || row >= static_cast<int>(browseRows.size())) return;
     const BrowseRow r = browseRows[row];
     if (r.kind == 2) { load(static_cast<int>(r.ref)); d.browsing = false; con_printf("deck: browse load %d %s\n", row + 1, r.label.c_str()); return; }
+    if (r.kind == 5) { d.browsing = false; con_printf("deck: browse load %d %s\n", row + 1, r.label.c_str()); loadLink(static_cast<int>(r.ref)); return; }
+    if (r.kind == 4) {                                // a linked player's media: its tracks, from its dbserver
+        prolink::Source src[8];
+        const int n = linkSources(src, 8);
+        uint32_t ip = 0;
+        for (int i = 0; i < n; i++) if (src[i].player == r.ref) ip = src[i].ip;
+        std::vector<dbclient::Item> items;
+        const uint32_t t0 = tmu_us();
+        if (!ip || !dbclient::tracks(ip, items)) { con_printf("deck: LINK player %u: no track list\n", static_cast<unsigned>(r.ref)); return; }
+        linkList.clear();
+        for (const auto &it : items) linkList.push_back({static_cast<uint8_t>(r.ref), ip, it.id, it.label, it.key});
+        d.browseLink = static_cast<uint8_t>(r.ref);
+        d.selected = 0; browseRebuild();
+        con_printf("deck: browse LINK player %u, %d tracks (%u ms)\n", static_cast<unsigned>(r.ref), static_cast<int>(linkList.size()),
+                   static_cast<unsigned>((tmu_us() - t0) / 1000));
+        con_printf("deck: browse %d rows\n", static_cast<int>(browseRows.size()));
+        return;
+    }
     if (r.kind == 0) { d.browseNode = r.ref; d.browseTree = true; con_printf("deck: browse folder %s\n", r.label.c_str()); }
     else if (r.kind == 1) { d.browseNode = r.ref; d.browseTree = false; con_printf("deck: browse playlist %s\n", r.label.c_str()); }
     else { d.browseNode = 0; d.browseTree = false; con_printf("deck: browse all tracks\n"); }
@@ -568,8 +663,11 @@ void menuCycle(int i)                             // cycle the selected Utility 
 }
 void browseBack()
 {
-    if (!d.browseTree) {
-        if (plTree.empty()) { d.browsing = false; return; }   // no tree: the flat list closes
+    prolink::Source src[8];
+    if (d.browseLink) {                                       // out of a linked player's tracks, to the root
+        d.browseLink = 0; d.browseTree = true; d.browseNode = 0;
+    } else if (!d.browseTree) {
+        if (plTree.empty() && !linkSources(src, 8)) { d.browsing = false; return; }   // no tree: the flat list closes
         d.browseTree = true; d.browseNode = plParent(d.browseNode);
     } else if (d.browseNode != 0) {
         d.browseNode = plParent(d.browseNode);
@@ -603,6 +701,7 @@ void add_playlist_entry(uint32_t playlist, uint32_t track, int idx)
 
 void apply(const deck::Event &e)
 {
+    if (loading) return;                         // mid-load (another task's): the deck takes no events
     using deck::Type;
     switch (e.type) {
     case Type::Stem:                             // delta 1..3 toggles a stem, 4 brings them all back
@@ -854,6 +953,7 @@ void apply(const deck::Event &e)
 
 void service()
 {
+    if (loading) return;                         // a load (from another task) owns the stream
     // Commands another device sent us over Link: a player's SYNC on/off, and
     // the mixer's fader-start (channel up -> play from cue, down -> back to cue).
     const int rs = prolink::takeRemoteSync();

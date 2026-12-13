@@ -23,7 +23,10 @@ uint32_t udp_age_us(int s);           // how long the oldest waiting datagram ha
 
 // TCP: listening ports and their connections, by index.  Host byte order.
 int  tcp_listen(uint16_t port);         // 0 on success
-int  tcp_accept(uint16_t port);         // a new connection on `port`, or -1
+int  tcp_accept(uint16_t port);
+int  tcp_connect(uint32_t ip, uint16_t port);   // ours, to a peer: a connection (tcp_state for when it opens); -1: its MAC not known yet, try again; -2: none free
+int  tcp_state(int c);                  // 1 open, 0 connecting, -1 refused / failed / gone         // a new connection on `port`, or -1
+void net_diag(uint32_t ip);              // print why a peer is not heard (ARP, TX ring, drops)
 int  tcp_recv(int c, void *buf, int max);   // bytes read; 0: none yet; -1: closed (the peer's FIN, read out) or gone
 int  tcp_send(int c, const void *data, int len);   // bytes queued (fewer when the buffer is full); -1: gone
 int  tcp_unsent(int c);                 // bytes queued and not yet acknowledged

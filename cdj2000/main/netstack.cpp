@@ -21,7 +21,7 @@ constexpr uint32_t EDMR = 0x000, EDTRR = 0x008, EDRRR = 0x010, TDLAR = 0x018, RD
                    FDR = 0x050, RMCR = 0x058, ECMR = 0x100, RFLR = 0x108, ECSR = 0x110, PSR = 0x128,
                    MAHR = 0x1C0, MALR = 0x1C8;
 constexpr uint32_t ACT = 0x80000000u, DLE = 0x40000000u, FP1 = 0x20000000u, FP0 = 0x10000000u;
-constexpr int kTx = 8, kRx = 16, kBuf = 1536;
+constexpr int kTx = 8, kRx = 64, kBuf = 1536;   // kRx: a burst of NFS READ replies (nfsc keeps 24 in flight) fits
 struct alignas(16) Desc { volatile uint32_t d0, d1, d2, pad; };
 alignas(32) Desc txd_[kTx], rxd_[kRx];
 alignas(32) uint8_t txb_[kTx][kBuf], rxb_[kRx][kBuf];
@@ -36,10 +36,13 @@ int tx_i, rx_i;
 uint8_t our_mac[6];
 inline uint32_t phys(const void *p) { return reinterpret_cast<uint32_t>(p) & 0x1FFFFFFFu; }
 
+uint32_t tx_full, tx_err, tx_errbits;                               // frames a full ring dropped; frames the MAC failed (TFE)
+
 void eth_send(const uint8_t *f, int len)
 {
     Desc &d = txd[tx_i];
-    for (int spin = 0; d.d0 & ACT; spin++) if (spin > 1000000) return;     // ring full: drop
+    for (int spin = 0; d.d0 & ACT; spin++) if (spin > 1000000) { tx_full++; return; }     // ring full: drop
+    if (d.d0 & (1u << 27)) { tx_err++; tx_errbits |= d.d0 & 0x07FFFFFFu; }   // TFS: which (EESR's bits)                    // TFE: the last frame sent from here failed
     if (len < 60) { memset(txb[tx_i] + len, 0, 60 - len); }
     memcpy(txb[tx_i], f, len);
     d.d1 = static_cast<uint32_t>(len < 60 ? 60 : len) << 16;
@@ -93,7 +96,7 @@ uint16_t csum(const uint8_t *p, int n, uint32_t sum = 0)
 // kQueue: a player's NFS client keeps 32 READs in flight (freedj-3000's
 // WINDOW); a shorter queue dropped most of them, and each drop cost the
 // client a timeout.
-constexpr int kSockets = 6, kQueue = 40, kDgram = 1200, kMaxUdp = 33 * 1024;
+constexpr int kSockets = 8, kQueue = 40, kDgram = 1200, kMaxUdp = 33 * 1024;
 struct Dgram { uint32_t ip; uint32_t t_us; uint16_t port; uint16_t len; uint8_t data[kDgram]; };
 struct Sock { bool open; uint16_t port; Dgram q[kQueue]; int head, count; };
 Sock socks[kSockets];
@@ -149,16 +152,16 @@ void tcp_reset(const uint8_t *f, const uint8_t *ip, const uint8_t *t, int tlen)
 }
 
 
-// ── TCP: the passive half, for our servers ──
+// ── TCP: our servers' connections, and our own to a peer's (dbclient) ──
 // Few connections, all from peers on the segment: no congestion control, a
 // fixed retransmission timeout that backs off, go-back-N from the oldest
 // unacknowledged byte, out-of-order segments dropped (the peer resends).
 constexpr int kTcpConns = 6, kTcpListen = 4, kTcpRx = 4096, kTcpTx = 96 * 1024, kTcpMss = 1460;
 constexpr uint8_t FIN = 0x01, SYN = 0x02, RST = 0x04, PSH = 0x08, ACK = 0x10;
-enum class TcpSt : uint8_t { Free, SynRcvd, Open };
+enum class TcpSt : uint8_t { Free, SynRcvd, Open, SynSent };
 struct TcpConn {
     TcpSt st;
-    bool accepted, fin_in, closing, fin_sent;
+    bool accepted, fin_in, closing, fin_sent, failed;   // failed: our connect refused or unanswered
     uint32_t ip; uint16_t lport, rport; uint8_t mac[6];
     uint32_t iss, snd_una, snd_nxt, rcv_nxt;
     uint16_t wnd, mss;
@@ -257,6 +260,33 @@ void tcp_in(const uint8_t *f, const uint8_t *ip, const uint8_t *t, int tlen)
         return;
     }
     c->t_heard = tmu_us();
+    if (c->st == TcpSt::SynSent) {                          // our connect: the peer's SYN-ACK, or its refusal
+        if ((flags & RST) && (flags & ACK) && ack == c->iss + 1) { c->failed = true; c->st = TcpSt::Free; return; }
+        if ((flags & ACK) && ack != c->iss + 1 && !(flags & RST)) {
+            // An ACK for something else: the peer still holds a connection on
+            // these ports (ours from before a reboot). A reset (seq = its ack,
+            // RFC 9293 3.10.7.3) clears it; our next SYN then opens.
+            tcp_reset(f, ip, t, tlen);
+            return;
+        }
+        if ((flags & (SYN | ACK)) != (SYN | ACK) || ack != c->iss + 1) return;
+        c->rcv_nxt = seq + 1;
+        c->snd_una = ack;
+        for (int o = 20; o + 1 < hl; ) {                   // the peer's MSS
+            const uint8_t k = t[o];
+            if (k == 0) break;
+            if (k == 1) { o++; continue; }
+            if (k == 2 && o + 4 <= hl) { const uint16_t m = be16(t + o + 2); c->mss = m < kTcpMss ? m : kTcpMss; }
+            if (t[o + 1] < 2) break;
+            o += t[o + 1];
+        }
+        c->wnd = be16(t + 14);
+        c->st = TcpSt::Open;
+        c->rto = 300000;
+        tcp_out(*c, c->snd_nxt, ACK, 0, 0);
+        tcp_push(*c);
+        return;
+    }
     if (flags & RST) { c->st = TcpSt::Free; return; }
     if (flags & SYN) {                                      // its SYN again: our SYN-ACK was lost
         if (c->st == TcpSt::SynRcvd) tcp_out(*c, c->iss, SYN | ACK, 0, 0);
@@ -314,6 +344,11 @@ void tcp_tick()
             c.rto = c.rto < 1500000 ? c.rto * 2 : 3000000;
             c.t_sent = now;
             if (c.st == TcpSt::SynRcvd) { tcp_out(c, c.iss, SYN | ACK, 0, 0); continue; }
+            if (c.st == TcpSt::SynSent) {                   // our SYN again; give up after ~5 s
+                if (now - c.t_heard > 5000000u) { c.failed = true; c.st = TcpSt::Free; continue; }
+                tcp_out(c, c.iss, SYN, 0, 0);
+                continue;
+            }
             c.snd_nxt = c.snd_una;                          // go back to the oldest unacknowledged byte
             c.fin_sent = false;
             tcp_push(c);
@@ -541,12 +576,18 @@ extern "C" void net_init(const uint8_t mac_in[6])
     dhcp_start(tmu_us());                               // and ask for a lease beside it
 }
 
+uint32_t rx_fifo_over, rx_no_desc, rx_frames;           // EESR RFOF / RDE seen, frames taken
+
 extern "C" void net_poll(void)
 {
+    const uint32_t ee = reg(EESR);
+    if (ee & (1u << 16)) rx_fifo_over++;
+    if (ee & (1u << 17)) rx_no_desc++;
     for (int n = 0; n < kRx; n++) {
         Desc &d = rxd[rx_i];
         if (d.d0 & ACT) break;
         frame_in(rxb[rx_i], static_cast<int>(d.d1 & 0xFFFF));
+        rx_frames++;
         d.d1 = kBuf << 16;
         d.d0 = ACT | (rx_i == kRx - 1 ? DLE : 0);
         rx_i = (rx_i + 1) % kRx;
@@ -637,6 +678,42 @@ extern "C" int tcp_listen(uint16_t port)
     return -1;
 }
 
+// A connection of ours to ip:port (ip as the stack keeps it, network order in
+// memory). The peer's MAC must be known (ARP): until it is, -1, and a request
+// is sent; try again shortly. tcp_state says when it opens.
+extern "C" int tcp_connect(uint32_t ip, uint16_t port)
+{
+    const uint8_t *mac = nullptr;
+    for (auto &e : arp) if (e.ip == ip) { mac = e.mac; break; }
+    if (!mac) { arp_send(1, kBcast, ip); return -1; }
+    static uint16_t next_port = 0;
+    if (!next_port) next_port = static_cast<uint16_t>(49152 + (tmu_us() * 2654435761u >> 20) % 15000);   // not the last boot's ports
+    for (int i = 0; i < kTcpConns; i++) {
+        TcpConn &c = tcp[i];
+        if (c.st != TcpSt::Free) continue;
+        c = TcpConn{};
+        c.st = TcpSt::SynSent;
+        c.accepted = true;                              // never handed to tcp_accept
+        c.ip = ip; c.rport = port; memcpy(c.mac, mac, 6);
+        c.lport = next_port; next_port = next_port >= 65000 ? 49152 : next_port + 1;
+        c.iss = tmu_us() * 2654435761u;
+        c.snd_una = c.iss; c.snd_nxt = c.iss + 1;
+        c.mss = 536; c.wnd = 1;
+        c.rto = 300000; c.t_sent = c.t_heard = tmu_us();
+        tcp_out(c, c.iss, SYN, 0, 0);
+        return i;
+    }
+    return -2;                                          // all slots busy
+}
+
+// 1 open, 0 still connecting, -1 refused, failed or gone.
+extern "C" int tcp_state(int i)
+{
+    if (i < 0 || i >= kTcpConns) return -1;
+    const TcpConn &c = tcp[i];
+    return c.st == TcpSt::Open ? 1 : c.st == TcpSt::SynSent ? 0 : -1;
+}
+
 extern "C" int tcp_accept(uint16_t port)
 {
     for (int i = 0; i < kTcpConns; i++)
@@ -679,12 +756,26 @@ extern "C" void tcp_close(int i)
 {
     if (i < 0 || i >= kTcpConns || tcp[i].st == TcpSt::Free) return;
     TcpConn &c = tcp[i];
-    if (c.st == TcpSt::SynRcvd) { c.st = TcpSt::Free; return; }
+    if (c.st == TcpSt::SynRcvd || c.st == TcpSt::SynSent) { c.st = TcpSt::Free; return; }
     c.closing = true;
     tcp_push(c);                                        // the slot frees when both FINs are acknowledged (tcp_in), or idles out
 }
 
 extern "C" uint32_t udp_drops(void) { return udp_dropped; }
+
+// Why a peer isn't heard (nfsc prints it when a READ gives up).
+extern "C" void net_diag(uint32_t ip)
+{
+    bool known = false;
+    for (auto &e : arp) if (e.ip == ip) known = true;
+    int act = 0;
+    for (int i = 0; i < kTx; i++) act += (txd[i].d0 & ACT) ? 1 : 0;
+    int queued = 0;
+    for (auto &k : socks) if (k.open) queued += k.count;
+    con_printf("net: arp %s, tx busy %d/%d, queued %d, udp dropped %u, rx %u frames, fifo over %u, no desc %u; tx full %u, err %u (TFS %x)\n", known ? "known" : "MISSING", act, kTx,
+               queued, static_cast<unsigned>(udp_dropped), static_cast<unsigned>(rx_frames), static_cast<unsigned>(rx_fifo_over), static_cast<unsigned>(rx_no_desc),
+               static_cast<unsigned>(tx_full), static_cast<unsigned>(tx_err), static_cast<unsigned>(tx_errbits));
+}
 extern "C" uint32_t udp_age_us(int s)
 {
     return s >= 0 && s < kSockets && socks[s].count ? tmu_us() - socks[s].q[socks[s].head].t_us : 0;

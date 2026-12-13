@@ -17,10 +17,23 @@
 #pragma once
 #include <stdint.h>
 #include "pdb.h"
+#include <string>
+#include <vector>
 
 namespace dbserver {
 void add_track(const pdb::Track &t);
 void add_playlist_node(uint32_t id, uint32_t parent, int sort, bool folder, const char *name);
 void add_playlist_entry(uint32_t playlist, uint32_t track, int idx);
 void begin();      // listen on 12523 and 1051, in a task of its own
+}
+
+// The other side: a linked player's database (freedj-3000's Client), for
+// LINK browsing and loading. One session at a time, opened on first use;
+// calls block, yielding while they wait. `ip` as the stack keeps it.
+namespace dbclient {
+struct Item { uint32_t id = 0; std::string label, label2, key; uint32_t type = 0, bpm100 = 0; };
+bool tracks(uint32_t ip, std::vector<Item> &out);                  // ALL TRACKS (0x1004)
+bool path(uint32_t ip, uint32_t id, std::string &out);             // the file's path on its media (0x2102), for NFS
+bool beat_grid(uint32_t ip, uint32_t id, std::vector<uint8_t> &out); // 0x4602's blob: 20-byte header, 16 a beat
+bool preview(uint32_t ip, uint32_t id, std::vector<uint8_t> &out);   // 0x4402's blob: (height, whiteness) pairs
 }
