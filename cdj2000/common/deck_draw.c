@@ -533,7 +533,7 @@ static void bracket(xdj_rect r, const char *s)
 
 static void xd_left(const dd_xdj *x)
 {
-    if (!changed(RG_LEFT, mix(mix(mix(mix(7, x->slip), x->linked), x->player), x->source))) return;
+    if (!changed(RG_LEFT, mix(mix(mix(mix(mix(7, x->slip), x->linked), x->player), x->source), x->browse_src))) return;
     fill(0, 0, xdj_keys.x0, XDJ_H, X_BG);
     /* The logo cell: a ring and a dot (the unit's rekordbox mark's place), "freedj". */
     rfill(xdj_logo, X_KEY_LO);
@@ -541,8 +541,8 @@ static void xd_left(const dd_xdj *x)
     disc(cx, cy, 8, 11, X_TEXT);
     disc(cx, cy, 0, 4, X_TEXT);
     text_cc(&xf_cap, cx, xdj_logo.y1 - 12, "freedj", X_TEXT, X_KEY_LO);
-    xkey(xdj_link, "LINK", "", X_KEY);
-    xkey(xdj_usb, "USB", "", X_KEY);
+    xkey(xdj_link, "LINK", "", x->browse_src == 2 ? X_BLUE : X_KEY);   /* lit: the list browses it */
+    xkey(xdj_usb, "USB", "", x->browse_src == 1 ? X_BLUE : X_KEY);
     if (x->source) {                        /* the source in use: our stick, or a linked player's media */
         const xdj_rect *s = x->source == 2 ? &xdj_link : &xdj_usb;
         fill(s->x0, s->y0, s->x0 + 4, s->y1, X_GREEN);

@@ -68,7 +68,8 @@ struct PlEntry { uint32_t playlist, track; int idx; };
 std::vector<PlEntry> plEntries;
 // The rows of the browse view as it stands (rebuilt on each navigation).
 // kind: 0 folder, 1 playlist, 2 track (ref = list index), 3 all-tracks,
-// 4 a linked player's media (ref = its player number), 5 one of its tracks (ref = linkList index).
+// 4 a linked player's media (ref = its player number), 5 one of its tracks (ref = linkList index),
+// 6 a note (nothing to open: "no linked media").
 struct BrowseRow { std::string label, tag; int kind; uint32_t ref; };
 // The tracks of the linked player being browsed (LINK), from its dbserver.
 struct LinkTrack { uint8_t player; uint32_t ip, id; std::string title, key; };
@@ -92,6 +93,7 @@ struct Deck {
     bool browseTree = false;      // Tree view (folders/playlists) vs Tracks view
     uint32_t browseNode = 0;      // current folder (Tree) or playlist (Tracks); 0 = root/all
     uint8_t browseLink = 0;       // the linked player whose tracks are listed (LINK); 0 = our stick
+    uint8_t browseSrc = 0;        // what the list browses: 0 everything (BROWSE), 1 our stick (USB key), 2 linked media (LINK key)
     int browseTop = 0;             // first visible row of the browse list
     int waveZoom = 0;             // detailed-waveform zoom level (0 = default)
     bool menuOpen = false;        // the Utility (settings) overlay
@@ -591,8 +593,8 @@ void browseRebuild()
     if (d.browseLink) {                               // a linked player's tracks
         for (int i = 0; i < static_cast<int>(linkList.size()); i++) browseRows.push_back({linkList[i].title, linkList[i].key, 5, static_cast<uint32_t>(i)});
     } else if (d.browseTree) {                        // folders + playlists at this node
-        if (d.browseNode == 0 && !list.empty()) browseRows.push_back({"All Tracks", "ALL", 3, 0});
-        if (d.browseNode == 0) {                      // and the linked players' media (LINK)
+        if (d.browseNode == 0 && !list.empty() && d.browseSrc != 2) browseRows.push_back({"All Tracks", "ALL", 3, 0});
+        if (d.browseNode == 0 && d.browseSrc != 1) {  // and the linked players' media (LINK)
             prolink::Source src[8];
             const int n = linkSources(src, 8);
             for (int i = 0; i < n; i++) {
@@ -600,12 +602,14 @@ void browseRebuild()
                 snprintf(label, sizeof label, "LINK %s (player %u)", src[i].name[0] ? src[i].name : "player", src[i].player);
                 browseRows.push_back({label, "LINK", 4, src[i].player});
             }
+            if (!n && d.browseSrc == 2) browseRows.push_back({"No linked media", "", 6, 0});
         }
         std::vector<const PlNode *> kids;
-        for (const auto &nd : plTree) if (nd.parent == d.browseNode) kids.push_back(&nd);
+        if (d.browseSrc != 2) for (const auto &nd : plTree) if (nd.parent == d.browseNode) kids.push_back(&nd);
         std::sort(kids.begin(), kids.end(), [](const PlNode *a, const PlNode *b) { return a->sort != b->sort ? a->sort < b->sort : a->id < b->id; });
         for (const PlNode *nd : kids) browseRows.push_back({nd->name, nd->folder ? "DIR" : "LIST", nd->folder ? 0 : 1, nd->id});
     } else if (d.browseNode == 0) {                   // every track
+        if (list.empty()) browseRows.push_back({"No USB stick", "", 6, 0});
         for (int i = 0; i < static_cast<int>(list.size()); i++) browseRows.push_back({baseOf(list[i].audio), list[i].key, 2, static_cast<uint32_t>(i)});
     } else {                                          // one playlist's tracks, in entry order
         std::vector<const PlEntry *> es;
@@ -623,16 +627,22 @@ void browseScroll()
     if (d.selected < d.browseTop) d.browseTop = d.selected;
     if (d.selected >= d.browseTop + kBrowseRowsMax) d.browseTop = d.selected - kBrowseRowsMax + 1;
 }
-void browseOpen()
+// Open the list at its root: everything (BROWSE), our stick (the USB key)
+// or the linked players' media (the LINK key), as the unit's source keys.
+void browseOpen(uint8_t src = 0)
 {
-    prolink::Source src[8];
-    d.browsing = true; d.browseTree = !plTree.empty() || linkSources(src, 8) > 0; d.browseNode = 0; d.browseLink = 0; d.selected = 0;
+    prolink::Source s[8];
+    d.browseSrc = src;
+    d.browseTree = src == 2 || !plTree.empty() || (src == 0 && linkSources(s, 8) > 0);
+    d.browsing = true; d.menuOpen = false; d.browseNode = 0; d.browseLink = 0; d.selected = 0;
     browseRebuild();
+    con_printf("deck: browse %s, %d rows\n", src == 2 ? "LINK" : src == 1 ? "USB" : "all", static_cast<int>(browseRows.size()));
 }
 void browseActivate(int row)
 {
     if (row < 0 || row >= static_cast<int>(browseRows.size())) return;
     const BrowseRow r = browseRows[row];
+    if (r.kind == 6) return;                          // a note
     if (r.kind == 2) { load(static_cast<int>(r.ref)); d.browsing = false; con_printf("deck: browse load %d %s\n", row + 1, r.label.c_str()); return; }
     if (r.kind == 5) { d.browsing = false; con_printf("deck: browse load %d %s\n", row + 1, r.label.c_str()); loadLink(static_cast<int>(r.ref)); return; }
     if (r.kind == 4) {                                // a linked player's media: its tracks, from its dbserver
@@ -673,7 +683,7 @@ void browseBack()
     if (d.browseLink) {                                       // out of a linked player's tracks, to the root
         d.browseLink = 0; d.browseTree = true; d.browseNode = 0;
     } else if (!d.browseTree) {
-        if (plTree.empty() && !linkSources(src, 8)) { d.browsing = false; return; }   // no tree: the flat list closes
+        if (plTree.empty() && (d.browseSrc == 1 || !linkSources(src, 8))) { d.browsing = false; return; }   // no tree: the flat list closes
         d.browseTree = true; d.browseNode = plParent(d.browseNode);
     } else if (d.browseNode != 0) {
         d.browseNode = plParent(d.browseNode);
@@ -884,6 +894,8 @@ void apply(const deck::Event &e)
         case XDJ_KEY_TAGLIST: case XDJ_KEY_INFO:
             con_printf("deck: that screen isn't there yet\n");
             break;
+        case XDJ_LINK: browseOpen(2); break;     // the linked players' media
+        case XDJ_USB: browseOpen(1); break;      // our stick
         case XDJ_SLIP: press(Type::Slip); break;
         case XDJ_MT: press(Type::KeyLock); break;
         case XDJ_SYNC: press(Type::Sync); break;
@@ -1154,6 +1166,7 @@ const char *menu_value(int i) {
     return "";
 }
 int browse_count() { return static_cast<int>(browseRows.size()); }
+uint8_t browse_source() { return d.browsing ? d.browseSrc : 0; }
 int browse_sel() { return d.selected; }
 int browse_top() { return d.browseTop; }
 const char *browse_title(int i) { return (i >= 0 && i < static_cast<int>(browseRows.size())) ? browseRows[i].label.c_str() : ""; }
