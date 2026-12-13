@@ -749,6 +749,14 @@ void apply(const deck::Event &e)
         if (!e.pressed) break;
         if (d.menuOpen) { d.menuOpen = false; con_printf("menu: closed\n"); }
         else if (d.browsing) browseBack();           // up a level, or close at the root
+        else {                                       // closed (a track loaded): back to the list where it was
+            const int sel = d.selected;
+            d.browsing = true;
+            browseRebuild();
+            d.selected = sel < static_cast<int>(browseRows.size()) ? sel : 0;
+            browseScroll();
+            con_printf("deck: browse reopened, %d rows\n", static_cast<int>(browseRows.size()));
+        }
         break;
     case Type::Load:
         if (!e.pressed) break;
