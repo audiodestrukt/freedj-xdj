@@ -22,6 +22,8 @@
 #define BOARD_ETH_RFLR      0x000005EEu
 #define BOARD_ETH_KEEP_MAC  1               /* stock leaves the unit's own MAC in MAHR/MALR */
 #define BOARD_USB_BASE      0xA4D90000u     /* the second USB block: the stick port */
+#define BOARD_SHELL_USB_BASE 0xA4D80000u    /* USB0, in function mode: the rear port, where stock
+                                              enumerated the HID shell (main/hidshell.cpp) */
 #define BOARD_PANEL_FRAME   32              /* the panel CPU's frame, sync 0x8F last */
 #define BOARD_HAS_DSP       1               /* a C6747: dsp/audio_c6747.s, booted through its host port */
 #define BOARD_HAS_BLACKFIN  0               /* the SH7724 drives the LCD itself (its LCDC) */
@@ -32,10 +34,12 @@
 #elif defined(BOARD_XDJ700)
 /* The XDJ-700: the same SH7724 as the XDJ-1000MK2, so the clock, DRAM map,
  * Ethernet and LCDC are identical (and it builds the SH7724 family code,
- * BOARD_SH7724, from the Makefile).  It has one USB controller, not two:
- * the stick host is USB0 (0xA4D80000), where the MK2 puts its device-side
- * service shell and reads the stick on USB1.  With one controller there is
- * no USB1 DMA read path (main/usb.cpp); the stick is read by the CPU. */
+ * BOARD_SH7724, from the Makefile).  Its two USB controllers swap roles
+ * against the MK2's: USB0 (0xA4D80000) is the host for the front USB-A
+ * stick port, and the rear port's HID shell is on USB1 (0xA4D90000), with
+ * the MK2's pipe setup (found on a real deck by Ben Versluis, PR #2).  The
+ * MK2's USB1 DMA read path (main/usb.cpp) stays MK2-only; here the stick is
+ * read by the CPU. */
 #define BOARD_NAME          "XDJ-700"
 #define BOARD_PCLK_HZ       41666667
 #define BOARD_STACK_TOP     0x97FFFFC0
@@ -46,7 +50,8 @@
 #define BOARD_ETH_FDR       0x00000707u
 #define BOARD_ETH_RFLR      0x000005EEu
 #define BOARD_ETH_KEEP_MAC  1
-#define BOARD_USB_BASE      0xA4D80000u     /* the single USB block: the stick port (USB0) */
+#define BOARD_USB_BASE      0xA4D80000u     /* USB0, host: the front stick port */
+#define BOARD_SHELL_USB_BASE 0xA4D90000u    /* USB1, function: the rear port's HID shell */
 #define BOARD_PANEL_FRAME   32
 #define BOARD_HAS_DSP       1
 #define BOARD_HAS_BLACKFIN  0

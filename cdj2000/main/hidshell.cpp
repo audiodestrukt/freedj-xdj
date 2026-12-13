@@ -1,8 +1,8 @@
-// A USB shell for FreeDJ on the XDJ-1000MK2, on the HID interface stock
+// A USB shell for FreeDJ on the SH7724 decks, on the HID interface stock
 // enumerated before the takeover (host/xdj_takeover.py). The PC never sees
-// the takeover: the SH7724's USB0 function controller (0xA4D80000) keeps its
-// address and pipes, so FreeDJ only serves the data pipes, polled from the
-// main loop: commands arrive on pipe 6 (EP6 OUT, read through D1FIFO as
+// the takeover: the function controller (BOARD_SHELL_USB_BASE: USB0 on the
+// XDJ-1000MK2, USB1 on the XDJ-700) keeps its address and pipes, so FreeDJ
+// only serves the data pipes, polled from the main loop: commands arrive on pipe 6 (EP6 OUT, read through D1FIFO as
 // stock and host/payloads/fastload.c do), replies leave on pipe 7 (EP7 IN,
 // written through CFIFO). No control transfers: stock answered those.
 //
@@ -21,6 +21,7 @@
 //                   a new image without a power cycle
 // The console (SCIF0) is mirrored into a ring here by scif.c's hidshell_tap.
 #include "hidshell.h"
+#include "board.h"
 #include "engine.h"
 #include "aes67.h"
 #include <stdint.h>
@@ -37,7 +38,7 @@ __attribute__((noinline)) void oc_flush()
             *reinterpret_cast<volatile uint32_t *>(0xF4000000u | w << 13 | l << 5) = 0;
 }
 
-constexpr uint32_t kUsb = 0xA4D80000u;
+constexpr uint32_t kUsb = BOARD_SHELL_USB_BASE;
 inline volatile uint16_t &r16(uint32_t o) { return *reinterpret_cast<volatile uint16_t *>(kUsb + o); }
 inline volatile uint32_t &d1fifo() { return *reinterpret_cast<volatile uint32_t *>(kUsb + 0x120); }
 inline volatile uint32_t &cfifo() { return *reinterpret_cast<volatile uint32_t *>(kUsb + 0x14); }

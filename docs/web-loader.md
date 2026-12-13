@@ -69,9 +69,10 @@ that deck's USB function controller). TAKEOVER/ARGS are shared; STAGE, where
 the image waits, is shared unless a deck sets `stage`: both decks are the
 same SH7724, but their stock firmware uses its RAM differently (see below).
 
-- **Auto-detect** reads `?V` and routes: `FREEDJ` → reload; a stock version
-  that matches a deck → that deck's takeover; anything else → identify only
-  (report what it said, write nothing).
+- **Auto-detect** reads `?V` and routes: a stock version that matches a
+  deck → that deck's takeover; anything else → identify only (report what it
+  said, write nothing). `FREEDJ` doesn't say which deck it is, so to reload a
+  deck already running FreeDJ, pick it from the menu.
 - Picking a deck forces its constants and filters the USB chooser to its id
   (the XDJ-700's is `0x0008`).
 - A deck marked `experimental` (the XDJ-700) logs a warning first. Its
@@ -136,6 +137,12 @@ there's no fast-loader dance:
 - Load `main.bin` to `STAGE` and `takeover.bin` to `TAKEOVER` this way, write
   the two `ARGS` words with `LW`, then send `<TAKEOVER>GO` to restart into the
   new image.
+
+FreeDJ's shell (`cdj2000/main/hidshell.cpp`) serves the same function
+controller stock enumerated, set per board as `BOARD_SHELL_USB_BASE`: USB0
+on the XDJ-1000MK2, USB1 on the XDJ-700. Reload is tested on the MK2; on the
+XDJ-700 it needs a FreeDJ image built with that setting (the published one is),
+and has not yet run on a real deck.
 
 
 ## How the firmware gets onto the page
