@@ -3,6 +3,7 @@
 #include "con.h"
 #include "dsp.h"
 #include "net_hw.h"
+#include "prolink.h"
 #include <string.h>
 
 namespace aes67 {
@@ -14,6 +15,7 @@ int16_t fifo[2 * kFifo];
 uint32_t fifo_w, fifo_r;                         // frame counts, free-running
 uint32_t dst;
 uint16_t dport;
+bool by_player;                                  // no port given: 5002 + 2 x the player number
 int sock = -1;
 bool on;
 uint32_t sent;                                   // frames sent: the RTP timestamp
@@ -21,6 +23,10 @@ uint16_t seq;
 uint32_t packets, silent, failed;
 
 uint32_t dac_frames() { return dsp::halves() * 16; }
+
+// Each player its own port, as freedj-overdeck's net_input = "auto" listens
+// (its config.rs player_port): player 1 on 5004, 2 on 5006, ...
+uint16_t player_port() { const uint8_t n = prolink::player(); return static_cast<uint16_t>(5002 + 2 * (n ? n : 1)); }
 
 void send(const int16_t *lr)                     // kFrames frames, or silence when null
 {
@@ -58,13 +64,15 @@ void start(uint32_t ip, uint16_t port)
     }
     if (sock < 0 && (sock = udp_open()) >= 0) udp_bind(sock, __builtin_bswap16(5004));   // from 5004, as AES67 devices send
     if (sock < 0) { con_printf("aes67: no socket\n"); return; }
-    dst = ip; dport = port ? port : 5004;
+    dst = ip;
+    by_player = !port;
+    dport = port ? port : player_port();
     fifo_r = fifo_w;
     sent = dac_frames();
     packets = silent = failed = 0;
     on = true;
-    con_printf("aes67: L24/%u/2 to %u.%u.%u.%u:%u, %d frames a packet\n",
-               kRate, ip & 255, ip >> 8 & 255, ip >> 16 & 255, ip >> 24, dport, kFrames);
+    con_printf("aes67: L24/%u/2 to %u.%u.%u.%u:%u%s, %d frames a packet\n",
+               kRate, ip & 255, ip >> 8 & 255, ip >> 16 & 255, ip >> 24, dport, by_player ? " (by player number)" : "", kFrames);
 }
 
 void tap(const int16_t *lr, int frames)
@@ -81,6 +89,10 @@ void tap(const int16_t *lr, int frames)
 void service()
 {
     if (!on) return;
+    if (by_player && dport != player_port()) {        // the player number changed: its port follows
+        dport = player_port();
+        con_printf("aes67: player %u, now to port %u\n", prolink::player(), dport);
+    }
     static int16_t pkt[2 * kFrames];
     while (fifo_w - fifo_r >= kFrames) {
         for (int i = 0; i < kFrames; i++) {

@@ -1,6 +1,9 @@
 // The deck's output as an AES67-style RTP stream: L24, stereo, payload type
 // 96, 192-frame packets, to a unicast or multicast address. Off until
-// started (the USB shell's "ip,port AE"; ip 0 stops it).
+// started (the USB shell's "ip,port AE"; ip 0 stops it). With no port
+// (or port 0) it goes to 5002 + 2 x the player number, following it if it
+// changes: player 1 on 5004, 2 on 5006, where freedj-overdeck's
+// net_input = "auto" listens for each player.
 //
 // The rate is the DAC's, 44100 (engine.cpp's kRate), NOT AES67's mandatory
 // 48 kHz: this is RTP in AES67's shape, and a receiver has to be told 44100.
@@ -17,12 +20,13 @@
 //   gst-launch-1.0 udpsrc port=5004 caps="application/x-rtp,media=audio,clock-rate=44100,
 //     encoding-name=L24,channels=2,payload=96" ! rtpjitterbuffer latency=100 ! rtpL24depay
 //     ! audioconvert ! audioresample ! autoaudiosink
-// (for multicast, add address=239.x.y.z to udpsrc).
+// (player 1's port; 5006 for player 2, ...; for multicast, add
+// address=239.x.y.z to udpsrc).
 #pragma once
 #include <stdint.h>
 
 namespace aes67 {
-void start(uint32_t ip, uint16_t port);   // ip in network order; 0 stops
+void start(uint32_t ip, uint16_t port);   // ip in network order, 0 stops; port 0: by player number
 void tap(const int16_t *lr, int frames);  // interleaved 16-bit stereo, as dsp::push takes
 void service();                           // from the main loop
 bool running();

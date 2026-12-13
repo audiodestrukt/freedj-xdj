@@ -8,7 +8,7 @@ enumerated.
   python3 host/xdj_freedj.py lw ADDR VALUE      # 32-bit write (ww: 16-bit)
   python3 host/xdj_freedj.py reload             # build, upload, restart into it
   python3 host/xdj_freedj.py press Sync         # a button pressed and released
-  python3 host/xdj_freedj.py aes67 192.168.68.64 # the deck's audio as RTP L24 to there:5004 (off: stop)
+  python3 host/xdj_freedj.py aes67 192.168.68.64 # the deck's audio as RTP L24 to there, on 5002 + 2 x its player number (a port after the address: that one; off: stop)
   python3 host/xdj_freedj.py ev Browse 3        # a relative control: +3 detents
   python3 host/xdj_freedj.py ev TempoFader 0.5  # an absolute control (0..1)
   python3 host/xdj_freedj.py touch X Y          # a tap on the screen
@@ -144,7 +144,7 @@ def main():
             if a[1] == 'off': print(f.cmd('0AE'))
             else:
                 ip = int.from_bytes(bytes(int(o) for o in a[1].split('.')), 'big')
-                print(f.cmd(f'{ip:x},{int(a[2]) if len(a) > 2 else 5004:x}AE'))
+                print(f.cmd(f'{ip:x},{int(a[2]):x}AE' if len(a) > 2 else f'{ip:x}AE'))
         else: print(__doc__); return 2
     return 0
 
