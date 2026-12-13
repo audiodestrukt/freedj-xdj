@@ -480,9 +480,11 @@ struct FlacSource : TrackStream::Source {
             lossless_flac_frame_header h{};
             bool ok = false;
             while (from < fileSize && from - l.off < LOSSLESS_FLAC_MAX_FRAME_BYTES) {
-                // A whole window from `from` (to the file's end): a short
-                // tail left in the buffer would look like the end of the file.
-                const uint32_t need = fileSize - from < kBuf ? fileSize - from : kBuf;
+                // At least a header's worth from `from` (to the file's end);
+                // swindow hands back all it holds past it, and reads the
+                // stick only when the buffer runs out (a whole kBuf asked
+                // for re-read 64 KB a frame: ~6x the file, on the SH-4).
+                const uint32_t need = fileSize - from < 64 ? fileSize - from : 64;
                 uint32_t got;
                 const uint8_t* p = swindow(from, need, got);
                 if (!p || got < 2) break;
