@@ -8,7 +8,7 @@ enumerated.
   python3 host/xdj_freedj.py lw ADDR VALUE      # 32-bit write (ww: 16-bit)
   python3 host/xdj_freedj.py reload             # build, upload, restart into it
   python3 host/xdj_freedj.py press Sync         # a button pressed and released
-  python3 host/xdj_freedj.py aes67 192.168.68.64 # the deck's audio as RTP L24 to there, on 5002 + 2 x its player number (a port after the address: that one; off: stop)
+  python3 host/xdj_freedj.py aes67 192.168.68.64 # the deck's audio as RTP L24 to there, on 5002 + 2 x its player number (a port after the address: that one; off: stop); reload sends it there again
   python3 host/xdj_freedj.py ev Browse 3        # a relative control: +3 detents
   python3 host/xdj_freedj.py ev TempoFader 0.5  # an absolute control (0..1)
   python3 host/xdj_freedj.py touch X Y          # a tap on the screen
@@ -97,6 +97,43 @@ class FreeDJ(Shell):
         return super().exchange(command)
 
 
+# The last `aes67` target, so a reload (which restarts FreeDJ, AES67 off)
+# can send the audio there again.
+AES67_LAST = os.path.join(os.environ.get('XDG_CACHE_HOME', os.path.expanduser('~/.cache')), 'freedj-xdj-aes67')
+
+
+def aes67_cmd(f, a):
+    """aes67 <ip> [port] | aes67 off: start or stop the RTP audio, and remember it."""
+    if a[0] == 'off':
+        r = f.cmd('0AE')
+        if os.path.exists(AES67_LAST): os.remove(AES67_LAST)
+        return r
+    ip = int.from_bytes(bytes(int(o) for o in a[0].split('.')), 'big')
+    r = f.cmd(f'{ip:x},{int(a[1]):x}AE' if len(a) > 1 else f'{ip:x}AE')
+    os.makedirs(os.path.dirname(AES67_LAST), exist_ok=True)
+    open(AES67_LAST, 'w').write(' '.join(a))
+    return r
+
+
+def restore_aes67(timeout=90):
+    """After a reload: wait for FreeDJ to answer, then send its audio where it went before."""
+    if not os.path.exists(AES67_LAST):
+        return
+    a = open(AES67_LAST).read().split()
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        time.sleep(3)
+        try:
+            with FreeDJ() as f:
+                time.sleep(5)                       # the network up (DHCP) before the stream starts
+                aes67_cmd(f, a)
+                print(f'AES67 audio to {" ".join(a)} again')
+                return
+        except Exception:
+            continue
+    print(f'AES67 not restored (FreeDJ did not answer): xdj_freedj.py aes67 {" ".join(a)}')
+
+
 def reload(build=True, sq=1):
     if build:
         subprocess.run(['make', '-s', '-C', os.path.join(ROOT, 'cdj2000'), 'BOARD=xdj1000mk2', f'SQ={sq}'], check=True)
@@ -117,6 +154,7 @@ def reload(build=True, sq=1):
         f.lw((ARGS + 4) | 0xA0000000, len(b.padded(img)))
         os.write(f.fd, b'\0' + f'{TAKEOVER | 0xA0000000:x}GO\r'.encode().ljust(64, b'\0'))
     print('restarting into the new image')
+    restore_aes67()
 
 
 def main():
@@ -147,11 +185,8 @@ def main():
             f.event('Touch', pressed=True, delta=x, position=y)
             time.sleep(0.08)
             f.event('Touch', pressed=False, delta=x, position=y)
-        elif a[0] == 'aes67':                       # aes67 <ip> [port] | aes67 off
-            if a[1] == 'off': print(f.cmd('0AE'))
-            else:
-                ip = int.from_bytes(bytes(int(o) for o in a[1].split('.')), 'big')
-                print(f.cmd(f'{ip:x},{int(a[2]):x}AE' if len(a) > 2 else f'{ip:x}AE'))
+        elif a[0] == 'aes67':                       # aes67 <ip> [port] | aes67 off (remembered for reload)
+            print(aes67_cmd(f, a[1:]))
         else: print(__doc__); return 2
     return 0
 
