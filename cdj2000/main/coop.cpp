@@ -7,7 +7,7 @@ namespace {
 struct Ctx { uint32_t r[8], pr, mach, macl, gbr, fpscr; float fr[4]; };
 static_assert(sizeof(Ctx) == 68, "coop_switch's layout");
 struct Task { Ctx ctx; bool live; const char *name; };
-constexpr int kMax = 4;
+constexpr int kMax = 6;                // main, nfsd, dbserver, Link, the link worker (engine.cpp)
 Task tasks[kMax] = {{{}, true, "main"}};   // task 0 is whoever called first: main()
 int ntasks = 1, cur = 0;
 alignas(8) uint8_t stacks[kMax - 1][32 * 1024];

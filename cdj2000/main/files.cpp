@@ -20,7 +20,7 @@ constexpr const char kMount[] = "/usb";
 struct LinkFile {
     uint32_t ip, size, pos;
     nfsc::Fh fh;
-    static constexpr uint32_t kAhead = 16384;
+    static constexpr uint32_t kAhead = 65536;      // 8 READs of 8 KB
     uint8_t *buf;
     uint32_t bufAt, bufLen;
 };
@@ -50,6 +50,20 @@ bool on_link(const char *path, uint32_t &ip, const char *&rest)
     return false;
 }
 
+// A READ, tried again when the player doesn't answer: a failed read reads as
+// the file's end to the stream (the track stops there), and a slow player
+// (FreeDJ's ESP deck drops much of a burst) can miss a few seconds. Runs on
+// the link worker (engine.cpp), so waiting here holds nothing else up.
+int link_nfs(const LinkFile &l, uint32_t at, void *dst, uint32_t n)
+{
+    for (int a = 0; a < 6; a++) {
+        const int got = nfsc::read(l.ip, l.fh, at, dst, n);
+        if (got >= 0) return got;
+        con_printf("files: link read at %u failed, try %d\n", static_cast<unsigned>(at), a + 1);
+    }
+    return -1;
+}
+
 size_t link_read(LinkFile &l, uint8_t *dst, uint32_t want)
 {
     if (l.pos >= l.size) return 0;
@@ -67,7 +81,7 @@ size_t link_read(LinkFile &l, uint8_t *dst, uint32_t want)
         const uint32_t left = want - done;
         if (left >= LinkFile::kAhead || !l.buf) {                      // big: straight in
             uint32_t k = left > (512u << 10) ? (512u << 10) : left;
-            const int got = nfsc::read(l.ip, l.fh, at, dst + done, k);
+            const int got = link_nfs(l, at, dst + done, k);
             if (got <= 0) break;
             done += static_cast<uint32_t>(got); l.pos += static_cast<uint32_t>(got);
             if (static_cast<uint32_t>(got) < k) break;
@@ -75,7 +89,7 @@ size_t link_read(LinkFile &l, uint8_t *dst, uint32_t want)
         }
         uint32_t k = LinkFile::kAhead;
         if (k > l.size - at) k = l.size - at;
-        const int got = nfsc::read(l.ip, l.fh, at, l.buf, k);
+        const int got = link_nfs(l, at, l.buf, k);
         if (got <= 0) break;
         l.bufAt = at; l.bufLen = static_cast<uint32_t>(got);
     }

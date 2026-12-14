@@ -10,18 +10,22 @@ namespace nfsc {
 namespace {
 constexpr uint32_t PROG_PORTMAP = 100000, PROG_MOUNT = 100005, PROG_NFS = 100003;
 constexpr uint16_t kPortmapPlayer = 111, kPortmapRekordbox = 50111, kOurPort = 1023;
-constexpr uint32_t kChunk = 1024;               // one frame a reply (no fragments here)
-// READs in flight: the reference keeps 32; ours stay under the Ethernet
-// receive ring (64 descriptors, netstack.cpp), so a burst of replies never
-// overruns it (at 16 descriptors the same tail blocks were lost on every resend).
-constexpr int kWindow = 24;
+// 8 KB a READ, as the reference: the reply comes in 6 IP fragments, which
+// the stack reassembles for this socket (udp_big). A server's cost is per
+// READ (FreeDJ's ESP deck reads its SD card for each), so 1 KB READs were
+// an eighth of the speed.
+constexpr uint32_t kChunk = 8192;
+// READs in flight at most: 8 replies are 48 frames, under the Ethernet
+// receive ring's 64 descriptors (netstack.cpp).
+constexpr int kWindow = 8;
 
 struct Mount { uint32_t ip; uint16_t mountd, nfsd; Fh root; bool ok; };
 Mount mounts[4];
 int next_mount;
 int sock = -1;
 uint32_t xid = 0x46444a00, stat_bytes, stat_resent;
-uint8_t rx[1300];
+int stat_window, stat_srtt;                          // the last read's server: its window, round trip (us)
+uint8_t rx[kChunk + 256];
 
 inline uint32_t be32(const uint8_t *p) { return static_cast<uint32_t>(p[0]) << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 inline void put32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
@@ -32,6 +36,7 @@ bool open_sock()
     if (sock >= 0) return true;
     if ((sock = udp_open()) < 0) { con_printf("nfsc: no UDP socket free\n"); return false; }
     udp_bind(sock, net16(kOurPort));
+    if (udp_big(sock) < 0) con_printf("nfsc: no room for 8 KB replies\n");
     return true;
 }
 
@@ -195,6 +200,18 @@ int read(uint32_t ip, const Fh &fh, uint32_t off, void *dst, uint32_t n)
     uint8_t *out = static_cast<uint8_t *>(dst);
     const int blocks = static_cast<int>((n + kChunk - 1) / kChunk);
     struct Fly { uint32_t xid, t, seq; int block, tries; } fly[kWindow];
+    // READs in flight, per server: one more a clean round trip, halved at a
+    // loss. FreeDJ's ESP deck queues ~6 datagrams and drops the rest of a
+    // burst; a PC or a CDJ takes the whole window.
+    static struct { uint32_t ip; int w; int32_t srtt, rttvar; } wins[4];
+    int wi = 0;
+    while (wi < 4 && wins[wi].ip && wins[wi].ip != ip) wi++;
+    if (wi == 4) wi = 0;
+    if (wins[wi].ip != ip) { wins[wi].ip = ip; wins[wi].w = 2; wins[wi].srtt = 0; wins[wi].rttvar = 0; }
+    int &window = wins[wi].w;
+    int32_t &srtt = wins[wi].srtt, &rttvar = wins[wi].rttvar;   // its round trip, smoothed (RFC 6298), us
+    int clean = 0;                                    // replies since the window last grew
+    int foreign = 0, unknown = 0;                     // replies from elsewhere / to no READ in flight (diagnostics)
     uint32_t seq = 0, answered = 0;                    // sends so far; the latest-sent READ answered (its seq + 1)
     int nfly = 0, next = 0, done = 0, eof_block = blocks;
     uint32_t total = 0;
@@ -222,12 +239,19 @@ int read(uint32_t ip, const Fh &fh, uint32_t off, void *dst, uint32_t n)
     // blocks (no later ones to show it) and took 409 ms, and a 24-bit FLAC
     // played at a quarter speed. A needless resend costs a duplicate reply,
     // which is ignored.
+    // The timer is the server's own round trip (RFC 6298: srtt + 4 rttvar,
+    // 20 ms to 2 s), doubling a try: FreeDJ's ESP deck reads its SD card for
+    // each READ and answers a queue of them one by one, later than a fixed
+    // 50 ms, and resending those only added to its queue.
     auto overdue = [&](const Fly &f, uint32_t now) {
-        const int32_t rto = 50000 << (f.tries < 3 ? f.tries : 3);
+        int32_t base = srtt ? srtt + 4 * rttvar : 50000;
+        if (base < 20000) base = 20000;
+        if (base > 2000000) base = 2000000;
+        const int32_t rto = base << (f.tries < 3 ? f.tries : 3);
         return static_cast<int32_t>(now - f.t) >= rto || answered > f.seq + 4;
     };
     while (done < eof_block) {
-        while (next < eof_block && nfly < kWindow) send(next++, 0);
+        while (next < eof_block && nfly < window) send(next++, 0);
         uint32_t from;
         const int r = udp_recv(sock, rx, sizeof rx, &from, nullptr);
         bool late = false;
@@ -241,22 +265,37 @@ int read(uint32_t ip, const Fh &fh, uint32_t off, void *dst, uint32_t n)
                 if (!overdue(fly[i], now)) continue;
                 const Fly f = fly[i];
                 fly[i] = fly[--nfly]; i--;
-                if (f.tries >= 8) { con_printf("nfsc: no READ reply at %u (%d of %d blocks, %d in flight)\n", static_cast<unsigned>(off + f.block * kChunk), done, eof_block, nfly + 1); net_diag(ip); return -1; }
+                if (f.tries >= 8) {
+                    con_printf("nfsc: no READ reply at %u (%d of %d blocks, %d in flight, window %d; %d from elsewhere, %d unmatched)\n",
+                               static_cast<unsigned>(off + f.block * kChunk), done, eof_block, nfly + 1, window, foreign, unknown);
+                    net_diag(ip); return -1;
+                }
                 stat_resent++; resent++;
+                if (window > 2) window /= 2;
+                clean = 0;
                 send(f.block, f.tries + 1);
             }
             if (now - start > 20000000u) return -1;
             if (r < 0) { coop_yield(); continue; }
         }
-        if (r < 8 || from != ip) continue;
+        if (r < 8 || from != ip) { foreign++; continue; }
         int k = -1;
         for (int i = 0; i < nfly; i++) if (fly[i].xid == be32(rx)) { k = i; break; }
-        if (k < 0) continue;                           // an old or resent one's twin
+        if (k < 0) { unknown++; continue; }            // an old or resent one's twin
+        if (++clean >= window && window < kWindow) { window++; clean = 0; }
         const int block = fly[k].block;
         if (fly[k].seq + 1 > answered) answered = fly[k].seq + 1;
+        if (!fly[k].tries) {                          // a clean sample (Karn: never a resent one's)
+            const int32_t rtt = static_cast<int32_t>(tmu_us() - fly[k].t);
+            if (!srtt) { srtt = rtt; rttvar = rtt / 2; }
+            else { const int32_t e = srtt > rtt ? srtt - rtt : rtt - srtt; rttvar += (e - rttvar) / 4; srtt += (rtt - srtt) / 8; }
+        }
         fly[k] = fly[--nfly];
         const int b = body(rx, r);
-        if (b < 0 || b + 4 + 68 + 4 > r || be32(rx + b)) return -1;
+        if (b < 0 || b + 4 + 68 + 4 > r || be32(rx + b)) {
+            con_printf("nfsc: READ at %u refused (status %d)\n", static_cast<unsigned>(off), b < 0 ? -1 : static_cast<int>(be32(rx + b)));
+            return -1;
+        }
         const uint32_t dl = be32(rx + b + 4 + 68), at = static_cast<uint32_t>(block) * kChunk;
         const uint32_t want = n - at < kChunk ? n - at : kChunk, take = dl < want ? dl : want;
         if (static_cast<uint32_t>(r - (b + 76)) < take) return -1;
@@ -268,8 +307,9 @@ int read(uint32_t ip, const Fh &fh, uint32_t off, void *dst, uint32_t n)
         }
     }
     stat_bytes += total;
+    stat_window = window; stat_srtt = srtt;
     const uint32_t took = (tmu_us() - start) / 1000;
-    if (resent && took > 100) {                       // a slow read: say why
+    if (resent && took > 1000) {                      // a slow read: say why
         con_printf("nfsc: %u bytes at %u took %u ms, %d resent\n", static_cast<unsigned>(total), static_cast<unsigned>(off),
                    static_cast<unsigned>(took), resent);
         net_diag(ip);
@@ -278,4 +318,5 @@ int read(uint32_t ip, const Fh &fh, uint32_t off, void *dst, uint32_t n)
 }
 
 void stats(uint32_t &bytes, uint32_t &resent) { bytes = stat_bytes; resent = stat_resent; }
+void window_info(int &window, int &srtt_us) { window = stat_window; srtt_us = stat_srtt; }
 } // namespace nfsc

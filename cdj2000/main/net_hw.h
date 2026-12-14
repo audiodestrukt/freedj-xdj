@@ -15,6 +15,7 @@ void net_poll(void);                    // take received frames; called from eve
 // UDP sockets.  Addresses and ports in network byte order, as in sockaddr_in.
 int  udp_open(void);                    // -1 when all are taken
 int  udp_bind(int s, uint16_t port);    // 0 on success
+int  udp_big(int s);                    // let the socket take datagrams up to 9 KB (IP fragments reassembled); 0 on success
 int  udp_send(int s, uint32_t ip, uint16_t port, const void *data, int len);
 int  udp_recv(int s, void *buf, int max, uint32_t *ip, uint16_t *port);  // -1 when nothing waits
 uint32_t udp_drops(void);             // datagrams dropped on a full socket queue, so far

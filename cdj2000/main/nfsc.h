@@ -21,4 +21,5 @@ bool lookup(uint32_t ip, const char *path, Fh &fh, uint32_t &size);
 int read(uint32_t ip, const Fh &fh, uint32_t off, void *dst, uint32_t n);
 // Bytes read and READs resent, since boot (the console).
 void stats(uint32_t &bytes, uint32_t &resent);
+void window_info(int &window, int &srtt_us);   // the last READs' server: READs in flight, smoothed round trip
 } // namespace nfsc

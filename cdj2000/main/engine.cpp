@@ -16,11 +16,14 @@
 #include "rekordbox.h"
 #include "prolink.h"
 #include "dbserver.h"
+#include "pdb.h"
+#include "nfsc.h"
 #include "dsp.h"
 #include "../dsp/stems/shared.h"   // the DSP render engine's commands
 namespace stems { struct BgRead; }
 stems::BgRead *files_bg_read();   // main/files.cpp
 #include "tmu.h"
+#include "coop.h"
 #include "con.h"
 #include <math.h>
 #include <string.h>
@@ -72,7 +75,9 @@ std::vector<PlEntry> plEntries;
 // 6 a note (nothing to open: "no linked media").
 struct BrowseRow { std::string label, tag; int kind; uint32_t ref; };
 // The tracks of the linked player being browsed (LINK), from its dbserver.
-struct LinkTrack { uint8_t player; uint32_t ip, id; std::string title, key; };
+// From its dbserver, or (a player without one, as FreeDJ's ESP deck) its
+// export.pdb over NFS: then `path` and `anlz` name the files on its media.
+struct LinkTrack { uint8_t player; uint32_t ip, id; std::string title, key, path, anlz; };
 std::vector<LinkTrack> linkList;
 std::vector<BrowseRow> browseRows;
 
@@ -153,12 +158,14 @@ uint8_t loaded_from;     // the linked player the loaded track was read from (LI
 // yields while it waits: the main loop must not service the stream it is
 // opening, nor take another event, until it is done.
 int loading;
+bool linkStreaming;                               // the link worker is inside stream.service() (a link track's read-ahead)
 struct Loading { Loading() { loading++; } ~Loading() { loading--; } };
 
 bool loadPath(const std::string &audio, const std::string &anlz, uint32_t id, const std::string &key,
               const std::vector<rekordbox::Beat> *beats, const std::vector<uint8_t> *preview, int no, uint8_t from = 0)
 {
     Loading busy;
+    while (linkStreaming) coop_yield();          // the link worker is mid read-ahead in the stream we replace
     // A linked player's ID is that player's: no stems of ours go with it.
     struct { const std::string &audio, &anlz, &key; uint32_t id; } t{audio, anlz, key, from ? 0u : id};
     loaded_id = 0;
@@ -211,9 +218,9 @@ bool loadPath(const std::string &audio, const std::string &anlz, uint32_t id, co
     loaded_no = no;
     { int j = 0; for (; j < (int)sizeof loaded_key - 1 && t.key[j]; j++) loaded_key[j] = t.key[j]; loaded_key[j] = 0; }
     generation++;
-    con_printf("deck: loaded %s (%.1f s, %u Hz, %u beats, %u cues)\n", stream.name(), static_cast<double>(stream.seconds()),
+    con_printf("deck: loaded %s (%.1f s, %u Hz, %u beats, %u cues; overview %u, colour %u columns)\n", stream.name(), static_cast<double>(stream.seconds()),
                static_cast<unsigned>(stream.sampleRate()), static_cast<unsigned>(grid.beats.size()),
-               static_cast<unsigned>(grid.cues.size()));
+               static_cast<unsigned>(grid.cues.size()), static_cast<unsigned>(grid.preview.size()), static_cast<unsigned>(grid.color.size()));
     return true;
 }
 
@@ -226,12 +233,37 @@ bool load(int i)
 
 // A linked player's track (LINK): its path, grid and overview from the
 // player's dbserver, the audio over NFS (as freedj-3000 loads one).
+// A linked player's track starts once a few seconds are decoded ahead: the
+// read-ahead runs at the player's pace (FreeDJ's ESP deck, ~2-3x real time),
+// and playing from an empty buffer was silence and glitches for seconds.
+void linkPrefill()
+{
+    const uint32_t t0 = tmu_us();
+    linkStreaming = true;
+    while (stream.ahead() < static_cast<size_t>(4 * rate()) && tmu_us() - t0 < 8000000u) {
+        stream.service();                        // false also while a decode job is out on the DSP: keep at it
+        coop_yield();
+    }
+    linkStreaming = false;
+    con_printf("deck: LINK %.1f s ahead after %u ms\n", static_cast<double>(stream.ahead()) / rate(), static_cast<unsigned>((tmu_us() - t0) / 1000));
+}
+
 bool loadLink(int k)
 {
     if (k < 0 || k >= static_cast<int>(linkList.size())) return false;
     Loading busy;
     const LinkTrack lt = linkList[k];
     const uint32_t t0 = tmu_us();
+    if (!lt.path.empty()) {                          // from its export.pdb: the files themselves, over NFS
+        const std::string at = "/link/" + std::to_string(lt.player);
+        con_printf("deck: LINK player %u track %u: %s%s (export.pdb)\n", lt.player, static_cast<unsigned>(lt.id), at.c_str(), lt.path.c_str());
+        if (!loadPath(at + lt.path, lt.anlz.empty() ? "" : at + lt.anlz, lt.id, lt.key, nullptr, nullptr, k + 1, lt.player)) {
+            con_printf("deck: LINK load failed\n"); return false;
+        }
+        linkPrefill();
+        con_printf("deck: LINK loaded in %u ms\n", static_cast<unsigned>((tmu_us() - t0) / 1000));
+        return true;
+    }
     std::string path;
     if (!dbclient::path(lt.ip, lt.id, path)) { con_printf("deck: player %u has no path for track %u\n", lt.player, static_cast<unsigned>(lt.id)); return false; }
     std::vector<rekordbox::Beat> beats;
@@ -249,6 +281,7 @@ bool loadLink(int k)
     con_printf("deck: LINK player %u track %u: %s (%u beats; asked in %u ms)\n", lt.player, static_cast<unsigned>(lt.id), audio.c_str(),
                static_cast<unsigned>(beats.size()), static_cast<unsigned>((tmu_us() - t0) / 1000));
     if (!loadPath(audio, "", lt.id, lt.key, &beats, &preview, k + 1, lt.player)) { con_printf("deck: LINK load failed\n"); return false; }
+    linkPrefill();
     con_printf("deck: LINK loaded in %u ms\n", static_cast<unsigned>((tmu_us() - t0) / 1000));
     return true;
 }
@@ -260,6 +293,7 @@ int linkSources(prolink::Source *src, int max)
     int n = 0;
     const int k = prolink::sources(all, 8);
     for (int i = 0; i < k && n < max; i++) if (all[i].usb) src[n++] = all[i];
+    std::sort(src, src + n, [](const prolink::Source &a, const prolink::Source &b) { return a.player < b.player; });   // a steady order
     return n;
 }
 
@@ -587,6 +621,88 @@ uint32_t plParent(uint32_t id)
     for (const auto &nd : plTree) if (nd.id == id) return nd.parent;
     return 0;
 }
+// ---- Link work, off the main loop ----------------------------------------
+// A linked player's track list, a load from it and its stream's read-ahead
+// all wait on the network (its dbserver, NFS: hundreds of ms a read from
+// FreeDJ's ESP deck). They run on this task; it yields while it waits, so
+// the main loop (screen, panel, touch, audio commands) never does.
+enum class LinkJob { None, List, Load };
+volatile LinkJob linkJob = LinkJob::None;
+uint8_t linkJobPlayer;
+int linkJobRow;
+void browseRebuild();
+
+void linkList_fetch(uint8_t player)
+{
+    prolink::Source src[8];
+    const int n = linkSources(src, 8);
+    uint32_t ip = 0;
+    for (int i = 0; i < n; i++) if (src[i].player == player) ip = src[i].ip;
+    if (!ip) { con_printf("deck: LINK player %u gone\n", player); return; }
+    const uint32_t t0 = tmu_us();
+    std::vector<LinkTrack> got;
+    std::vector<dbclient::Item> items;
+    const char *how = "dbserver";
+    if (dbclient::tracks(ip, items)) {
+        for (const auto &it : items) got.push_back({player, ip, it.id, it.label, it.key, "", ""});
+    } else {                                      // no dbserver: its export.pdb over NFS, as freedj-3000 falls back
+        const std::string pdbPath = "/link/" + std::to_string(player) + "/PIONEER/rekordbox/export.pdb";
+        const bool ok = pdb::tracks(pdbPath.c_str(), [&](const pdb::Track &t) {
+            if (!t.path || !*t.path) return;
+            const char *title = t.title && *t.title ? t.title : t.path;
+            got.push_back({player, ip, t.id, title, t.key ? t.key : "", t.path, t.anlz ? t.anlz : ""});
+        });
+        if (!ok) got.clear();
+        std::sort(got.begin(), got.end(), [](const LinkTrack &a, const LinkTrack &b) { return strcasecmp(a.title.c_str(), b.title.c_str()) < 0; });
+        how = "export.pdb over NFS";
+    }
+    // Shown only if the list is still waiting on it (not closed or moved on).
+    const bool waiting = d.browsing && !d.browseLink && browseRows.size() == 1 && browseRows[0].label == "Loading...";
+    if (got.empty()) {
+        con_printf("deck: LINK player %u: no track list\n", player);
+        if (waiting) { browseRows.assign(1, BrowseRow{"No track list", "", 6, 0}); d.selected = 0; }
+        return;
+    }
+    linkList.swap(got);
+    con_printf("deck: browse LINK player %u, %d tracks by %s (%u ms)\n", player, static_cast<int>(linkList.size()), how,
+               static_cast<unsigned>((tmu_us() - t0) / 1000));
+    if (waiting) { d.browseLink = player; d.selected = 0; browseRebuild(); }
+}
+
+void linkWorker(void *)
+{
+    for (;;) {
+        const LinkJob job = linkJob;
+        if (job == LinkJob::List) { linkList_fetch(linkJobPlayer); if (linkJob == job) linkJob = LinkJob::None; }
+        else if (job == LinkJob::Load) { const int k = linkJobRow; linkJob = LinkJob::None; loadLink(k); }
+        else if (!loading && d.loaded && loaded_from) {   // the link track's read-ahead
+            linkStreaming = true;
+            stream.service();
+            linkStreaming = false;
+            static uint32_t lastT, lastB, lastR;
+            const uint32_t now = tmu_us();
+            if (now - lastT > 5000000u) {                // how the link keeps up
+                uint32_t b, r;
+                nfsc::stats(b, r);
+                int w, rtt;
+                nfsc::window_info(w, rtt);
+                if (lastT && b != lastB)
+                    con_printf("link: %u KB/s, %u resent, window %d, rtt %d ms, %.1f s ahead\n", static_cast<unsigned>((b - lastB) / ((now - lastT) / 1000)),
+                               static_cast<unsigned>(r - lastR), w, rtt / 1000, static_cast<double>(stream.ahead()) / rate());
+                lastT = now; lastB = b; lastR = r;
+            }
+        }
+        coop_yield();
+    }
+}
+
+void linkPost(LinkJob job, uint8_t player, int row)
+{
+    static bool spawned;
+    if (!spawned) { coop_spawn(linkWorker, nullptr, 32768, "link"); spawned = true; }
+    linkJobPlayer = player; linkJobRow = row; linkJob = job;
+}
+
 void browseRebuild()
 {
     browseRows.clear();
@@ -644,22 +760,15 @@ void browseActivate(int row)
     const BrowseRow r = browseRows[row];
     if (r.kind == 6) return;                          // a note
     if (r.kind == 2) { load(static_cast<int>(r.ref)); d.browsing = false; con_printf("deck: browse load %d %s\n", row + 1, r.label.c_str()); return; }
-    if (r.kind == 5) { d.browsing = false; con_printf("deck: browse load %d %s\n", row + 1, r.label.c_str()); loadLink(static_cast<int>(r.ref)); return; }
-    if (r.kind == 4) {                                // a linked player's media: its tracks, from its dbserver
-        prolink::Source src[8];
-        const int n = linkSources(src, 8);
-        uint32_t ip = 0;
-        for (int i = 0; i < n; i++) if (src[i].player == r.ref) ip = src[i].ip;
-        std::vector<dbclient::Item> items;
-        const uint32_t t0 = tmu_us();
-        if (!ip || !dbclient::tracks(ip, items)) { con_printf("deck: LINK player %u: no track list\n", static_cast<unsigned>(r.ref)); return; }
-        linkList.clear();
-        for (const auto &it : items) linkList.push_back({static_cast<uint8_t>(r.ref), ip, it.id, it.label, it.key});
-        d.browseLink = static_cast<uint8_t>(r.ref);
-        d.selected = 0; browseRebuild();
-        con_printf("deck: browse LINK player %u, %d tracks (%u ms)\n", static_cast<unsigned>(r.ref), static_cast<int>(linkList.size()),
-                   static_cast<unsigned>((tmu_us() - t0) / 1000));
-        con_printf("deck: browse %d rows\n", static_cast<int>(browseRows.size()));
+    if (r.kind == 5) {                                // a linked player's track: loaded by the link worker
+        d.browsing = false; con_printf("deck: browse load %d %s\n", row + 1, r.label.c_str());
+        linkPost(LinkJob::Load, 0, static_cast<int>(r.ref));
+        return;
+    }
+    if (r.kind == 4) {                                // a linked player's media: its tracks, fetched by the link worker
+        linkPost(LinkJob::List, static_cast<uint8_t>(r.ref), 0);
+        browseRows.assign(1, BrowseRow{"Loading...", "", 6, 0});
+        d.selected = 0; d.browseTop = 0;
         return;
     }
     if (r.kind == 0) { d.browseNode = r.ref; d.browseTree = true; con_printf("deck: browse folder %s\n", r.label.c_str()); }
@@ -1076,7 +1185,7 @@ void service()
         if (took > stemMaxUs) stemMaxUs = took;
         stemMade += stems.made - e0;
         const int64_t m0 = tmu_us64();
-        const bool a = urgent && b ? true : stream.service();
+        const bool a = urgent && b ? true : loaded_from ? false : stream.service();   // a link track: the link worker's
         mp3Us += tmu_us64() - m0;
         if (!a && !b) break;
     }

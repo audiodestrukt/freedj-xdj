@@ -12,6 +12,7 @@
 #include <string.h>
 #include "tmu.h"
 #include "con.h"
+#include <stdlib.h>
 
 namespace {
 // ── E-DMAC + EtherC ──
@@ -98,7 +99,11 @@ uint16_t csum(const uint8_t *p, int n, uint32_t sum = 0)
 // client a timeout.
 constexpr int kSockets = 8, kQueue = 40, kDgram = 1200, kMaxUdp = 33 * 1024;
 struct Dgram { uint32_t ip; uint32_t t_us; uint16_t port; uint16_t len; uint8_t data[kDgram]; };
-struct Sock { bool open; uint16_t port; Dgram q[kQueue]; int head, count; };
+// A socket that asks (udp_big) also takes datagrams up to kBig: an NFS
+// READ's 8 KB reply, reassembled from its IP fragments.
+constexpr int kBig = 9 * 1024, kBigQueue = 16;
+struct BigDgram { uint32_t ip; uint32_t t_us; uint16_t port; uint16_t len; uint8_t data[kBig]; };
+struct Sock { bool open; uint16_t port; Dgram q[kQueue]; int head, count; BigDgram *bq; int bhead, bcount; };
 Sock socks[kSockets];
 uint32_t udp_dropped;                               // datagrams a full queue turned away
 uint16_t next_ephemeral = 0xC000;
@@ -110,6 +115,14 @@ void udp_in(const uint8_t *ip, const uint8_t *u, int ulen)
     if (n < 0 || n + 8 > ulen) return;
     for (auto &s : socks) {
         if (!s.open || s.port != __builtin_bswap16(dport)) continue;
+        if (n > kDgram && s.bq) {                       // a big one, to a socket that takes them
+            if (s.bcount == kBigQueue || n > kBig) { udp_dropped++; return; }
+            BigDgram &b = s.bq[(s.bhead + s.bcount) % kBigQueue];
+            b.ip = ld32(ip + 12); b.t_us = tmu_us(); memcpy(&b.port, u, 2);
+            b.len = static_cast<uint16_t>(n); memcpy(b.data, u + 8, n);
+            s.bcount++;
+            return;
+        }
         if (s.count == kQueue) { udp_dropped++; return; }  // full: drop, as a socket would
         Dgram &d = s.q[(s.head + s.count) % kQueue];
         d.ip = ld32(ip + 12);
@@ -504,6 +517,38 @@ void dhcp_tick()
     }
 }
 
+// IP reassembly (RFC 791), for the UDP datagrams a big-datagram socket
+// takes: a few at a time, each up to kBig, given up after a second.
+struct Frag { bool used; uint32_t src, t_us; uint16_t id; uint8_t hdr[20]; uint8_t data[kBig + 8]; int got, total; };
+Frag frags[4];
+uint32_t frag_lost;                                     // datagrams whose fragments never all came
+
+void frag_in(const uint8_t *ip, int ihl, int tot)
+{
+    const uint16_t fo = be16(ip + 6);
+    const int off = (fo & 0x1FFF) * 8, n = tot - ihl;
+    const bool more = fo & 0x2000;
+    const uint32_t src = ld32(ip + 12), now = tmu_us();
+    const uint16_t id = be16(ip + 4);
+    if (ip[9] != 17 || n <= 0 || off + n > kBig + 8) return;
+    Frag *fr = nullptr;
+    for (auto &x : frags) if (x.used && x.src == src && x.id == id) fr = &x;
+    if (!fr) {
+        for (auto &x : frags) if (x.used && now - x.t_us > 1000000u) { x.used = false; frag_lost++; }   // stale
+        for (auto &x : frags) if (!x.used) { fr = &x; break; }
+        if (!fr) { Frag *old = &frags[0]; for (auto &x : frags) if (static_cast<int32_t>(x.t_us - old->t_us) < 0) old = &x; fr = old; frag_lost++; }
+        fr->used = true; fr->src = src; fr->id = id; fr->t_us = now; fr->got = 0; fr->total = -1;
+    }
+    if (off == 0) memcpy(fr->hdr, ip, 20);
+    memcpy(fr->data + off, ip + ihl, n);
+    fr->got += n;                                       // fragments don't overlap (a resent one is a new id)
+    if (!more) fr->total = off + n;
+    if (fr->total < 0 || fr->got < fr->total) return;
+    fr->used = false;
+    if (fr->got != fr->total) return;
+    udp_in(fr->hdr, fr->data, fr->total);
+}
+
 void frame_in(const uint8_t *f, int len)
 {
     if (len < 14) return;
@@ -517,7 +562,8 @@ void frame_in(const uint8_t *f, int len)
     if (type != 0x0800 || len < 34) return;
     const uint8_t *ip = f + 14;
     const int ihl = (ip[0] & 15) * 4, tot = be16(ip + 2);
-    if ((ip[0] >> 4) != 4 || tot > len - 14 || (be16(ip + 6) & 0x3FFF)) return;   // no fragments
+    if ((ip[0] >> 4) != 4 || tot > len - 14) return;
+    if (be16(ip + 6) & 0x3FFF) { if (ld32(ip + 16) == our_ip) frag_in(ip, ihl, tot); return; }   // a fragment
     arp_learn(ld32(ip + 12), f + 6);
     if (ip[9] == 17 && tot - ihl >= 8 && be16(ip + ihl + 2) == 68 && be16(ip + ihl) == 67) {   // DHCP, server to client
         dhcp_in(ip + ihl + 8, tot - ihl - 8);
@@ -600,7 +646,10 @@ extern "C" void net_poll(void)
 
 extern "C" int udp_open(void)
 {
-    for (int i = 0; i < kSockets; i++) if (!socks[i].open) { socks[i] = Sock{}; socks[i].open = true; return i; }
+    for (int i = 0; i < kSockets; i++) if (!socks[i].open) {
+        BigDgram *keep = socks[i].bq;                   // a big queue stays with the slot (no free on the deck)
+        socks[i] = Sock{}; socks[i].open = true; socks[i].bq = keep; return i;
+    }
     return -1;
 }
 
@@ -658,10 +707,29 @@ extern "C" int udp_send(int s, uint32_t dst, uint16_t port, const void *data, in
     return len;
 }
 
+extern "C" int udp_big(int s)
+{
+    if (s < 0 || s >= kSockets) return -1;
+    if (!socks[s].bq) socks[s].bq = static_cast<BigDgram *>(malloc(sizeof(BigDgram) * kBigQueue));
+    socks[s].bhead = socks[s].bcount = 0;
+    return socks[s].bq ? 0 : -1;
+}
+
 extern "C" int udp_recv(int s, void *buf, int max, uint32_t *ip, uint16_t *port)
 {
-    if (s < 0 || s >= kSockets || !socks[s].count) return -1;
+    if (s < 0 || s >= kSockets) return -1;
     Sock &k = socks[s];
+    if (k.bcount) {                                     // a big one waiting: it first (order doesn't matter to its user)
+        BigDgram &b = k.bq[k.bhead];
+        const int n = b.len < max ? b.len : max;
+        memcpy(buf, b.data, n);
+        if (ip) *ip = b.ip;
+        if (port) *port = b.port;
+        k.bhead = (k.bhead + 1) % kBigQueue;
+        k.bcount--;
+        return n;
+    }
+    if (!k.count) return -1;
     Dgram &d = k.q[k.head];
     const int n = d.len < max ? d.len : max;
     memcpy(buf, d.data, n);
