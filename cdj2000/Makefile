@@ -152,7 +152,7 @@ ifneq ($(B),build)
 $(B)/font.h: tools/font.py Makefile | $(B)
 	python3 tools/font.py $@ 1.7 xdj
 endif
-.PHONY: test-hid FORCE
+.PHONY: test-dsp-layout test-hid FORCE
 FORCE:
 # Rebuild deck_draw.o whenever SQ flips (the two variants share one object path).
 $(B)/sq.stamp: FORCE | $(B)
@@ -227,6 +227,11 @@ test-stemstream:
 	    tools/test_stemstream.cpp ../p4/deck/main/stemstream.cpp ../p4/deck/main/stems.cpp ../p4/deck/main/stream.cpp \
 	    build/lossless_flac_host.o build/mp3_host.o build/mpeg_pow43_host.o -o build/test_stemstream && build/test_stemstream $(STEMS_STICK)
 
+# The C6747's SDRAM map against each XDJ's real SDRAM (the XDJ-700 has 32 MB,
+# the MK2 64 MB; the emulator gives both 64), and each image's DSP program.
+test-dsp-layout:
+	$(MAKE) BOARD=xdj1000mk2 SQ=$(SQ) && $(MAKE) BOARD=xdj700 SQ=$(SQ) && python3 tools/test_dsp_layout.py
+
 test-hid:
 	mkdir -p build && g++ -std=c++17 -O1 -Wall -Wextra -Imain -I../src tools/test_hid.cpp main/hid.cpp ../src/deck_event.cpp -o build/test_hid && build/test_hid
 
@@ -255,7 +260,7 @@ test: $(B)/main.bin build/gui.flash test-hid
 	python3 tools/test_nfs_freedj.py $(B)/main.bin
 	python3 tools/test_dbserver.py $(B)/main.bin
 else
-test: $(B)/main.bin test-hid
+test: $(B)/main.bin test-hid test-dsp-layout
 	BOARD=$(BOARD) python3 tools/test_panel.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_audio.py $(B)/main.bin
 	BOARD=$(BOARD) TRACK_FORMAT=flac16 python3 tools/test_audio.py $(B)/main.bin

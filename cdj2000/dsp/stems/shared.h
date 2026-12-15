@@ -133,11 +133,24 @@ struct dspx_cmd {
 #if defined(BOARD_XDJ700) || defined(DSPX_SDRAM_32MB)
 #define DSPX_TRACK      0xC0C00000u
 #define DSPX_TFRAMES    (1u << 21)                      /* 8 MB: 47 s at 44.1 kHz */
+#define DSPX_SDRAM_END  0xC2000000u                     /* 32 MB from 0xC0000000 */
 #else
 #define DSPX_TRACK      0xC2000000u
 #define DSPX_TFRAMES    (1u << 23)                      /* 32 MB: 190 s at 44.1 kHz */
+#define DSPX_SDRAM_END  0xC4000000u                     /* 64 MB (the XDJ-1000MK2) */
 #endif
 #define DSPX_TWINDOW    (DSPX_TFRAMES * 4u)             /* bytes: engine.cpp's decode window, which the ring holds */
+/* Past DSPX_SDRAM_END an address wraps round onto the program (tools/
+   test_dsp_layout.py checks the whole map; these, every build). */
+#ifdef __cplusplus
+#define DSPX_ASSERT static_assert
+#else
+#define DSPX_ASSERT _Static_assert
+#endif
+DSPX_ASSERT(DSPX_TRACK + DSPX_TWINDOW <= DSPX_SDRAM_END, "the track ring ends inside the DSP's SDRAM");
+DSPX_ASSERT(DSPX_RING_AT(DSPX_RINGS - 1) + DSPX_RFRAMES * 4u <= DSPX_SDRAM_END, "the stems' rings end inside the DSP's SDRAM");
+DSPX_ASSERT(DSPX_TRACK + DSPX_TWINDOW <= DSPX_RING_AT(1) || DSPX_TRACK >= DSPX_RING_AT(DSPX_RINGS - 1) + DSPX_RFRAMES * 4u,
+            "the track ring clear of the stems' rings");
 
 /* Where a sample sits in the 32-bit word McASP1 sends (DSPX_RING): the top
    16 bits, left justified, on both decks. Stock 1.15 on the XDJ-700 fills

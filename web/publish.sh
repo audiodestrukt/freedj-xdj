@@ -7,6 +7,8 @@
 # fw/<board>/.  The takeover payload is board-agnostic, so every deck gets
 # the same copy; the fast loader is not (its scratch-gap addresses and USB
 # controller differ), so each deck gets its own build as fw/.../fastload.bin.
+# The XDJ-700 also gets the payloads of the page's read-only diagnostics
+# (dspregs.bin for ?dsp, peek.bin for ?panel), linked at its scratch gap.
 #
 #   web/publish.sh          # build, copy, commit; then git push
 # PUBLISH_TRAILER, if set, is added to the commit message (attribution lines).
@@ -16,7 +18,7 @@ cd "$ROOT"
 if [ -n "$(git status --porcelain -- cdj2000 p4 src host)" ]; then
     echo "uncommitted changes under cdj2000/ p4/ src/ host/: publish a committed build" >&2; exit 1
 fi
-make -s -C host/payloads fastload.bin fastload_xdj700.bin takeover.bin
+make -s -C host/payloads fastload.bin fastload_xdj700.bin takeover.bin dspregs_xdj700.bin peek_xdj700.bin
 
 # emit <board> <fw-dir> <stock-version> <fast-loader>: build SQ=1 and write the dir + manifest.
 emit() {
@@ -39,6 +41,9 @@ PY
 
 emit xdj1000mk2 fw        1.45 fastload.bin
 emit xdj700     fw/xdj700 1.15 fastload_xdj700.bin
+# The XDJ-700's read-only diagnostics (?dsp, ?panel): built for its scratch gap.
+cp host/payloads/dspregs_xdj700.bin web/installer/fw/xdj700/dspregs.bin
+cp host/payloads/peek_xdj700.bin web/installer/fw/xdj700/peek.bin
 
 git add web/installer/fw
 git commit -q -m "web installer: firmware from $(git rev-parse --short HEAD)" ${PUBLISH_TRAILER:+-m "$PUBLISH_TRAILER"} -- web/installer/fw
