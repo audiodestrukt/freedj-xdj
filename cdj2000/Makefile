@@ -239,7 +239,11 @@ emu: $(B)/main.bin build/gui.flash
 	tools/run_emu.sh $(B)/main.bin
 
 # The CDJ-2000 runs every test; the XDJ-1000MK2 all but the Blackfin's splash
-# (it has no display processor: the main board draws its screen).
+# (it has no display processor: the main board draws its screen).  The XDJs
+# also play a long track (test_longplay: the XDJ-700 froze 6 s in when its
+# track ring ran past its 32 MB, issue #6) and stall their DSP on purpose
+# (test_dsp_watchdog); both need a cdj-nxs2-qemu that gives the xdj700 machine
+# its own 32 MB and has CDJ_C6747_STALL_MS.
 ifeq ($(BOARD),cdj2000)
 test: $(B)/main.bin build/gui.flash test-hid
 	python3 tools/test_splash.py $(B)/main.bin
@@ -265,6 +269,8 @@ test: $(B)/main.bin test-hid test-dsp-layout
 	BOARD=$(BOARD) python3 tools/test_audio.py $(B)/main.bin
 	BOARD=$(BOARD) TRACK_FORMAT=flac16 python3 tools/test_audio.py $(B)/main.bin
 	BOARD=$(BOARD) TRACK_FORMAT=flac24 python3 tools/test_audio.py $(B)/main.bin
+	BOARD=$(BOARD) python3 tools/test_longplay.py $(B)/main.bin
+	BOARD=$(BOARD) python3 tools/test_dsp_watchdog.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_link.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_usb.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_deck_link.py $(B)/main.bin
