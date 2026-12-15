@@ -6,6 +6,8 @@
 
 namespace cdj {
 
+uint8_t force_val[kPayload], force_mask[kPayload];
+
 namespace {
 constexpr uint32_t kBase = 0xFFE20000u;
 inline volatile uint16_t &r16(uint32_t o) { return *reinterpret_cast<volatile uint16_t *>(kBase + o); }
@@ -79,8 +81,10 @@ bool panel_ready()
     return !(pkdr() & 1) || tmu_us() - last_end > 5000;
 }
 
-bool panel_exchange(const Frame &lamps, Frame &report)
+bool panel_exchange(const Frame &want, Frame &report)
 {
+    Frame lamps = want;
+    for (int i = 0; i < kPayload; i++) lamps.b[i] = static_cast<uint8_t>((lamps.b[i] & ~force_mask[i]) | (force_val[i] & force_mask[i]));
     uint8_t tx[kFrame], rx[kFrame];
     for (int i = 0; i < kPayload; i++) tx[i] = lamps.b[i];
     tx[kPayload] = checksum(tx);
@@ -118,8 +122,10 @@ bool panel_exchange(const Frame &lamps, Frame &report)
 #else
 bool panel_ready() { return true; }
 
-bool panel_exchange(const Frame &lamps, Frame &report)
+bool panel_exchange(const Frame &want, Frame &report)
 {
+    Frame lamps = want;
+    for (int i = 0; i < kPayload; i++) lamps.b[i] = static_cast<uint8_t>((lamps.b[i] & ~force_mask[i]) | (force_val[i] & force_mask[i]));
 #if BOARD_SH7724
     struct Busy {                               // PK0 low for the frame, high after, however it ends
         Busy() { pkdr() = static_cast<uint8_t>(pkdr() & ~1); }

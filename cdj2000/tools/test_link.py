@@ -28,7 +28,7 @@ def dsp_idle_env(root=".", board=None):
     for this board's DSP (the CDJ-2000's C6727, the XDJ-1000MK2's C6747):
     without it the interpreted DSP falls behind real time and the deck with it."""
     board = board or BOARD
-    name, var = ("dsp_c6747.idle", "CDJ_C6747_IDLE") if board in ("xdj1000mk2", "xdj700") else ("dsp.idle", "CDJ_C6727_IDLE")
+    name, var = ("dsp_c6747" + ("_xdj700" if board == "xdj700" else "") + ".idle", "CDJ_C6747_IDLE") if board in ("xdj1000mk2", "xdj700") else ("dsp.idle", "CDJ_C6727_IDLE")
     return {var: open(os.path.join(root, "build", name)).read().strip() + ":0:0xffffffff:4"}
 PEER_MAC, PEER_IP = bytes.fromhex("020000000002"), bytes([169, 254, 0, 2])
 MAGIC = b"Qspt1WmJOL"

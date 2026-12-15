@@ -577,6 +577,151 @@ window.addEventListener('DOMContentLoaded', async () => {
         } else log('probe done: nothing was written to the deck.', 'good');
         return;
       }
+      if (new URLSearchParams(location.search).has('panel')) {
+        // ?panel (stock 1.15 only): the frame stock sends the front panel. The
+        // peek payload (host/payloads/peek.c) reads both DMA controllers with
+        // 32-bit reads; the channel that moves bytes to or from SCIF2 (the
+        // panel link) names stock's buffers, which are then read as memory.
+        // Read-only; the scratch gap and GD are restored.
+        const cfg = picked || Object.values(DECKS).find(c => c.stockVersion === v);
+        if (v === 'FREEDJ' || !cfg || cfg.title !== 'XDJ-700') throw new Error('?panel is for stock 1.15 on the XDJ-700');
+        const chans = [0x20, 0x30, 0x40, 0x50, 0x70, 0x80], ctrls = [['DMAC0', 0xfe008000], ['DMAC1', 0xfdc08000]];
+        const addrs = [];
+        for (const [, b] of ctrls) for (const c of chans) for (let k = 0; k < 4; k++) addrs.push(b + c + 4 * k);
+        const code = padded(await fetchBin(`${cfg.fwdir}/peek.bin`));
+        const base = cfg.params, n = addrs.length;
+        const gap = await d.read(unc(cfg.gapLo), cfg.gapHi - cfg.gapLo);
+        let words;
+        try {
+          await d.writeBytes(unc(cfg.code), code);
+          await d.writeLong(unc(base), n);
+          for (let i = 0; i < n; i++) await d.writeLong(unc(base + 0x200 + 4 * i), addrs[i]);
+          await d.writeLong(unc(base + 0x500), 0);
+          const back = await d.read(unc(cfg.code), code.length);
+          if (back.some((x, i) => x !== code[i])) throw new Error('peek: code readback mismatch; nothing run');
+          if (await d.readLong(unc(cfg.gdSlot)) !== cfg.gdOriginal) throw new Error('GD slot is not what stock 1.15 has: nothing run');
+          await d.writeLong(unc(cfg.gdSlot), unc(cfg.code));
+          await d.drain();
+          await d.send('GD');
+          await d.drain(300);
+          await d.writeLong(unc(cfg.gdSlot), cfg.gdOriginal);
+          if ((await d.readLong(unc(base + 0x500))) !== 0x52505344) throw new Error('peek did not report back');
+          const raw = await d.read(unc(base + 0x380), 4 * n), dv = new DataView(raw.buffer);
+          words = addrs.map((_, i) => dv.getUint32(4 * i, true));
+        } finally {
+          try {
+            await d.writeLong(unc(cfg.gdSlot), cfg.gdOriginal);
+            await d.blastWrite(unc(cfg.gapLo), gap);
+            if (await d.readLong(unc(cfg.gdSlot)) !== cfg.gdOriginal) log('GD restore failed: power-cycle the deck', 'bad');
+          } catch (e) { log(`restoring GD and the scratch area failed (${e.message}): power-cycle the deck`, 'bad'); }
+        }
+        const out = [], bufs = [];
+        let i = 0;
+        for (const [cn] of ctrls) for (const c of chans) {
+          const [sar, dar, tcr, chcr] = words.slice(i, i + 4); i += 4;
+          const scif2 = a => ((a & 0x1fff0000) >>> 0) === 0x1fe20000;
+          out.push(`${cn} ch@${c.toString(16)}  SAR ${hex(sar, 8)} DAR ${hex(dar, 8)} TCR ${hex(tcr, 8)} CHCR ${hex(chcr, 8)}${scif2(sar) || scif2(dar) ? '  <- SCIF2' : ''}`);
+          if (scif2(dar) && !scif2(sar)) bufs.push(['to panel', sar]);
+          if (scif2(sar) && !scif2(dar)) bufs.push(['from panel', dar]);
+        }
+        for (const [what, a] of bufs) {
+          const start = ((a & ~0x1f) - 0x40) >>> 0;
+          for (let r = 0; r < 3; r++) {
+            const b = await d.read(unc(start), 0xa0);
+            out.push(`${what}, read ${r + 1}, from ${hex(start, 8)}:`);
+            for (let o = 0; o < b.length; o += 32)
+              out.push('  ' + hex(start + o, 8) + '  ' + Array.from(b.slice(o, o + 32), x => x.toString(16).padStart(2, '0')).join(' '));
+          }
+        }
+        if (!bufs.length) out.push('no DMA channel is on SCIF2 right now');
+        log(`--- panel (${v}) ---\n${out.join('\n')}\n--- end ---`);
+        log('panel read; the scratch area and GD are back as they were.', 'good');
+        return;
+      }
+      if (new URLSearchParams(location.search).has('dsp')) {
+        // ?dsp: the C6747's audio set-up, to compare stock's (playing) with
+        // FreeDJ's. Under FreeDJ, its shell's DR. Under stock, whose shell
+        // reads only bytes (which the host port's data register does not
+        // answer), the dspregs payload (host/payloads/dspregs.c) goes in the
+        // scratch gap and runs through GD: interrupts masked, HPIA put back as
+        // stock had it. The gap and the GD slot are restored afterwards.
+        const regs = [];
+        const m1 = 0x01d04000, m2 = 0x01d08000;
+        for (const [n, o] of [['PFUNC', 0x10], ['PDIR', 0x14], ['PDOUT', 0x18], ['GBLCTL', 0x44], ['AMUTE', 0x48], ['XMASK', 0xa4], ['XFMT', 0xa8],
+                              ['AFSXCTL', 0xac], ['ACLKXCTL', 0xb0], ['AHCLKXCTL', 0xb4], ['XTDM', 0xb8], ['XINTCTL', 0xbc], ['XSTAT', 0xc0],
+                              ['XCLKCHK', 0xc8], ['XEVTCTL', 0xcc], ['SRCTL0', 0x180], ['SRCTL1', 0x184], ['SRCTL2', 0x188], ['SRCTL3', 0x18c], ['SRCTL4', 0x190]])
+          regs.push([`McASP1 ${n}`, m1 + o]);
+        for (const [n, o] of [['PFUNC', 0x10], ['PDIR', 0x14], ['PDOUT', 0x18], ['GBLCTL', 0x44], ['XFMT', 0xa8], ['AFSXCTL', 0xac], ['AHCLKXCTL', 0xb4], ['SRCTL3', 0x18c]])
+          regs.push([`McASP2 ${n}`, m2 + o]);
+        for (let i = 0; i < 20; i++) regs.push([`PINMUX${i}`, 0x01c14120 + 4 * i]);
+        for (let i = 0; i < 5; i++) regs.push([`CFGCHIP${i}`, 0x01c1417c + 4 * i]);
+        for (const [n, a] of [['GPIO DIR01', 0x01e26010], ['GPIO OUT01', 0x01e26014], ['GPIO DIR23', 0x01e26038], ['GPIO OUT23', 0x01e2603c],
+                              ['GPIO DIR45', 0x01e26060], ['GPIO OUT45', 0x01e26064], ['GPIO DIR67', 0x01e26088], ['GPIO OUT67', 0x01e2608c],
+                              ['SPI1 GCR1', 0x01e12004], ['SPI1 PC0', 0x01e12014], ['SPI1 FMT0', 0x01e12050], ['SPI1 DEF', 0x01e1204c],
+                              ['I2C0 PFUNC', 0x01c22048], ['I2C0 PDIR', 0x01c2204c], ['I2C0 PDOUT', 0x01c22054],
+                              ['PSC1 MDSTAT McASP1', 0x01e27820], ['PSC1 MDSTAT McASP2', 0x01e27824], ['PSC1 MDSTAT SPI1', 0x01e27828],
+                              ['PLLC0 PLLCTL', 0x01c11100], ['PLLC0 CKEN', 0x01c11148], ['PLLC0 OCSEL', 0x01c11104],
+                              ['EDMA EER', 0x01c01020], ['EDMA IER', 0x01c01050], ['EDMA IPR', 0x01c01068],
+                              ['DAC copy 11|10', 0x1182e988], ['DAC copy 13|12', 0x1182e98c], ['DAC copy 15|14', 0x1182e990], ['DAC copy 17|16', 0x1182e994]])
+          regs.push([n, a]);
+        let words;
+        if (v === 'FREEDJ') {
+          words = [];
+          for (const [, a] of regs) words.push(parseInt((await d.exchange(`${a.toString(16)}DR`)).trim(), 16) >>> 0);
+        } else {
+          const cfg = picked || Object.values(DECKS).find(c => c.stockVersion === v);
+          if (!cfg || cfg.title !== 'XDJ-700') throw new Error('?dsp under stock is built for the XDJ-700 (stock 1.15) only');
+          const code = padded(await fetchBin(`${cfg.fwdir}/dspregs.bin`));
+          const base = cfg.params, n = regs.length;
+          if (n > 96 || code.length > 0x100) throw new Error('dspregs: too many registers or too big');
+          const gap = await d.read(unc(cfg.gapLo), cfg.gapHi - cfg.gapLo);
+          try {
+            await d.writeBytes(unc(cfg.code), code);
+            await d.writeLong(unc(base), n);
+            for (let i = 0; i < n; i++) await d.writeLong(unc(base + 0x200 + 4 * i), regs[i][1]);
+            await d.writeLong(unc(base + 0x500), 0);
+            const back = await d.read(unc(cfg.code), code.length);
+            if (back.some((x, i) => x !== code[i])) throw new Error('dspregs: code readback mismatch; nothing run');
+            if (await d.readLong(unc(cfg.gdSlot)) !== cfg.gdOriginal) throw new Error('GD slot is not what stock 1.15 has: nothing run');
+            await d.writeLong(unc(cfg.gdSlot), unc(cfg.code));
+            await d.drain();
+            await d.send('GD');
+            await d.drain(300);
+            await d.writeLong(unc(cfg.gdSlot), cfg.gdOriginal);
+            if ((await d.readLong(unc(base + 0x500))) !== 0x52505344) throw new Error('dspregs did not report back');
+            const raw = await d.read(unc(base + 0x380), 4 * n), dv = new DataView(raw.buffer);
+            words = regs.map((_, i) => dv.getUint32(4 * i, true));
+          } finally {
+            try {
+              await d.writeLong(unc(cfg.gdSlot), cfg.gdOriginal);
+              await d.blastWrite(unc(cfg.gapLo), gap);
+              if (await d.readLong(unc(cfg.gdSlot)) !== cfg.gdOriginal) log('GD restore failed: power-cycle the deck', 'bad');
+            } catch (e) { log(`restoring GD and the scratch area failed (${e.message}): power-cycle the deck`, 'bad'); }
+          }
+        }
+        const out = regs.map(([n, a], i) => `${n.padEnd(20)} ${a.toString(16).padStart(8, '0')}  ${hex(words[i], 8)}`);
+        log(`--- DSP registers (${v}) ---\n${out.join('\n')}\n--- end ---`);
+        log('DSP registers read; the scratch area and GD are back as they were.', 'good');
+        return;
+      }
+      if (new URLSearchParams(location.search).has('ports')) {
+        // ?ports: the SH7724's GPIO as stock drives it, read-only through
+        // stock's shell (BR): each port's control register (2 bits a pin: 0 a
+        // function, 1 output, 2 input, 3 input with pull-up) and its data.
+        // Run it playing and paused: a pin that differs is an audio mute.
+        if (v === 'FREEDJ') throw new Error('?ports reads stock firmware: power-cycle the deck first (FreeDJ has its own console)');
+        const names = 'ABCDEFGHJKLMNQRSTUVWXYZ', rows = [];
+        for (let i = 0; i < names.length; i++) {
+          const cr = i < 16 ? 0xa4050100 + 2 * i : 0xa4050140 + 2 * (i - 16), drA = cr + 0x20;
+          const cb = await d.read(cr, 2), c = cb[0] | cb[1] << 8, dv = (await d.read(drA, 1))[0];
+          const pins = [];
+          for (let p = 7; p >= 0; p--) { const m = (c >> (2 * p)) & 3; pins.push(m === 1 ? (dv >> p & 1 ? 'H' : 'L') : m === 0 ? '.' : (dv >> p & 1 ? 'i' : 'o')); }
+          rows.push(`P${names[i]} ${drA.toString(16)} CR ${c.toString(16).padStart(4, '0')} DR ${dv.toString(16).padStart(2, '0')}  pins 7..0 ${pins.join('')}`);
+        }
+        log(`--- stock ports (${v}) ---\n${rows.join('\n')}\n(H/L an output driven high/low, i/o an input reading 1/0, . a function)\n--- end ---`);
+        log('ports read: nothing was written to the deck.', 'good');
+        return;
+      }
       if (new URLSearchParams(location.search).has('memtest')) {
         if (v === 'FREEDJ') throw new Error('the memory test needs stock firmware: power-cycle the deck first');
         const cfg = picked || Object.values(DECKS).find(c => c.stockVersion === v);

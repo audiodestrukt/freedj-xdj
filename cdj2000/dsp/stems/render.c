@@ -1,6 +1,6 @@
 /* The audio engine's render (docs/xdj-dsp-engine.md): the main board's
  * render commands, a 256-frame block each, into the PCM ring the DAC is fed
- * from (DSPX_RING, words of a sample << 16, two a frame). The same
+ * from (DSPX_RING, words of a sample at DSPX_DAC_SHIFT, two a frame). The same
  * arithmetic as cdj2000/main/engine.cpp's renderPitched, renderScratch and
  * renderKeylock had on the SH-4, reading the track and stem rings here. */
 #include <stdint.h>
@@ -209,7 +209,7 @@ void render_poll(void)
         }
         volatile uint32_t *ring = (volatile uint32_t *)DSPX_RING;
         uint32_t i, ww = w;
-        for (i = 0; i < 2 * DSPX_BLOCK; i++) { ring[ww] = (uint32_t)(uint16_t)blk[i] << 16; ww = (ww + 1) & 8191u; }
+        for (i = 0; i < 2 * DSPX_BLOCK; i++) { ring[ww] = DSPX_DAC_WORD(blk[i]); ww = (ww + 1) & 8191u; }
         ctl[1] = ww;
         cmd_r++;
         eout->cmd_r = cmd_r;

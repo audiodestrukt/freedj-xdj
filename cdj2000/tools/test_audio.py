@@ -28,9 +28,10 @@ from test_link import QEMU, MACHINE, IMAGE, BOARD
 # (address and data registers), so its DSP RAM is read from the emulator's
 # dump at exit (CDJ_HPI_DUMP), with the deck playing.
 XDJ = BOARD in ("xdj1000mk2", "xdj700")
-IDLE_FILE, IDLE_ENV = ("build/dsp_c6747.idle", "CDJ_C6747_IDLE") if XDJ else ("build/dsp.idle", "CDJ_C6727_IDLE")
+IDLE_FILE, IDLE_ENV = ("build/dsp_c6747" + ("_xdj700" if BOARD == "xdj700" else "") + ".idle", "CDJ_C6747_IDLE") if XDJ else ("build/dsp.idle", "CDJ_C6727_IDLE")
 PP_DSP, L2_BASE = 0x11821000, 0x11800000   # dsp/stems/shared.h DSPX_PP
 HALF = 512 if XDJ else 16                     # frames a ping-pong half (DSPX_HALF)
+SHIFT = 16                                    # where a sample sits in a DAC word (DSPX_DAC_SHIFT)
 
 FORMAT = os.environ.get("TRACK_FORMAT", "wav")
 assert FORMAT in ("wav", "flac16", "flac24"), FORMAT
@@ -146,12 +147,14 @@ def main(image):
         lookup = {f: i for i, f in enumerate(frames)}
         assert len(lookup) == len(frames), "frames not distinct"
         def buffer_check(w, now_ms):
-            # The ping-pong buffer: 2 halves of HALF frames, words (sample << 16), left then right.
+            # The ping-pong buffer: 2 halves of HALF frames, words (sample << SHIFT), left then right;
+            # no bits outside the sample's.
             ok, where = True, []
             for half in (0, 1):
                 hw = w[2 * HALF * half:2 * HALF * (half + 1)]
-                got = [((hw[2 * k] >> 16) - ((hw[2 * k] >> 31) << 16), (hw[2 * k + 1] >> 16) - ((hw[2 * k + 1] >> 31) << 16)) for k in range(HALF)]
-                lo = [v & 0xFFFF for v in hw]
+                s16 = lambda v: ((v >> SHIFT) & 0xFFFF) - (((v >> SHIFT) & 0x8000) << 1)
+                got = [(s16(hw[2 * k]), s16(hw[2 * k + 1])) for k in range(HALF)]
+                lo = [v & ~(0xFFFF << SHIFT) & 0xFFFFFFFF for v in hw]
                 i0 = lookup.get(got[0])
                 ok &= i0 is not None and got == frames[i0:i0 + HALF] and not any(lo)
                 where.append(i0)

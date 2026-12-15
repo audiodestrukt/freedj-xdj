@@ -96,31 +96,39 @@ build/dsp.bin: dsp/audio.s | build
 C6XGCC_IMG ?= freedj-c6x-gcc
 C6XGCC  := docker run --rm -u $(shell id -u):$(shell id -g) -v $(abspath ..):/w -w /w/cdj2000 $(C6XGCC_IMG)
 C6XCF   := -march=c674x -mlittle-endian -O3 -std=c11 -ffreestanding -msdata=none -I../p4/deck/main/third_party/lossless-decoders/include -Idsp/stems
-build/dsp_stems.bin: dsp/stems/main.c dsp/stems/render.c dsp/stems/wsola.c dsp/stems/wsola_glue.h dsp/stems/track.c \
+build/dsp_stems_xdj700.bin: STEMS_DEF := -DDSPX_SDRAM_32MB
+build/dsp_stems_xdj700.bin: STEMS_IDLE := build/dsp_c6747_xdj700.idle
+build/dsp_stems.bin: STEMS_IDLE := build/dsp_c6747.idle
+build/dsp_stems.bin build/dsp_stems_xdj700.bin: dsp/stems/main.c dsp/stems/render.c dsp/stems/wsola.c dsp/stems/wsola_glue.h dsp/stems/track.c \
                      ../p4/deck/main/third_party/mpeg-decoders/src/mp3.c ../p4/deck/main/third_party/mpeg-decoders/src/mpeg_pow43.c \
                      dsp/stems/start.s dsp/stems/shared.h dsp/stems/link.ld ../p4/deck/main/third_party/lossless-decoders/src/lossless_flac.c | build
-	$(C6XGCC) sh -c "tic6x-elf-gcc $(C6XCF) -fno-builtin -c dsp/stems/main.c -o build/dsp_stems_main.o && \
-	  tic6x-elf-gcc $(C6XCF) -fno-builtin -c dsp/stems/render.c -o build/dsp_stems_render.o && \
-	  tic6x-elf-gcc $(C6XCF) -fno-builtin -c dsp/stems/wsola.c -o build/dsp_stems_wsola.o && \
-	  tic6x-elf-gcc $(C6XCF) -Idsp/stems/libc -I../p4/deck/main/third_party/mpeg-decoders/include -fno-builtin -c dsp/stems/track.c -o build/dsp_stems_track.o && \
-	  tic6x-elf-gcc $(C6XCF) -Idsp/stems/libc -I../p4/deck/main/third_party/mpeg-decoders/include -c ../p4/deck/main/third_party/mpeg-decoders/src/mp3.c -o build/dsp_stems_mp3.o && \
-	  tic6x-elf-gcc $(C6XCF) -Idsp/stems/libc -I../p4/deck/main/third_party/mpeg-decoders/include -c ../p4/deck/main/third_party/mpeg-decoders/src/mpeg_pow43.c -o build/dsp_stems_pow43.o && \
-	  tic6x-elf-gcc $(C6XCF) -c ../p4/deck/main/third_party/lossless-decoders/src/lossless_flac.c -o build/dsp_stems_flac.o && \
-	  tic6x-elf-as -mlittle-endian -march=c674x dsp/stems/start.s -o build/dsp_stems_start.o && \
-	  tic6x-elf-gcc -march=c674x -mlittle-endian -nostdlib -Wl,--no-warn-rwx-segments -T dsp/stems/link.ld build/dsp_stems_start.o \
-	    build/dsp_stems_main.o build/dsp_stems_render.o build/dsp_stems_wsola.o build/dsp_stems_track.o build/dsp_stems_mp3.o build/dsp_stems_pow43.o build/dsp_stems_flac.o \
-	    -lgcc -o build/dsp_stems.elf && \
-	  tic6x-elf-objcopy -O binary build/dsp_stems.elf build/dsp_stems.bin"
-	$(C6XGCC) sh -c "tic6x-elf-nm build/dsp_stems.elf" | awk '$$3 == "loop" { print "0x" $$1 }' > build/dsp_c6747.idle
-build/dsp_monitor.bin: dsp/monitor_c6747.s | build
-	$(C6X) sh -c "tic6x-elf-as -mlittle-endian -march=c674x dsp/monitor_c6747.s -o build/dsp_monitor.o && \
-	  tic6x-elf-ld -EL -Ttext 0x11818000 -e _start build/dsp_monitor.o -o build/dsp_monitor.elf && \
-	  tic6x-elf-objcopy -O binary build/dsp_monitor.elf build/dsp_monitor.bin"
+	$(C6XGCC) sh -c "tic6x-elf-gcc $(C6XCF) $(STEMS_DEF) -fno-builtin -c dsp/stems/main.c -o $(@:.bin=)_main.o && \
+	  tic6x-elf-gcc $(C6XCF) $(STEMS_DEF) -fno-builtin -c dsp/stems/render.c -o $(@:.bin=)_render.o && \
+	  tic6x-elf-gcc $(C6XCF) $(STEMS_DEF) -fno-builtin -c dsp/stems/wsola.c -o $(@:.bin=)_wsola.o && \
+	  tic6x-elf-gcc $(C6XCF) $(STEMS_DEF) -Idsp/stems/libc -I../p4/deck/main/third_party/mpeg-decoders/include -fno-builtin -c dsp/stems/track.c -o $(@:.bin=)_track.o && \
+	  tic6x-elf-gcc $(C6XCF) $(STEMS_DEF) -Idsp/stems/libc -I../p4/deck/main/third_party/mpeg-decoders/include -c ../p4/deck/main/third_party/mpeg-decoders/src/mp3.c -o $(@:.bin=)_mp3.o && \
+	  tic6x-elf-gcc $(C6XCF) $(STEMS_DEF) -Idsp/stems/libc -I../p4/deck/main/third_party/mpeg-decoders/include -c ../p4/deck/main/third_party/mpeg-decoders/src/mpeg_pow43.c -o $(@:.bin=)_pow43.o && \
+	  tic6x-elf-gcc $(C6XCF) $(STEMS_DEF) -c ../p4/deck/main/third_party/lossless-decoders/src/lossless_flac.c -o $(@:.bin=)_flac.o && \
+	  tic6x-elf-as -mlittle-endian -march=c674x dsp/stems/start.s -o $(@:.bin=)_start.o && \
+	  tic6x-elf-gcc -march=c674x -mlittle-endian -nostdlib -Wl,--no-warn-rwx-segments -T dsp/stems/link.ld $(@:.bin=)_start.o \
+	    $(@:.bin=)_main.o $(@:.bin=)_render.o $(@:.bin=)_wsola.o $(@:.bin=)_track.o $(@:.bin=)_mp3.o $(@:.bin=)_pow43.o $(@:.bin=)_flac.o \
+	    -lgcc -o $(@:.bin=.elf) && \
+	  tic6x-elf-objcopy -O binary $(@:.bin=.elf) $@"
+	$(C6XGCC) sh -c "tic6x-elf-nm $(@:.bin=.elf)" | awk '$$3 == "loop" { print "0x" $$1 }' > $(STEMS_IDLE)
+# The monitor, linked where it is loaded: 0x11818000 (the XDJ-1000MK2), or
+# 0x11833000 on the XDJ-700, whose stock 1.15 uses L2 at 0x11818000.
+build/dsp_monitor.bin: MON_BASE := 0x11818000
+build/dsp_monitor_xdj700.bin: MON_BASE := 0x11833000
+build/dsp_monitor_xdj700.bin: MON_SYMS := --defsym MON_KEEP_SDRAM=1
+build/dsp_monitor.bin build/dsp_monitor_xdj700.bin: dsp/monitor_c6747.s | build
+	$(C6X) sh -c "tic6x-elf-as -mlittle-endian -march=c674x --defsym MON_BASE=$(MON_BASE) $(MON_SYMS) dsp/monitor_c6747.s -o $(@:.bin=.o) && \
+	  tic6x-elf-ld -EL -Ttext $(MON_BASE) -e _start $(@:.bin=.o) -o $(@:.bin=.elf) && \
+	  tic6x-elf-objcopy -O binary $(@:.bin=.elf) $@"
 ifeq ($(BOARD),cdj2000)
 DSP_BIN := build/dsp.bin
 else
-DSP_BIN := build/dsp_stems.bin
-DSP_MON := build/dsp_monitor.bin
+DSP_BIN := build/dsp_stems$(if $(filter xdj700,$(BOARD)),_xdj700).bin
+DSP_MON := build/dsp_monitor$(if $(filter xdj700,$(BOARD)),_xdj700).bin
 endif
 $(B)/dsp_blob.o: main/dsp_blob.S $(DSP_BIN) $(DSP_MON) | $(B)
 	$(DOCKER) $(CROSS)gcc $(CFLAGS) -DDSP_BIN='"$(DSP_BIN)"' $(if $(DSP_MON),-DDSP_MON_FILE='"$(DSP_MON)"') -c $< -o $@

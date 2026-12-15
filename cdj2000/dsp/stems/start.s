@@ -4,14 +4,18 @@
         .section .text.start, "ax"
         .global _start
 ; Interrupt vectors, 32 bytes each, at the program's start (1 KB aligned):
-; reset is our entry; every other one just returns. INT8 (the EDMA's
+; reset is our entry; NMI (exceptions) records the fault in the control
+; block (ctl[8..13]) and stops; every other one just returns. INT8 (the EDMA's
 ; completion) is enabled only to wake the core: the emulator's skip of
 ; wait_half's loop waits for an interrupt, as with dsp/audio_c6747.s.
 vectors:
         b       .S1     _start
         nop     5
         .align  5
-        .rept   15
+        b       .S1     exc                     ; NMI and exceptions: where it was, for the main board
+        nop     5
+        .align  5
+        .rept   14
         b       .S2     irp
         nop     5
         .align  5
@@ -50,4 +54,24 @@ loop:   ldw     .D1T1   *a10, a8
         nop     5
         ldw     .D2T1   *++b15[2], a10
         b       .S2     b3
+        nop     5
+
+; An exception or NMI: where (NRP), why (EFR, IERR), the last interrupt's
+; return (IRP) and B3, then 'EXC!' in ctl[13], and stop here. The main board
+; reads them when our halves stop (main/dsp_c6747.cpp).
+exc:    mvkl    .S1     0x11818F20, a0          ; ctl[8]
+        mvkh    .S1     0x11818F20, a0
+        mvc     .S2     NRP, b1
+        stw     .D1T2   b1, *a0
+        mvc     .S2     EFR, b1
+        stw     .D1T2   b1, *+a0[1]
+        mvc     .S2     IERR, b1
+        stw     .D1T2   b1, *+a0[2]
+        mvc     .S2     IRP, b1
+        stw     .D1T2   b1, *+a0[3]
+        stw     .D1T2   b3, *+a0[4]
+        mvkl    .S2     0x21435845, b1          ; 'EXC!'
+        mvkh    .S2     0x21435845, b1
+        stw     .D1T2   b1, *+a0[5]
+spin:   b       .S1     spin
         nop     5

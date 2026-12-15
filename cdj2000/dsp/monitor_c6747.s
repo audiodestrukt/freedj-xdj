@@ -10,7 +10,12 @@
 ; one: clear the mailbox, write back and invalidate the caches (code may
 ; have been loaded through the host port into SDRAM, behind them), and
 ; jump. See main/dsp_c6747.cpp.
-        .equ    MBOX, 0x11818100        ; +0 'FDJM' while waiting, +4 entry (main board)
+; Where it sits: MON_BASE, given by the Makefile (--defsym) per board: on the
+; XDJ-700 0x11833000, as stock 1.15 uses L2 at 0x11818000 (dsp_c6747.cpp).
+        .ifndef MON_BASE
+        .equ    MON_BASE, 0x11818000
+        .endif
+        .equ    MBOX, MON_BASE + 0x100  ; +0 'FDJM' while waiting, +4 entry (main board)
         .equ    L2WBINV, 0x01845004
         .equ    L1PINV, 0x01845028
         .equ    L1DWBINV, 0x01845044
@@ -23,6 +28,9 @@ _start:
         mvc     .S2     b1, csr
         zero    .L2     b1
         mvc     .S2     b1, ier                 ; and every interrupt
+        ; On the XDJ-700 (MON_KEEP_SDRAM) stock's loader has set SDRAM up for
+        ; its own chips: leave it be. The MK2's timings would not fit them.
+        .ifndef MON_KEEP_SDRAM
         ; SDRAM (EMIFB) as stock sets it, if nothing has (the boot ROM: the
         ; emulator): our programs run there. On the deck it is set already.
         mvkl    .S1     0xB0000000, a7
@@ -44,6 +52,7 @@ _start:
   [!a1] stw     .D1T1   a5, *+a7[2]             ; SDCFG
   [!a1] mvk     .S1     0x372, a0
   [!a1] stw     .D1T1   a0, *+a7[3]             ; SDREF
+        .endif
         mvkl    .S1     MBOX, a4
         mvkh    .S1     MBOX, a4
         zero    .L1     a0

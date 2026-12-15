@@ -21,6 +21,7 @@ int load_pct();                                 // the DSP's load since the last
 // The audio engine on the DSP (XDJ; docs/xdj-dsp-engine.md): a render
 // command per block instead of PCM, and the track and stems in rings there.
 bool render_engine();                           // our DSP program renders: use render(), not push()
+bool lost();                                    // once, after our program stopped mid-play: reopen the track (its decode was there)
 int  render_room();                             // frames of commands it can take now (the PCM ring's room, less those waiting)
 void render(void *cmd);                         // a struct dspx_cmd (its seq set here)
 void ring_write(int k, int32_t first, const int16_t *lr, int n);   // frames into ring k (0 the track, 1-3 stems)

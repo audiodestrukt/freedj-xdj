@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>FreeDJ console</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 16px; background: #111; color: #ddd; }
+  button, input { font: inherit; padding: 4px 10px; }
+  #log { white-space: pre-wrap; font: 12px ui-monospace, Consolas, monospace; background: #000; color: #cfc;
+         border: 1px solid #333; padding: 8px; height: 70vh; overflow: auto; margin-top: 10px; }
+  .me { color: #8cf; } .err { color: #f88; }
+  #cmd { width: 360px; font-family: ui-monospace, Consolas, monospace; }
+</style>
+</head>
+<body>
+<h3>FreeDJ console (local)</h3>
+<p>Reads FreeDJ's console over the deck's USB shell, as <code>host/xdj_freedj.py console</code> does.
+Close the installer tab first: only one page can hold the deck.</p>
+<button id="go">Connect</button>
+<button id="copy" disabled>Copy log</button>
+<button id="chk" disabled>DSP check</button>
+<button id="probe" disabled>DSP probe</button>
+<button id="dump" disabled>DSP dump</button>
+<button id="aud" disabled>DSP audio</button>
+<button id="ports" disabled>Main-board ports</button>
+<input id="cmd" placeholder="shell command, e.g. a4d80004RW" disabled>
+<div id="log"></div>
+<script>
+const VID = 0x2B73;
+const logEl = document.getElementById('log');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function log(s, cls) {
+  const span = document.createElement('span');
+  if (cls) span.className = cls;
+  span.textContent = s;
+  const atEnd = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 4;
+  logEl.appendChild(span);
+  if (atEnd) logEl.scrollTop = logEl.scrollHeight;
+}
+
+let polling = true;
+let dev, q = [], waiters = [], busy = Promise.resolve();
+async function report(bytes) {
+  const r = new Uint8Array(64); r.set(bytes.subarray(0, 64));
+  await dev.sendReport(0, r);
+}
+async function next(ms) {
+  if (q.length) return q.shift();
+  await Promise.race([new Promise(r => waiters.push(r)), sleep(ms)]);
+  return q.length ? q.shift() : null;
+}
+// One command and its reply up to CRLF, one at a time.
+function exchange(cmd, ms = 2000) {
+  const run = async () => {
+    const raw = new TextEncoder().encode(cmd + '\r\0');
+    for (let i = 0; i < raw.length; i += 64) await report(raw.subarray(i, i + 64));
+    let out = '';
+    const end = performance.now() + ms;
+    while (performance.now() < end) {
+      const r = await next(end - performance.now());
+      if (!r) break;
+      let n = r.length; while (n && r[n - 1] === 0) n--;
+      out += String.fromCharCode(...r.subarray(0, n));
+      if (out.endsWith('\r\n')) break;
+    }
+    return out.replace(/\r\n$/, '');
+  };
+  const p = busy.then(run, run);
+  busy = p.catch(() => {});
+  return p;
+}
+
+document.getElementById('go').onclick = async () => {
+  try {
+    [dev] = await navigator.hid.requestDevice({filters: [{vendorId: VID}]});
+    if (!dev) return;
+    if (!dev.opened) await dev.open();
+    dev.addEventListener('inputreport', e => {
+      q.push(new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength).slice());
+      const w = waiters; waiters = []; w.forEach(f => f());
+    });
+    log(`device ${dev.productName} ${dev.vendorId.toString(16)}:${dev.productId.toString(16)}\n`, 'me');
+    q = [];
+    const v = (await exchange('?V')).trim();
+    log(`?V -> ${JSON.stringify(v)}\n`, v === 'FREEDJ' ? 'me' : 'err');
+    if (v !== 'FREEDJ') { log('not FreeDJ: install it first\n', 'err'); return; }
+    document.getElementById('go').disabled = true;
+    document.getElementById('copy').disabled = false;
+    document.getElementById('cmd').disabled = false;
+    document.getElementById('chk').disabled = false;
+    document.getElementById('probe').disabled = false;
+    document.getElementById('dump').disabled = false;
+    document.getElementById('aud').disabled = false;
+    document.getElementById('ports').disabled = false;
+    for (;;) {
+      if (!polling) { await sleep(250); continue; }
+      const chunk = await exchange('?C');
+      if (chunk) log(chunk.replace(/\|/g, '\n'));
+      else await sleep(250);
+    }
+  } catch (e) {
+    log(`\n${e.name}: ${e.message}\n`, 'err');
+  }
+};
+// The DSP's state through short replies only: the vectors FreeDJ hooks, the
+// monitor's mailbox, HPIC, and whether stock's program is alive (its L2 moving).
+const dr = async a => (await exchange(a.toString(16) + 'DR')).trim();
+document.getElementById('chk').onclick = async () => {
+  const b = document.getElementById('chk'); b.disabled = true; polling = false;
+  try {
+    log('\n--- DSP check ---\n', 'me');
+    for (const [name, v] of [['INT4', 0x11800080], ['INT8', 0x11800100], ['INT15', 0x118001e0]]) {
+      const w = []; for (let i = 0; i < 5; i++) w.push(await dr(v + 4 * i));
+      log(`${name} vector: ${w.join(' ')}\n`, 'me');
+    }
+    log(`boot word: ${await dr(0x11800000)}  monitor 11833000: ${await dr(0x11833000)}  mailbox 11833100: ${await dr(0x11833100)}\n`, 'me');
+    log(`HPIC: ${(await exchange('b8000000RL')).trim()}\n`, 'me');
+    log(`stock go word: ready ${await dr(0x1183fff4)}  go ${await dr(0x1183fff0)}  ffec ${await dr(0x1183ffec)}  idle 11803068 ${await dr(0x11803068)}\n`, 'me');
+    const addrs = []; for (let a = 0x11800200; a < 0x11840000; a += 256) addrs.push(a);
+    const snap = async () => { const r = []; for (const a of addrs) r.push(await dr(a)); return r; };
+    log(`sampling ${addrs.length} L2 words twice...\n`, 'me');
+    const s1 = await snap(); const s2 = await snap();
+    const moved = addrs.filter((a, i) => s1[i] !== s2[i]);
+    log(`L2 words that changed: ${moved.length} of ${addrs.length}` +
+        (moved.length ? ` (e.g. ${moved.slice(0, 6).map(a => a.toString(16)).join(' ')})` : '') + '\n', 'me');
+    log(`mailbox again: ${await dr(0x11833100)}\n--- end ---\n`, 'me');
+  } catch (e) { log(`\n${e.message}\n`, 'err'); }
+  polling = true; b.disabled = false;
+};
+// What the DSP does at all, with a program of our own that needs nothing but
+// L2: it writes 'PROB' and then counts. Started two ways in turn: the boot
+// word (the boot ROM's path) and the interrupt vectors (a running program's).
+const PROBE = 0x11834000, PCNT = 0x11834100;
+const probeCode = [0x008403e2, 0x0087cf5a, 0x008403a2, 0x02208028, 0x0208c1e8, 0x02a7a128, 0x02a82968,
+  0x02900274, 0x0280a358, 0x02942058, 0x02902274, 0x00000090, 0x00008000, 0, 0, 0];
+const dw = async (a, v) => exchange(a.toString(16) + ',' + (v >>> 0).toString(16) + 'DW');
+const branchTo = (from, to) => ((((to - from) >> 2) & 0x1fffff) << 7 | 0x12) >>> 0;
+const hpicRd = async () => (await exchange('b8000000RL')).trim();
+const counter = async () => `${await dr(PCNT)} ${await dr(PCNT + 4)}`;
+document.getElementById('probe').onclick = async () => {
+  const b = document.getElementById('probe'); b.disabled = true; polling = false;
+  // The host port answers if a word we wrote reads back; a dead port gives
+  // back what was last on the bus (the address's high half).
+  const alive = async () => (await dr(PROBE)) === '008403e2';
+  const step = async (label, wait = 400) => {
+    await sleep(wait);
+    if (!(await alive())) { log(`${label}: the host port stopped answering here (power-cycle)\n`, 'err'); return false; }
+    log(`${label}: HPIC ${await hpicRd()}  probe ${await counter()}  then ${await counter()}  boot ${await dr(0x11800000)}\n`, 'me');
+    return true;
+  };
+  try {
+    log('\n--- DSP probe 2 ---\n', 'me');
+    log(`0. now: boot ${await dr(0x11800000)}  mailbox ${await dr(0x11833100)}  HPIC ${await hpicRd()}  INT15 +12 ${await dr(0x118001ec)}\n`, 'me');
+    for (let i = 0; i < probeCode.length; i++) await dw(PROBE + 4 * i, probeCode[i]);
+    await dw(PCNT, 0); await dw(PCNT + 4, 0);
+    for (const v of [0x11800080, 0x11800100, 0x118001e0]) await dw(v + 12, branchTo(v, PROBE));
+    await dw(0x11800000, PROBE);
+    log(`1. probe loaded (${await dr(PROBE)} .. ${await dr(PROBE + 0x2c)}); INT4/8/15 +12 ${await dr(0x1180008c)} ${await dr(0x1180010c)} ${await dr(0x118001ec)}\n`, 'me');
+    if (!(await step('2. idle'))) throw 0;
+    await exchange('b8000000,30003LW');
+    if (!(await step('3. DSPINT, HINT still set'))) throw 0;
+    const addrs = []; for (let a = 0x11800200; a < 0x11834000; a += 0x800) addrs.push(a);
+    const s1 = []; for (const a of addrs) s1.push(await dr(a));
+    await exchange('b8000000,50005LW');
+    if (!(await step('4. HINT cleared'))) throw 0;
+    const s2 = []; for (const a of addrs) s2.push(await dr(a));
+    log(`   L2 words changed across it: ${addrs.filter((a, i) => s1[i] !== s2[i]).map(a => a.toString(16)).join(' ') || 'none'} (of ${addrs.length})\n`, 'me');
+    await exchange('b8000000,30003LW');
+    await step('5. DSPINT again');
+  } catch (e) { if (e) log(`\n${e.message}\n`, 'err'); }
+  log('--- end ---\n', 'me');
+  polling = true; b.disabled = false;
+};
+// What is in the monitor's region and the end of L2, twice: who wrote there.
+document.getElementById('dump').onclick = async () => {
+  const b = document.getElementById('dump'); b.disabled = true; polling = false;
+  try {
+    log('\n--- DSP dump ---\n', 'me');
+    log(`ready ${await dr(0x1183fff4)}  go ${await dr(0x1183fff0)}  HPIC ${(await exchange('b8000000RL')).trim()}\n`, 'me');
+    const rows = async (from, n) => {
+      const out = [];
+      for (let a = from; a < from + n * 4; a += 32) {
+        const w = []; for (let i = 0; i < 8; i++) w.push(await dr(a + 4 * i));
+        out.push(`${a.toString(16)}: ${w.join(' ')}`);
+      }
+      return out;
+    };
+    for (const [from, n] of [[0x11833000, 96], [0x11832f00, 64], [0x11833400, 16], [0x11805a00, 16]]) {
+      const r1 = await rows(from, n), r2 = await rows(from, n);
+      r1.forEach((l, i) => log(l + (l !== r2[i] ? '   (changed: ' + r2[i].slice(10) + ')' : '') + '\n', 'me'));
+      log('\n', 'me');
+    }
+    log('--- end ---\n', 'me');
+  } catch (e) { log(`\n${e.message}\n`, 'err'); }
+  polling = true; b.disabled = false;
+};
+// The main board's GPIO (SH7724 PFC): each port's control register (2 bits
+// a pin: 0 a function, 1 output, 2 input, 3 input with pull-up) and data.
+// Outputs are where stock might hold an audio mute or amp enable.
+document.getElementById('ports').onclick = async () => {
+  const b = document.getElementById('ports'); b.disabled = true; polling = false;
+  try {
+    log('\n--- main-board ports ---\n', 'me');
+    const names = 'ABCDEFGHJKLMNQRSTUVWXYZ';
+    for (let i = 0; i < names.length; i++) {
+      const cr = i < 16 ? 0xa4050100 + 2 * i : 0xa4050140 + 2 * (i - 16), drA = cr + 0x20;
+      const c = parseInt((await exchange(cr.toString(16) + 'RW')).trim(), 16);
+      const d = parseInt((await exchange(drA.toString(16) + 'BR')).trim().split(' ')[0], 16);
+      const pins = [];
+      for (let p = 7; p >= 0; p--) { const m = (c >> (2 * p)) & 3; pins.push(m === 1 ? (d >> p & 1 ? 'H' : 'L') : m === 0 ? '.' : (d >> p & 1 ? 'i' : 'o')); }
+      log(`P${names[i]} ${drA.toString(16)} CR ${c.toString(16).padStart(4, '0')} DR ${d.toString(16).padStart(2, '0')}  pins 7..0 ${pins.join('')}\n`, 'me');
+    }
+    log('(H/L an output driven high/low, i/o an input reading 1/0, . a function)\n--- end ---\n', 'me');
+  } catch (e) { log(`\n${e.message}\n`, 'err'); }
+  polling = true; b.disabled = false;
+};
+// The DSP's audio out: how fast our program's halves finish (16 frames a
+// count; 44.1 kHz is 2756 a second), and how the McASPs are set up. The
+// PSC first: a McASP whose clock is off is not read (that could hang the port).
+document.getElementById('aud').onclick = async () => {
+  const b = document.getElementById('aud'); b.disabled = true; polling = false;
+  try {
+    log('\n--- DSP audio ---\n', 'me');
+    const h0 = parseInt(await dr(0x11818f0c), 16), t0 = performance.now();
+    await sleep(1000);
+    const h1 = parseInt(await dr(0x11818f0c), 16), t1 = performance.now();
+    const rate = (h1 - h0) / ((t1 - t0) / 1000);
+    log(`ctl ${await dr(0x11818f00)}  halves ${h0} -> ${h1}: ${rate.toFixed(0)}/s = ${(rate * 16).toFixed(0)} frames/s\n`, 'me');
+    const names = {0x10: 'PFUNC', 0x14: 'PDIR', 0x18: 'PDOUT', 0x44: 'GBLCTL', 0x48: 'AMUTE', 0xa4: 'XMASK', 0xa8: 'XFMT',
+      0xac: 'AFSXCTL', 0xb0: 'ACLKXCTL', 0xb4: 'AHCLKXCTL', 0xb8: 'XTDM', 0xbc: 'XEVTCTL', 0xc0: 'XSTAT', 0xc4: 'XSLOT',
+      0x64: 'RMASK', 0x68: 'RFMT', 0x6c: 'AFSRCTL', 0x70: 'ACLKRCTL', 0x74: 'AHCLKRCTL'};
+    for (const [n, base, md] of [[0, 0x01d00000, 0x01e2781c], [1, 0x01d04000, 0x01e27820], [2, 0x01d08000, 0x01e27824]]) {
+      const st = await dr(md);
+      log(`McASP${n}: PSC1 MDSTAT ${st}`, 'me');
+      if ((parseInt(st, 16) & 0x3f) !== 3) { log('  (off: not read)\n', 'me'); continue; }
+      log('\n', 'me');
+      const parts = [];
+      for (const off of Object.keys(names).map(Number)) parts.push(`${names[off]} ${await dr(base + off)}`);
+      log('  ' + parts.join('  ') + '\n', 'me');
+      const sr = []; for (let i = 0; i < 16; i++) sr.push(await dr(base + 0x180 + 4 * i));
+      log(`  SRCTL0-15 ${sr.join(' ')}\n`, 'me');
+    }
+    // Alive? Our program's clock (header +4) and load meter (+12), the EDMA's
+    // pending bits and set 3's count, McASP1's clock check counter and status.
+    const snap = async () => [await dr(0xc0800004), await dr(0xc080000c), await dr(0x01c01068), await dr(0x01c04064), await dr(0x01c04068), await dr(0x01d040c8), await dr(0x01d040c0)];
+    const s1 = await snap(); await sleep(300); const s2 = await snap();
+    const nm = ['dsp clock', 'dsp work', 'EDMA IPR', 'set3 SRC', 'set3 CNT', 'XCLKCHK', 'XSTAT'];
+    log(nm.map((n, i) => `${n} ${s1[i]}${s1[i] !== s2[i] ? ' -> ' + s2[i] : ' (same)'}`).join('  ') + '\n', 'me');
+    { const c = []; for (let i = 6; i < 14; i++) c.push(await dr(0x11818f00 + 4 * i)); log(`loop step ${c[0]} round ${c[1]}  fault ${c[7]} at ${c[2]} EFR ${c[3]} IERR ${c[4]} IRP ${c[5]} B3 ${c[6]}\n`, 'me'); }
+    // Is there sound in it? The loudest sample (the top 16 bits of a word) in
+    // the McASP's ping-pong buffer and the PCM ring, both in L2; the track
+    // ring's first frames (int16 pairs); and the renderer's commands.
+    {
+      const s16 = (v) => { v = (v >>> 16) & 0xffff; return v >= 0x8000 ? v - 0x10000 : v; };
+      const lo16 = (v) => { v = (v >>> 1) & 0xffff; return v >= 0x8000 ? v - 0x10000 : v; };
+      const peakHi = async (base, words, step) => { let pk = 0, pl = 0, nz = 0; for (let i = 0; i < words; i += step) { const w = parseInt(await dr(base + 4 * i), 16); if (w) nz++; pk = Math.max(pk, Math.abs(s16(w))); pl = Math.max(pl, Math.abs(lo16(w))); } return `peak ${pk} in bits 31..16, ${pl} in bits 16..1 (the XDJ-700 DAC), ${nz} of ${Math.ceil(words / step)} non-zero`; };
+      log(`ping-pong 11821000: ${await peakHi(0x11821000, 2048, 16)}\n`, 'me');
+      log(`PCM ring 11819000: ${await peakHi(0x11819000, 8192, 64)}  w ${await dr(0x11818f04)} r ${await dr(0x11818f08)}\n`, 'me');
+      let tp = 0, tn = 0;
+      for (let i = 0; i < 128; i++) { const w = parseInt(await dr(0xc0c00000 + 4 * 4096 * i), 16); if (w) tn++; tp = Math.max(tp, Math.abs(s16(w)), Math.abs(s16((w << 16) >>> 0))); }
+      log(`track ring c0c00000: peak ${tp}, ${tn} of 128 non-zero\n`, 'me');
+      const r0 = parseInt(await dr(0xc0800484), 16); await sleep(200); const r1 = parseInt(await dr(0xc0800484), 16);
+      const last = 0xc0a00000 + 128 * ((r1 - 1) & 63);
+      log(`render commands ${r0} -> ${r1}  last: mode ${await dr(last + 4)} flags ${await dr(last + 8)} mask ${await dr(last + 12)}  hits ${await dr(0xc0800488)} misses ${await dr(0xc080048c)}\n`, 'me');
+    }
+    log(`PINMUX0-19: `, 'me');
+    const pm = []; for (let i = 0; i < 20; i++) pm.push(await dr(0x01c14120 + 4 * i));
+    log(pm.join(' ') + '\n--- end ---\n', 'me');
+  } catch (e) { log(`\n${e.message}\n`, 'err'); }
+  polling = true; b.disabled = false;
+};
+document.getElementById('copy').onclick =() => navigator.clipboard.writeText(logEl.textContent);
+document.getElementById('cmd').addEventListener('keydown', async e => {
+  if (e.key !== 'Enter' || !e.target.value.trim()) return;
+  const c = e.target.value.trim(); e.target.value = '';
+  try { log(`\n> ${c}  ->  ${await exchange(c)}\n`, 'me'); } catch (err) { log(`\n${err.message}\n`, 'err'); }
+});
+</script>
+</body>
+</html>

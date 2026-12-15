@@ -19,4 +19,8 @@ void panel_init();
 bool panel_ready();   // XDJ-1000MK2: the panel's BUSY says ready (always true elsewhere)
 bool panel_exchange(const Frame &lamps, Frame &report);
 
+// Bytes forced into every frame sent (the shell's PS, for finding what the
+// unmapped bytes do): sent = (lamps & ~mask) | (val & mask).
+extern uint8_t force_val[kPayload], force_mask[kPayload];
+
 } // namespace cdj
