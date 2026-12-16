@@ -61,6 +61,7 @@ StemOffload *stem_offload() { return nullptr; }
 int load_pct() { return -1; }
 TrackOffload *track_offload() { return nullptr; }
 bool render_engine() { return false; }
+bool lost() { return false; }
 int render_room() { return 0; }
 void render(void *) {}
 void ring_write(int, int32_t, const int16_t *, int) {}

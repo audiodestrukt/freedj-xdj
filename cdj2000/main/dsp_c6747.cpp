@@ -32,9 +32,50 @@ volatile uint32_t &hpid() { return *reinterpret_cast<volatile uint32_t *>(kHpi +
 constexpr uint32_t kHwob = 0x00010001u, kDspint = 0x00020002u;
 
 constexpr uint32_t kBoot = 0x11800000u, kLoad = DSPX_ENTRY, kCtl = DSPX_CTL, kRing = DSPX_RING;
-constexpr uint32_t kMonitor = 0x11818000u, kMbox = 0x11818100u;   // dsp/monitor_c6747.s
+// The monitor (dsp/monitor_c6747.s, linked per board) and its mailbox. Stock
+// 1.15 on the XDJ-700 uses L2 at 0x11818000 (its code builds 0x11817500,
+// 0x11818508, 0x11818f90, 0x118190a0 ...): loading the monitor there wrecked
+// its program before a hooked vector could start ours. 0x11833000 is in the
+// largest gap 1.15 leaves (0x1182e9d0-0x11837800; its stack is at
+// 0x11805afc), clear of our own control block, ring and ping-pong.
+#if defined(BOARD_XDJ700)
+constexpr uint32_t kMonitor = 0x11833000u;
+#else
+constexpr uint32_t kMonitor = DSPX_MONITOR;
+#endif
+constexpr uint32_t kMbox = kMonitor + 0x100u;
 constexpr uint32_t kMonMagic = 0x4D4A4446u, kStop = 0x504F5453u;  // 'FDJM' (waiting), 'STOP'
-constexpr uint32_t kInt15Vec = 0x118001E0u, kStockVecMvkh = 0x006002EAu;   // stock's ISTP + 15 * 32; its MVKH 0xC005 (at +8)
+// Stock's INT15 vector (ISTP + 15 * 32): STW B0; MVK lo, B0; MVKH hi, B0;
+// B B0; LDW -- the MVKH, at +8, tells stock's program is the one running.
+// The XDJ-1000MK2's stock 1.45 handler is at 0xC005xxxx; the XDJ-700's
+// stock 1.15 at 0xC004EDB4 (MAIN image 0xE770: blob 2's first record is
+// the vector table, 0x003c30f6 0076da2a 0060026a 00000362 003c36e6 at
+// INT15), so its MVKH is 0xC004.
+constexpr uint32_t kInt15Vec = 0x118001E0u;
+#if defined(BOARD_XDJ700)
+constexpr uint32_t kStockVecMvkh = 0x0060026Au;   // mvkh .S2 0xC004, b0
+#else
+constexpr uint32_t kStockVecMvkh = 0x006002EAu;   // mvkh .S2 0xC005, b0
+#endif
+#if defined(BOARD_XDJ700)
+// Stock 1.15 routes DSPINT to INT15 as the MK2's does (its init, MAIN image
+// 0x5d7b0, writes INTMUX3 = 0x22110D0C) and enables INT4, INT8 and INT15,
+// whose vectors all have the shape above.  Yet on a deck DSPINT alone never
+// got the monitor going, so every one of them is hooked: whichever stock
+// takes first lands in the monitor, which turns interrupts off.  One word
+// per vector does it, so a vector is never fetched half written: the
+// B B0 at +12 becomes a B .S2 to the monitor, relative to the vector's
+// fetch packet; the LDW and NOPs after it stay its delay slots.
+constexpr uint32_t kHookVecs[] = {0x11800080u, 0x11800100u, kInt15Vec};   // INT4, INT8, INT15
+constexpr uint32_t kStockStwB0 = 0x003C30F6u, kBB0 = 0x00000362u;
+constexpr uint32_t kStockReady = 0x1183FFF4u, kStockGo = 0x1183FFF0u;   // stock's go handshake (monitor())
+// Stock's loader, once its program's main loop returns: BNOP .S1 to itself.
+constexpr uint32_t kStockIdle = 0x11803068u, kStockIdleLoop = 0x0002A120u;
+constexpr uint32_t branchTo(uint32_t from, uint32_t to)   // b .S2 to, from the packet at from
+{
+    return ((to - from) >> 2 & 0x1FFFFFu) << 7 | 0x12u;
+}
+#endif
 constexpr uint32_t kMagic = 0x314A4446u, kMask = 8191;
 
 uint32_t rd(uint32_t a) { hpia() = a; return hpid(); }
@@ -51,6 +92,9 @@ namespace {
 bool running;
 bool engine_on;                                 // the render engine (render_engine())
 uint32_t cmd_w;                                 // commands written
+uint32_t watchHalves;                           // watch(): our halves, when they last moved
+int64_t watchMoved, watchLast;
+bool watchLost;                                 // watch() gave up on us: lost() says so, once
 struct Sink {
     int q = 0;                                  // frames queued
     uint64_t played = 0;                        // frames taken
@@ -105,11 +149,72 @@ bool monitor()
 {
     if (rd(kMbox) == kMonMagic) return true;
     if (rd(kCtl) == kMagic) {
+        wr(kCtl + 20, kMonitor);                // where it goes back to (ctl[5])
         wr(kCtl + 16, kStop);
         if (waitFor(kMbox, kMonMagic, 200)) return true;
     }
+#if defined(BOARD_XDJ700)
     load(kMonitor, dsp_monitor, static_cast<uint32_t>(dsp_monitor_end - dsp_monitor));
-    if (rd(kInt15Vec + 8) == kStockVecMvkh) {
+    int hooked = 0;
+    for (uint32_t v : kHookVecs) {
+        const uint32_t w0 = rd(v), w1 = rd(v + 4), w2 = rd(v + 8), w3 = rd(v + 12);
+        const uint32_t b = branchTo(v, kMonitor);
+        if (w3 == b) hooked++;                                       // hooked before
+        else if (w0 == (0x0000002Au | (kMonitor & 0xFFFFu) << 7) &&
+                 w1 == (0x0000006Au | (kMonitor >> 16) << 7)) hooked++;   // the whole-vector hook
+        else if (w0 == kStockStwB0 && (w1 & 0x7Cu) == 0x28u && (w2 & 0x7Cu) == 0x68u && w3 == kBB0) {
+            wr(v + 12, b);
+            hooked++;
+        }
+    }
+    // Stock 1.15's MAIN boots the DSP in steps (MAIN 0x08c3777c): its loader
+    // through the boot ROM, then the program, and last a go word: the
+    // program, loaded and set up, says it is ready (0x1183fff4 = 1) and spins
+    // on 0x1183fff0, interrupts off, until MAIN writes 0 at 0x1183ffec and 1
+    // there (0x08c3771a).  A takeover comes before that go: the DSP spins,
+    // takes no interrupt, and nothing in L2 moves.  Give it the go, as MAIN
+    // would: its program starts, turns interrupts on, and the first of them
+    // lands in the monitor.  (Answering its HINT instead, then DSPINT, hung
+    // the host port on a deck.)
+    // But on a deck its program, given the go, ran and never turned
+    // interrupts on (MAIN's later commands do that).  Its main loop
+    // (0xc004c8c4) reads the two words each pass: ready 2 with go 0 sets
+    // ready back to 1 and returns to the loader, which then branches to
+    // itself at 0x11803068, in L2.  That branch becomes one to the monitor;
+    // go 0 and ready 2 send the loop there, with or without the go given.
+    const uint32_t hpic0 = hpic();
+    const uint32_t ready0 = rd(kStockReady), go0 = rd(kStockGo), idle0 = rd(kStockIdle);
+    const uint32_t toMon = branchTo(kStockIdle & ~31u, kMonitor);
+    if (idle0 == kStockIdleLoop || idle0 == toMon) {
+        wr(kStockIdle, toMon);
+        wr(kStockGo, 0);
+        wr(kStockReady, 2);
+    } else if (!hooked) {
+        // No stock program (the boot ROM: the emulator): the boot word.
+        wr(kBoot, kMonitor);
+        hpic() = kHwob | kDspint;
+    }
+    if (waitFor(kMbox, kMonMagic, hooked ? 1500 : 500)) return true;
+    con_printf("dsp: stock's go word: ready %08x go %08x idle %08x, then ready %08x go %08x\n",
+               static_cast<unsigned>(ready0), static_cast<unsigned>(go0), static_cast<unsigned>(idle0),
+               static_cast<unsigned>(rd(kStockReady)), static_cast<unsigned>(rd(kStockGo)));
+    // What it was: is stock's program alive at all (its L2 state moving),
+    // and did DSPINT have an edge to give (HPIC bit 1 before)?
+    static uint32_t snap[(kMonitor - 0x11800200u) / 64];
+    constexpr uint32_t kSnap = sizeof snap / sizeof snap[0];
+    for (uint32_t i = 0; i < kSnap; i++) snap[i] = rd(0x11800200u + i * 64);
+    const int64_t until = tmu_us64() + 20000;
+    while (tmu_us64() < until) {}
+    uint32_t moving = 0;
+    for (uint32_t i = 0; i < kSnap; i++) moving += rd(0x11800200u + i * 64) != snap[i];
+    con_printf("dsp: the monitor never answered (%d vectors hooked, HPIC %08x then %08x, "
+               "%u of %u L2 words moving): no sound\n", hooked, static_cast<unsigned>(hpic0),
+               static_cast<unsigned>(hpic()), static_cast<unsigned>(moving), static_cast<unsigned>(kSnap));
+    return false;
+#else
+    const uint32_t vec_mvkh = rd(kInt15Vec + 8);
+    load(kMonitor, dsp_monitor, static_cast<uint32_t>(dsp_monitor_end - dsp_monitor));
+    if (vec_mvkh == kStockVecMvkh) {
         const uint32_t vec[8] = {
             0x0000002Au | (kMonitor & 0xFFFFu) << 7,   // mvk  .S2 entry, b0
             0x0000006Au | (kMonitor >> 16) << 7,       // mvkh .S2 entry, b0
@@ -120,10 +225,17 @@ bool monitor()
         hpia() = kInt15Vec;
         for (uint32_t w : vec) hpid_inc() = w;
     } else {
+        // The boot ROM's path: right on power-on and in the emulator, but a
+        // stock program still running ignores it, and the deck plays silent.
+        if (vec_mvkh) con_printf("dsp: INT15 vector +8 is %08x, not stock's %08x: trying the boot word\n",
+                                 static_cast<unsigned>(vec_mvkh), static_cast<unsigned>(kStockVecMvkh));
         wr(kBoot, kMonitor);
     }
     hpic() = kHwob | kDspint;
-    return waitFor(kMbox, kMonMagic, 500);
+    if (waitFor(kMbox, kMonMagic, 500)) return true;
+    con_printf("dsp: the monitor never answered (INT15 vector +8 %08x): no sound\n", static_cast<unsigned>(vec_mvkh));
+    return false;
+#endif
 }
 } // namespace
 
@@ -171,13 +283,43 @@ bool boot()
         engine_on = rd(DSPX_ENG_OUT) == DSPX_VERSION;
         con_printf("dsp: %s\n", engine_on ? "the audio engine runs on the DSP" : "the DSP plays the PCM we send");
         measure();
+        watchMoved = 0;
         return running = true;
     }
     return running = false;
 }
 
+// Our program's halves stop (on the XDJ-700 it went quiet a few seconds in):
+// say where its loop was (ctl[6], ctl[7]) and any fault it caught (ctl[8..13],
+// dsp/stems/start.s), and pace playback ourselves, as with no DSP, rather
+// than wait on it for good.
+namespace {
+void watch()
+{
+    const int64_t now = tmu_us64();
+    if (now - watchLast < 50000) return;
+    watchLast = now;
+    const uint32_t h = rd(kCtl + 12);
+    if (h != watchHalves || !watchMoved) { watchHalves = h; watchMoved = now; return; }
+    if (now - watchMoved < 500000) return;
+    uint32_t c[14];
+    for (int i = 0; i < 14; i++) c[i] = rd(kCtl + 4 * i);
+    con_printf("dsp: stalled at %u halves (loop step %u, round %u); fault %08x at %08x EFR %08x IERR %08x IRP %08x B3 %08x: "
+               "playing without it\n", static_cast<unsigned>(h), static_cast<unsigned>(c[6]), static_cast<unsigned>(c[7]),
+               static_cast<unsigned>(c[13]), static_cast<unsigned>(c[8]), static_cast<unsigned>(c[9]),
+               static_cast<unsigned>(c[10]), static_cast<unsigned>(c[11]), static_cast<unsigned>(c[12]));
+    running = false;
+    engine_on = false;
+    sink.q = 0;                                 // the sink goes on from where our halves were
+    sink.played = static_cast<uint64_t>(h) * 16;
+    sink.at = 0;
+    watchLost = true;                           // engine.cpp reopens the track without our decode
+}
+} // namespace
+
 int room()
 {
+    if (running) watch();
     if (!running) { sink.tick(); return kSinkFrames - sink.q; }
     const uint32_t w = rd(kCtl + 4), r = rd(kCtl + 8);
     return static_cast<int>(((r - w - 1) & kMask) / 2);
@@ -191,6 +333,7 @@ int pending() { return static_cast<int>(cmd_w - rd(DSPX_ENG_OUT + offsetof(dspx_
 
 int queued()
 {
+    if (running) watch();
     if (!running) { sink.tick(); return sink.q; }
     const uint32_t w = rd(kCtl + 4), r = rd(kCtl + 8);
     const int pcm = static_cast<int>(((w - r) & kMask) / 2);
@@ -203,7 +346,7 @@ void push(const int16_t *lr, int frames)
     uint32_t w = rd(kCtl + 4);
     hpia() = kRing + 4 * w;
     for (int i = 0; i < 2 * frames; i++) {
-        hpid_inc() = static_cast<uint32_t>(static_cast<uint16_t>(lr[i])) << 16;
+        hpid_inc() = DSPX_DAC_WORD(lr[i]);
         w = (w + 1) & kMask;
         if (w == 0) hpia() = kRing;             // the ring wraps: the host port's address doesn't
     }
@@ -223,8 +366,11 @@ static_assert(sizeof(dspx_eng_in) == 128 && sizeof(dspx_eng_out) == 128 && offse
 
 bool render_engine() { return engine_on; }
 
+bool lost() { const bool l = watchLost; watchLost = false; return l; }
+
 int render_room()
 {
+    if (running) watch();
     if (!engine_on) return 0;
     const uint32_t w = rd(kCtl + 4), r = rd(kCtl + 8);
     const int pcm_room = static_cast<int>(((r - w - 1) & kMask) / 2);
@@ -286,7 +432,7 @@ int pcm_read(int16_t *lr, int max)
     if (n > max) { at = (w - 2 * static_cast<uint32_t>(max)) & kMask; n = max; }
     hpia() = kRing + 4 * at;
     for (int i = 0; i < 2 * n; i++) {
-        lr[i] = static_cast<int16_t>(hpid_inc() >> 16);
+        lr[i] = DSPX_DAC_SAMPLE(hpid_inc());
         at = (at + 1) & kMask;
         if (at == 0) hpia() = kRing;
     }
@@ -376,7 +522,7 @@ struct DspStems : StemOffload {
 // The track's decode, by our DSP program (dsp/stems/track.c).
 struct DspTrack : TrackOffload {
     static_assert(sizeof(dspx_tjob) == 64 + 4 * DSPX_TMAXFR && DSPX_TMAXFR == kMaxFrames && DSPX_TIN_BYTES == kInBytes, "the DSP's layout");
-    static_assert(DSPX_TFRAMES * 4 >= (32u << 20), "the ring holds engine.cpp's window");
+    static_assert(DSPX_TFRAMES * 4 >= DSPX_TWINDOW, "the ring holds engine.cpp's window");
     static_assert(+kFlac == +DSPX_T_FLAC && +kMp3 == +DSPX_T_MP3 && +kPcm == +DSPX_T_PCM && +kMono == +DSPX_T_MONO
                   && +kReset == +DSPX_T_RESET && kFlacInfo == DSPX_TFLAC_INFO, "the track job's flags and FLAC header, both sides");
     void write(const void *p, uint32_t n) override

@@ -101,7 +101,7 @@ static void param(uint32_t set, uint32_t src, uint32_t link)
 static void audio_start(void)
 {
     uint32_t i;
-    for (i = 0; i < 5; i++) ctl[i] = 0;
+    for (i = 0; i < 14; i++) if (i != 5) ctl[i] = 0;   /* ctl[5]: the monitor's address (main board) */
     for (i = 0; i < 4u * DSPX_HALF; i++) REG(DSPX_PP + 4 * i) = 0;
     param(SET3, DSPX_PP, 0x4820);
     param(SET64, DSPX_PP, 0x4820);
@@ -430,10 +430,17 @@ int main(void)
         /* Nothing to decode: wait for the next half (11.6 ms), but only
            while halves are seen finishing; a stalled McASP would hold the
            wait for good, and 'STOP' would never be read. */
+        /* Where the loop is (ctl[6]) and how often it went round (ctl[7]):
+           the main board logs them if our halves stop. */
+        ctl[7]++;
+        ctl[6] = 1;
         if (!busy && ctl[3] != seen) { seen = ctl[3]; wait_half(); }
         const uint32_t t0 = tscl();
+        ctl[6] = 2;
         audio_poll();
+        ctl[6] = 3;
         render_poll();
+        ctl[6] = 4;
         if (ctl[4] == 0x504F5453u) {             /* 'STOP': back to the monitor */
             REG(EECR) = 8;
             /* Our dirty cache lines out now, while SDRAM still holds us: the
@@ -444,10 +451,15 @@ int main(void)
             while (REG(0x01845044u)) { }
             REG(0x01845004u) = 1;                /* L2WBINV */
             while (REG(0x01845004u)) { }
-            ((void (*)(void))DSPX_MONITOR)();    /* it turns the interrupts off */
+            /* Where the main board says the monitor is (ctl[5]: it sits
+               elsewhere on the XDJ-700), or where it was before. */
+            ((void (*)(void))(ctl[5] ? ctl[5] : DSPX_MONITOR))();   /* it turns the interrupts off */
         }
+        ctl[6] = 5;
         busy = stems_poll();
+        ctl[6] = 6;
         busy |= track_poll();
+        ctl[6] = 7;
         /* The load meter: cycles on anything but waiting, and the clock,
            published every few ms (a write back of the header's line). */
         h->work += tscl() - t0;

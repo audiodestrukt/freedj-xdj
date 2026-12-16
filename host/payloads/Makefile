@@ -43,6 +43,10 @@ fastload_xdj700.elf: fastload.c
 	$(CC) $(CFLAGS) $(LDFLAGS) -DFL_PARAMS=0xA80F4400u -DFL_MBOX=0xA80F4900u -DFL_USB=0xA4D90000u \
 		-Wl,-Ttext=0xA80F4500 -Wl,-e,_start $< -o $@
 
+# The DSP's registers through the host port, at the XDJ-700's gap (installer ?dsp).
+dspregs_xdj700.elf peek_xdj700.elf: %_xdj700.elf: %.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -DDR_BASE=0xA80F4400u -Wl,-Ttext=0xA80F4500 -Wl,-e,_start $< -o $@
+
 # The takeover runs outside the image it copies to DRAM base: link it up at 0x14900000.
 takeover.elf: takeover.c
 	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,-Ttext=0xB4900000 -Wl,-e,_start $< -o $@

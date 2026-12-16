@@ -22,6 +22,7 @@
 // The console (SCIF0) is mirrored into a ring here by scif.c's hidshell_tap.
 #include "hidshell.h"
 #include "board.h"
+#include "panel.h"
 #include "engine.h"
 #include "aes67.h"
 #include <stdint.h>
@@ -177,6 +178,13 @@ void command(const char *s, int len)
 #endif
     } else if (c0 == 'L' && c1 == 'W' && na >= 2) {
         *reinterpret_cast<volatile uint32_t *>(v[0] & ~3u) = v[1]; reply("");
+    } else if (c0 == 'P' && c1 == 'S' && na >= 3) {
+        // A byte of the frame sent to the panel: index, value, mask (main/panel.h).
+        if (v[0] < static_cast<uint32_t>(cdj::kPayload)) { cdj::force_val[v[0]] = static_cast<uint8_t>(v[1]); cdj::force_mask[v[0]] = static_cast<uint8_t>(v[2]); }
+        reply("");
+    } else if (c0 == 'B' && c1 == 'W' && na >= 2) {
+        // A byte: the SH7724's port data registers (PxDR) take 8-bit writes only.
+        *reinterpret_cast<volatile uint8_t *>(v[0]) = static_cast<uint8_t>(v[1]); reply("");
     } else if (c0 == 'W' && c1 == 'W' && na >= 2) {
         *reinterpret_cast<volatile uint16_t *>(v[0] & ~1u) = static_cast<uint16_t>(v[1]); reply("");
     } else if (c0 == 'F' && c1 == 'L' && na >= 2) {

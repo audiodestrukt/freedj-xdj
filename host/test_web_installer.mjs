@@ -46,6 +46,7 @@ const FW = {
   mk2: {main: read('web/installer/fw/main.bin'), fastload: read('web/installer/fw/fastload.bin'), takeover: read('web/installer/fw/takeover.bin'),
         manifest: JSON.parse(read('web/installer/fw/manifest.json'))},
   x700: {main: read('web/installer/fw/xdj700/main.bin'), fastload: read('web/installer/fw/xdj700/fastload.bin'), takeover: read('web/installer/fw/xdj700/takeover.bin'),
+         dspregs: read('web/installer/fw/xdj700/dspregs.bin'), peek: read('web/installer/fw/xdj700/peek.bin'),
          manifest: JSON.parse(read('web/installer/fw/xdj700/manifest.json'))},
 };
 
@@ -93,7 +94,8 @@ class SparseMem {
 class SimDeck {
   // opts: stock (FREEDJ for FreeDJ already running, or another ?V), corrupt
   // (flip a byte in the stream), gapDirty, pipeselResets (stock reselects its
-  // reply pipe after every reply, as the XDJ-700 did).
+  // reply pipe after every reply, as the XDJ-700 did), dsp / sh (register
+  // values the diagnostics' payloads read: {address: word}).
   constructor(model, opts = {}) {
     this.m = MODELS[model]; this.opts = opts;
     this.mem = new SparseMem(); this.regs = {}; this.pipes = {};
@@ -102,7 +104,7 @@ class SimDeck {
     }
     this.state = opts.stock === 'FREEDJ' ? 'freedj' : 'stock';
     this.cmds = []; this.lw = []; this.reports = 0; this.staged = []; this.boot = null; this.go = null; this.results = [];
-    this.acceptedWhileDead = 0;
+    this.acceptedWhileDead = 0; this.payloads = [];
     this.wr32(this.m.gdSlot, this.m.gdOriginal);
     if (opts.gapDirty) this.mem.set(phys(this.m.params) + 8, 0x00);
     this.dev = new EventTarget();
@@ -173,6 +175,12 @@ class SimDeck {
       this.state = 'booted';
       return;
     }
+    // The diagnostics' payloads (?dsp, ?panel), run in place: each reads the
+    // registers listed at params+0x200 (32-bit; dspregs through the DSP's host
+    // port), puts the words at +0x380 and 'DSPR' at +0x500.
+    for (const [kind, bin] of [['dspregs', FW.x700.dspregs], ['peek', FW.x700.peek]]) {
+      if (t === P2(this.m.code) && this.bytes(t, bin.length).equals(bin)) return this.payload(kind);
+    }
     // The fast loader, if it is one for this deck: position-dependent, so its
     // literals must name this deck's params, mailbox and its own code; it
     // polls one USB controller's BRDYSTS.
@@ -185,6 +193,17 @@ class SimDeck {
     }
     this.state = 'loader';
     this.L = {dst: this.rd32(this.m.params), n: this.rd32(this.m.params + 4), got: 0, skipped: 0, hdr: false};
+  }
+  dspReg(a) { return (this.opts.dsp || {})[a] ?? (Math.imul(a, 0x9E3779B1) >>> 0); }
+  shReg(a) { return (this.opts.sh || {})[a] ?? 0; }
+  payload(kind) {
+    const P = this.m.params, n = Math.min(this.rd32(P), 96);
+    for (let i = 0; i < n; i++) {
+      const a = this.rd32(P + 0x200 + 4 * i);
+      this.wr32(P + 0x380 + 4 * i, kind === 'dspregs' ? this.dspReg(a) : this.shReg(a));
+    }
+    this.wr32(P + 0x500, 0x52505344);
+    this.payloads.push(kind);
   }
   loaderPacket(u8) {
     const L = this.L, dv = new DataView(u8.buffer, u8.byteOffset, 64);
@@ -223,6 +242,7 @@ class SimDeck {
       this.F = {dst: parseInt(m[1], 16) >>> 0, n: parseInt(m[2], 16), got: 0}; this.state = 'fl'; return this.reply('FL go');
     }
     if ((m = cmd.match(/^([0-9a-f]+),([0-9a-f]+)LW$/))) { this.wr32(parseInt(m[1], 16), parseInt(m[2], 16)); return this.reply('R'); }
+    if ((m = cmd.match(/^([0-9a-f]+)DR$/))) return this.reply(this.dspReg(parseInt(m[1], 16) >>> 0).toString(16).padStart(8, '0'));
     if ((m = cmd.match(/^([0-9a-f]+)GO$/))) { this.go = {to: parseInt(m[1], 16) >>> 0, src: this.rd32(0x148FFF00), len: this.rd32(0x148FFF04)}; return; }
     this.reply('?');
   }
@@ -732,5 +752,134 @@ describe('diagnostics', () => {
     const a = parseInt(c[1], 16);
     assert.ok(a >= 0x09400000 && a + 0x100000 <= 0x0A400000, `${c[1]} inside the 0xAA run`);
     assert.match(m, /^ {2}0x09400000 A{64}$/m, 'the map marks it');
+  });
+});
+
+describe('diagnostics of the DSP, the panel and the ports (?dsp, ?panel, ?ports)', () => {
+  const p = page(), cfg = p.g('DECKS').xdj700;
+  const make = read('host/payloads/Makefile').toString(), publish = read('web/publish.sh').toString();
+  const rule = make.match(/^dspregs_xdj700\.elf peek_xdj700\.elf: %_xdj700\.elf: %\.c\n((?:\t[^\n]*\n)+)/m)?.[1] || '';
+  const fill = deck => { for (let a = cfg.gapLo; a < cfg.gapHi; a += 4) deck.wr32(a, (Math.imul(a, 0x01000193) ^ 0x5A5A5A5A) >>> 0); };
+  const go = async (model, search, opts = {}) => {
+    const deck = new SimDeck(model, opts); fill(deck);
+    const before = deck.bytes(cfg.gapLo, cfg.gapHi - cfg.gapLo);
+    const pg = await page({search, deck, select: opts.select || ''}).click();
+    return {deck, p: pg, t: pg.text(), before};
+  };
+  // The page's writes: only the scratch gap and the GD slot, and both are back as they were.
+  const restored = ({deck, before}) => {
+    for (const [a] of deck.lw) assert.ok((phys(a) >= phys(cfg.gapLo) && phys(a) < phys(cfg.gapHi)) || phys(a) === phys(cfg.gdSlot), `LW to ${hex(a)}`);
+    assert.equal(deck.rd32(cfg.gdSlot), cfg.gdOriginal, 'GD slot restored');
+    assert.ok(deck.bytes(cfg.gapLo, cfg.gapHi - cfg.gapLo).equals(before), 'the scratch gap restored byte for byte');
+  };
+
+  it('the Makefile links both payloads at the XDJ-700\'s scratch gap, where the page puts them', () => {
+    assert.ok(rule, 'no dspregs_xdj700 / peek_xdj700 rule in host/payloads/Makefile');
+    assert.equal(parseInt(rule.match(/-DDR_BASE=(0x[0-9A-Fa-f]+)/)[1], 16), P2(cfg.params), 'DR_BASE is the params block');
+    assert.equal(parseInt(rule.match(/-Ttext=(0x[0-9A-Fa-f]+)/)[1], 16), P2(cfg.code), 'linked at the code address');
+  });
+
+  it('the payloads fit: code under 256 bytes, tables for 96 words, all inside the gap; they name their tables and the DSP\'s host port', () => {
+    for (const [name, bin] of [['dspregs', FW.x700.dspregs], ['peek', FW.x700.peek]]) {
+      const w = new Set(words(pad4(bin)));
+      assert.ok(bin.length <= 0x100, `${name}: ${bin.length} bytes, from code (params + 0x100) up to the tables (params + 0x200)`);
+      assert.equal(cfg.code, cfg.params + 0x100);
+      assert.ok(cfg.params + 0x504 <= cfg.gapHi, `${name}: its 'done' word inside the gap`);
+      for (const [what, v] of [['the count', P2(cfg.params)], ['the address table', P2(cfg.params + 0x200)],
+                               ['the done word', P2(cfg.params + 0x500)], ["'DSPR'", 0x52505344]])
+        assert.ok(w.has(v), `${name}: no literal for ${what} (${hex(v)})`);
+    }
+    const w = new Set(words(pad4(FW.x700.dspregs)));
+    assert.ok(w.has(0xB8040000) && w.has(0xB80C0000), 'dspregs: HPIA and the non-incrementing HPID');
+  });
+
+  it('publish.sh builds both payloads and puts them in the XDJ-700\'s folder', () => {
+    assert.match(publish, /make -s -C host\/payloads [^\n]*dspregs_xdj700\.bin[^\n]*peek_xdj700\.bin/);
+    assert.match(publish, /cp host\/payloads\/dspregs_xdj700\.bin web\/installer\/fw\/xdj700\/dspregs\.bin/);
+    assert.match(publish, /cp host\/payloads\/peek_xdj700\.bin web\/installer\/fw\/xdj700\/peek\.bin/);
+  });
+
+  it('?dsp on stock 1.15: one GD runs dspregs, every register prints with the word it read, gap and GD restored', async () => {
+    const r = await go('xdj700', '?dsp', {dsp: {0x01d04044: 0x00001f00, 0x01d040a8: 0x000180f0}});
+    assert.match(r.t, /--- DSP registers \(1\.15\) ---/, r.t.slice(-400));
+    assert.match(r.t, /^McASP1 GBLCTL +01d04044 {2}0x00001f00$/m);
+    assert.match(r.t, /^McASP1 XFMT +01d040a8 {2}0x000180f0$/m);
+    const rows = r.t.match(/^.{20} [0-9a-f]{8} {2}0x[0-9a-f]{8}$/gm) || [];
+    assert.ok(rows.length > 60 && rows.length <= 96, `${rows.length} registers, at most the payload's 96`);
+    for (const row of rows) {
+      const [, a, v] = row.match(/ ([0-9a-f]{8}) {2}0x([0-9a-f]{8})$/);
+      assert.equal(parseInt(v, 16), r.deck.dspReg(parseInt(a, 16)), row);
+    }
+    assert.deepEqual(r.deck.payloads, ['dspregs']); assert.equal(r.deck.cmds.filter(c => c === 'GD').length, 1);
+    assert.match(r.t, /the scratch area and GD are back as they were/);
+    restored(r);
+  });
+
+  it('?dsp under FreeDJ reads through its shell\'s DR: no GD, no writes', async () => {
+    for (const k of DECK_KEYS) {
+      const r = await go(k, '?dsp', {stock: 'FREEDJ', select: k});
+      assert.match(r.t, /--- DSP registers \(FREEDJ\) ---/, `${k}: ${r.t.slice(-300)}`);
+      assert.match(r.t, new RegExp(`^PSC1 MDSTAT McASP1 +01e27820 {2}${hex(r.deck.dspReg(0x01e27820))}$`, 'm'));
+      assert.ok(!r.deck.cmds.includes('GD'), k); assert.equal(r.deck.cmds.filter(c => /LW$|FL$|GO$/.test(c)).length, 0, k);
+    }
+  });
+
+  it('?dsp under the XDJ-1000MK2\'s stock refuses: its payload is built for the XDJ-700, nothing written', async () => {
+    const r = await go('xdj1000mk2', '?dsp');
+    assert.match(r.p.stopped(), /\?dsp under stock is built for the XDJ-700/);
+    assert.equal(r.deck.lw.length, 0); assert.ok(!r.deck.cmds.includes('GD'));
+  });
+
+  it('?dsp when the GD slot is not stock\'s: nothing runs, gap and GD as they were', async () => {
+    const deck = new SimDeck('xdj700'); fill(deck); deck.wr32(cfg.gdSlot, 0x08000000);
+    const before = deck.bytes(cfg.gapLo, cfg.gapHi - cfg.gapLo);
+    const t = (await page({search: '?dsp', deck}).click()).text();
+    assert.match(t, /GD slot is not what stock 1\.15 has: nothing run/);
+    assert.ok(!deck.cmds.includes('GD')); assert.deepEqual(deck.payloads, []);
+    assert.ok(deck.bytes(cfg.gapLo, cfg.gapHi - cfg.gapLo).equals(before), 'the scratch gap restored');
+  });
+
+  it('?panel on stock 1.15: finds the DMA channels on SCIF2 and dumps both panel buffers, gap and GD restored', async () => {
+    const sh = {0xfe008030: 0xffe20014, 0xfe008034: 0xae906020, 0xfe00803c: 0x40004800,
+                0xfe008040: 0xae906040, 0xfe008044: 0xffe2000c, 0xfe00804c: 0x40001800};
+    const deck = new SimDeck('xdj700', {sh}); fill(deck);
+    const tx = [0x30, 0x02, 0x00, 0x05, 0, 0, 0, 0x33, 0x78, 0x5e, 0x00, 0x10];
+    tx.forEach((b, i) => deck.mem.set(0x0e906020 + i, b));
+    [0x81, 0x00, 0x00, 0x00, 0x80, 0xe0].forEach((b, i) => deck.mem.set(0x0e906000 + i, b));
+    const before = deck.bytes(cfg.gapLo, cfg.gapHi - cfg.gapLo);
+    const t = (await page({search: '?panel', deck}).click()).text();
+    assert.match(t, /^DMAC0 ch@30 {2}SAR 0xffe20014 DAR 0xae906020 .*<- SCIF2$/m, t.slice(-600));
+    assert.match(t, /^DMAC0 ch@40 {2}SAR 0xae906040 DAR 0xffe2000c .*<- SCIF2$/m);
+    assert.match(t, /^to panel, read 1, from 0xae906000:$/m);
+    assert.match(t, /^from panel, read 1, from 0xae905fe0:$/m);
+    assert.match(t, /^ {2}0xae906020 {2}30 02 00 05 00 00 00 33 78 5e 00 10/m, 'the frame stock sends the panel');
+    assert.match(t, /^ {2}0xae906000 {2}81 00 00 00 80 e0/m, 'the panel\'s reply');
+    assert.deepEqual(deck.payloads, ['peek']);
+    restored({deck, before});
+  });
+
+  it('?panel refuses under FreeDJ and on the XDJ-1000MK2, writing nothing', async () => {
+    for (const [k, opts] of [['xdj700', {stock: 'FREEDJ', select: 'xdj700'}], ['xdj1000mk2', {}]]) {
+      const r = await go(k, '?panel', opts);
+      assert.match(r.p.stopped(), /\?panel is for stock 1\.15 on the XDJ-700/, k);
+      assert.equal(r.deck.lw.length, 0, k); assert.ok(!r.deck.cmds.includes('GD'), k);
+    }
+  });
+
+  it('?ports reads every port\'s control and data with BR only, and shows each pin', async () => {
+    const deck = new SimDeck('xdj700');
+    deck.mem.set(0x04050110, 0x40); deck.mem.set(0x04050111, 0x00);   // PJ: pin 3 an output
+    deck.mem.set(0x04050130, 0x08);                                    // driven high
+    const t = (await page({search: '?ports', deck}).click()).text();
+    const rows = t.match(/^P[A-Z] a405[0-9a-f]{4} CR [0-9a-f]{4} DR [0-9a-f]{2} {2}pins 7\.\.0 [HLio.]{8}$/gm) || [];
+    assert.equal(rows.length, 23, t.slice(-400));
+    assert.match(t, /^PJ a4050130 CR 0040 DR 08 {2}pins 7\.\.0 \.\.\.\.H\.\.\.$/m);
+    assert.equal(deck.lw.length, 0); assert.ok(!deck.cmds.includes('GD'));
+  });
+
+  it('?ports refuses under FreeDJ', async () => {
+    const r = await go('xdj700', '?ports', {stock: 'FREEDJ', select: 'xdj700'});
+    assert.match(r.p.stopped(), /\?ports reads stock firmware: power-cycle the deck first/);
+    assert.equal(r.deck.lw.length, 0);
   });
 });

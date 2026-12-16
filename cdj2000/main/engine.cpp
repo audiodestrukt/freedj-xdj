@@ -805,7 +805,7 @@ void browseBack()
 
 void begin()
 {
-    stream.begin(32u << 20);                     // 32 MB: three minutes around the playhead
+    stream.begin(DSPX_TWINDOW);                  // 32 MB: three minutes around the playhead (8 MB, 47 s, on the XDJ-700, as the DSP's ring)
     stems.begin(8u << 20);                       // 8 MB: 14 s of three stems at 48 kHz
     stems.check_pages(false);                    // FLAC's own CRCs only: hashing every page costs too much here
     ws.begin(2);
@@ -1140,6 +1140,15 @@ void service()
         else if (now - d.aloneSince > 2000000) { prolink::requestMaster(); d.aloneSince = 0; }
     } else {
         d.aloneSince = 0;
+    }
+
+    // Our DSP program stopped (dsp::lost()): the track's decode was there,
+    // so open it again, decoded here, and go on from the same place.
+    if (dsp::lost() && d.loaded && loaded_no > 0) {
+        const double at = d.pos;
+        const bool was = d.playing;
+        con_printf("deck: the DSP stopped: track %d again, decoded here\n", loaded_no);
+        if (load(loaded_no - 1)) { seek(at); d.playing = was; }
     }
 
     // Feed the DSP first, a block at a time while its ring has room.

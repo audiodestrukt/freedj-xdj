@@ -124,8 +124,41 @@ struct dspx_cmd {
 #define DSPX_TIN        0xC0A10000u                     /* the job's bytes */
 #define DSPX_TIN_BYTES  0x10000u
 #define DSPX_TPEAKS     0xC0A20000u                     /* the job's peaks: a byte per 128 frames from first / 128 */
-#define DSPX_TRACK      0xC2000000u                     /* the track ring: stereo int16 frames, L in the low half */
+/* The track ring: stereo int16 frames, L in the low half. The XDJ-700's
+   C6747 has 32 MB of SDRAM (stock's loader sets up and clears just that),
+   where 0xC2000000 is 0xC0000000 again: the ring wrote over this program
+   from 6 s into the track. There it takes 8 MB below the stems' rings
+   (DSPX_RING_AT(0) is unused since stage 3), and engine.cpp's window
+   shrinks to match. */
+#if defined(BOARD_XDJ700) || defined(DSPX_SDRAM_32MB)
+#define DSPX_TRACK      0xC0C00000u
+#define DSPX_TFRAMES    (1u << 21)                      /* 8 MB: 47 s at 44.1 kHz */
+#define DSPX_SDRAM_END  0xC2000000u                     /* 32 MB from 0xC0000000 */
+#else
+#define DSPX_TRACK      0xC2000000u
 #define DSPX_TFRAMES    (1u << 23)                      /* 32 MB: 190 s at 44.1 kHz */
+#define DSPX_SDRAM_END  0xC4000000u                     /* 64 MB (the XDJ-1000MK2) */
+#endif
+#define DSPX_TWINDOW    (DSPX_TFRAMES * 4u)             /* bytes: engine.cpp's decode window, which the ring holds */
+/* Past DSPX_SDRAM_END an address wraps round onto the program (tools/
+   test_dsp_layout.py checks the whole map; these, every build). */
+#ifdef __cplusplus
+#define DSPX_ASSERT static_assert
+#else
+#define DSPX_ASSERT _Static_assert
+#endif
+DSPX_ASSERT(DSPX_TRACK + DSPX_TWINDOW <= DSPX_SDRAM_END, "the track ring ends inside the DSP's SDRAM");
+DSPX_ASSERT(DSPX_RING_AT(DSPX_RINGS - 1) + DSPX_RFRAMES * 4u <= DSPX_SDRAM_END, "the stems' rings end inside the DSP's SDRAM");
+DSPX_ASSERT(DSPX_TRACK + DSPX_TWINDOW <= DSPX_RING_AT(1) || DSPX_TRACK >= DSPX_RING_AT(DSPX_RINGS - 1) + DSPX_RFRAMES * 4u,
+            "the track ring clear of the stems' rings");
+
+/* Where a sample sits in the 32-bit word McASP1 sends (DSPX_RING): the top
+   16 bits, left justified, on both decks. Stock 1.15 on the XDJ-700 fills
+   its McASP1 buffer with 24-bit samples in bits 31..8 (read off the deck
+   while it played), whatever its DAC's register 18 = 0x00 means there. */
+#define DSPX_DAC_SHIFT  16
+#define DSPX_DAC_WORD(s)  ((uint32_t)(uint16_t)(s) << DSPX_DAC_SHIFT)
+#define DSPX_DAC_SAMPLE(w) ((int16_t)((w) >> DSPX_DAC_SHIFT))
 #define DSPX_TMAXFR     48u                             /* MP3 frames a job */
 enum { DSPX_T_RESET = 1, DSPX_T_MP3 = 2, DSPX_T_PCM = 4, DSPX_T_MONO = 8, DSPX_T_FLAC = 16 };
 #define DSPX_TFLAC_INFO 36u                             /* FLAC: STREAMINFO's room at TIN's start */
