@@ -814,13 +814,25 @@ void begin()
 void add_track(const char *audio, const char *anlz, float bpm, uint32_t id, const char *key)
 {
     list.push_back(Track{audio, anlz, key ? key : "", bpm, id});
-    if (list.size() == 1) load(0);
+    if (list.size() == 1 && !d.loaded && !loading) load(0);   // not over a track already loaded (from a linked player)
 }
 
 int tracks() { return static_cast<int>(list.size()); }
 
 void eject()
 {
+    while (loading || linkStreaming) coop_yield();   // the link worker mid-load or mid read-ahead: let it finish
+    if (d.loaded && loaded_from) {
+        // The loaded track came over the link, not off this stick: it plays on.
+        // Only the stick's tracks and playlists go, and the list if it is open.
+        list.clear();
+        plTree.clear();
+        plEntries.clear();
+        if (d.browsing) { d.browsing = false; browseRows.clear(); d.selected = d.browseTop = 0; d.browseNode = 0; d.browseTree = false; }
+        generation++;
+        con_printf("deck: the stick's tracks gone; the LINK track plays on\n");
+        return;
+    }
     d.playing = d.previewing = d.looping = d.loopInSet = d.scratching = false;
     d.loaded = d.browsing = false;
     dsp::flush();                                // silence now, not after the ring
