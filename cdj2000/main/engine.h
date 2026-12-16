@@ -15,6 +15,9 @@ void add_track(const char *audio, const char *anlz, float bpm, uint32_t id, cons
 void add_playlist_node(uint32_t id, uint32_t parent, int sort, bool folder, const char *name);
 void add_playlist_entry(uint32_t playlist, uint32_t track, int idx);
 int  tracks();
+// The stick was pulled out: stop, unload, and forget its tracks and
+// playlists (main/stick.cpp). The next stick's add_track loads its first.
+void eject();
 void apply(const deck::Event &e);
 // Call every pass: decode ahead (within a time budget), then fill the DSP's
 // ring, then tell Link.

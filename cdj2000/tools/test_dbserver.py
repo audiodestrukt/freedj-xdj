@@ -8,7 +8,7 @@ to it, and a TCP client on raw frames, so nothing leaves QEMU's segment.
 
   [BOARD=xdj1000mk2] python3 tools/test_dbserver.py build/main.bin
 """
-import os, struct, subprocess, sys, time
+import os, socket, struct, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fatimage import make_image, anlz
 from pdbimage import export_pdb
@@ -118,10 +118,12 @@ def main(image):
     os.makedirs("build", exist_ok=True)
     make_image(stick, files)
     seg = Segment()
-    p = subprocess.Popen([QEMU, "-M", MACHINE, "-kernel", image, "-display", "none", "-monitor", "none",
+    mon = os.path.abspath("build/test_dbserver.monitor.sock")
+    if os.path.exists(mon): os.unlink(mon)
+    p = subprocess.Popen([QEMU, "-M", MACHINE, "-kernel", image, "-display", "none", "-monitor", f"unix:{mon},server,nowait",
                           "-serial", "stdio", "-serial", "null",
                           "-drive", f"if=none,id=usbstk,file={stick},format=raw,snapshot=on",
-                          "-device", "usb-storage,drive=usbstk,port=1",
+                          "-device", "usb-storage,drive=usbstk,port=1,id=usbstkdev",
                           "-netdev", f"socket,id=djlink,mcast={seg.group}:{seg.port},localaddr=127.0.0.1"],
                          stdout=subprocess.PIPE, stderr=open("build/test_dbserver.qemu.log", "w"), stdin=subprocess.DEVNULL)
     os.set_blocking(p.stdout.fileno(), False)
@@ -218,6 +220,24 @@ def main(image):
         check("and the session goes on after it", k == 0x4000)
         peer.pump(1.0)
         check("the deck keeps sending status while serving", len(peer.statuses) >= 5, f"{len(peer.statuses)}")
+
+        # The stick pulled out (main/stick.cpp): the dbserver forgets its
+        # tracks and playlists, and keeps answering, with nothing.
+        m = socket.socket(socket.AF_UNIX)
+        for _ in range(50):
+            try: m.connect(mon); break
+            except OSError: time.sleep(0.1)
+        m.sendall(b"device_del usbstkdev\n")
+        t0 = time.time()
+        while time.time() - t0 < 10 and "usb: stick removed" not in "".join(out): peer.pump(0.1)
+        m.close()
+        check("the stick pulled out is seen", "usb: stick removed" in "".join(out))
+        k, rows = menu(0x1004, [dmst(), 0])
+        check("then all tracks is empty", k == 0x4000 and rows == [], f"0x{k:04x} {[r[3] for r in rows]}")
+        k, rows = menu(0x1105, [dmst(), 0, 0, 1])
+        check("and so is the playlist tree", k == 0x4000 and rows == [], f"0x{k:04x} {[r[3] for r in rows]}")
+        _, k, a = ask(0x0000, [3])
+        check("and the session goes on", k == 0x4000)
     except Exception as e:
         check(f"no exception ({type(e).__name__}: {e})", False)
     finally:

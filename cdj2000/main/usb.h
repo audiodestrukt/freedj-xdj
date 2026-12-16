@@ -21,4 +21,20 @@ bool read_begin(uint32_t lba, uint32_t count, void *dst);
 int read_poll();
 // The data read since the last call, for the console: "N KB in M ms (DMA)".
 void stats(char *line, int len);
+
+// Hot-plug, polled (main/stick.cpp).
+// A device holds a data line up (SYSSTS0.LNST J or K) on the idle port: one
+// was just plugged in and has not been reset yet. Only meaningful while the
+// port is idle (before open_stick, or after close).
+bool line_attached();
+// The controller saw the stick go (INTSTS1.DTCH) since open_stick finished.
+bool detached();
+// read() calls in a row that failed (0 after one that worked, or responds()).
+int read_failures();
+// The stick still answers a TEST UNIT READY with a status wrapper (good or
+// not): it is there, whatever DTCH said.
+bool responds();
+// Forget the stick: its pipes NAK, the port stops sending SOFs (UACT off, as
+// stock leaves an empty port), so the next stick shows on the line again.
+void close();
 } // namespace usb

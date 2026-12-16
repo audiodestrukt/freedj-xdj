@@ -819,6 +819,32 @@ void add_track(const char *audio, const char *anlz, float bpm, uint32_t id, cons
 
 int tracks() { return static_cast<int>(list.size()); }
 
+void eject()
+{
+    d.playing = d.previewing = d.looping = d.loopInSet = d.scratching = false;
+    d.loaded = d.browsing = false;
+    dsp::flush();                                // silence now, not after the ring
+    stems.close();
+    stemsWas = -1;
+    stream.close();
+    list.clear();
+    plTree.clear();
+    plEntries.clear();
+    browseRows.clear();
+    d.selected = d.browseTop = 0;
+    d.browseNode = 0;
+    d.browseTree = false;
+    grid = rekordbox::Grid{};
+    for (auto &h : d.hot) h = HotCue{};
+    d.mem.clear();
+    d.cue = d.pos = 0;
+    loaded_id = 0;
+    loaded_key[0] = 0;
+    loaded_no = 0;
+    generation++;
+    con_printf("deck: ejected\n");
+}
+
 void add_playlist_node(uint32_t id, uint32_t parent, int sort, bool folder, const char *name)
 { plTree.push_back({id, parent, sort, folder, name}); }
 void add_playlist_entry(uint32_t playlist, uint32_t track, int idx)

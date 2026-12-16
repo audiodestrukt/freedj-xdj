@@ -101,6 +101,7 @@ bool find(const char *path, Dirent &out)
 
 bool mount()
 {
+    unmount();                                      // nothing cached from a stick before this one
     const uint8_t *s = sector(0);
     if (!s || s[510] != 0x55 || s[511] != 0xAA) return false;
     part_lba = 0;
@@ -293,5 +294,12 @@ int read_poll()
     // No DMA: the run by the CPU, now.
     if (!usb::read(lba, k, dst)) { bg.busy = false; return -1; }
     return 1;
+}
+
+void unmount()
+{
+    bg = Bg{};
+    sec_cached = 0xFFFFFFFFu;
+    spc = 0;
 }
 } // namespace fat

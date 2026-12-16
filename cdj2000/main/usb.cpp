@@ -24,6 +24,8 @@ constexpr uint32_t SYSCFG = 0x00, SYSSTS0 = 0x04, DVSTCTR0 = 0x08, CFIFO = 0x14,
 inline uint32_t PIPECTR(int n) { return 0x70 + 2 * (n - 1); }
 inline uint32_t PIPETRE(int n) { return 0x90 + 4 * (n - 1); }
 inline uint32_t PIPETRN(int n) { return 0x92 + 4 * (n - 1); }
+// DTCH / ATTCH: the port saw a device go / come (host mode).
+constexpr uint16_t DTCH = 0x1000, ATTCH = 0x0800;
 constexpr uint16_t FRDY = 0x2000, BCHG = 0x4000, SIGN = 0x0020, SACK = 0x0010, USBRST = 0x0040, UACT = 0x0010,
     SUREQ = 0x4000, CCPL = 0x0004, PID_BUF = 0x0001, SQCLR = 0x0100, BVAL = 0x8000, BCLR = 0x4000, DTLN = 0x0FFF;
 constexpr int kOut = 1, kIn = 2;
@@ -32,6 +34,7 @@ uint8_t addr_, ep_out_, ep_in_;
 uint16_t mps0_ = 8, mps_out_ = 64, mps_in_ = 64;
 uint32_t blocks_, block_size_ = 512, tag_ = 1;
 uint32_t stat_us, stat_bytes;
+int read_fails;                                // read() calls in a row that failed (read_failures)
 const char *scsi_why = "";                     // where the last SCSI command failed, for the console                   // data phases since the last stats(): time and bytes
 
 bool wait(uint32_t reg, uint16_t mask, uint32_t ms)
@@ -404,6 +407,8 @@ bool scsi(const uint8_t *cdb, int cdb_len, uint8_t *data, uint32_t data_len)
 bool open_stick(uint32_t ms)
 {
     con_printf("usb: before SYSCFG %04x SYSSTS0 %04x DVSTCTR0 %04x\n", r16(SYSCFG), r16(SYSSTS0), r16(DVSTCTR0));
+    // Nothing carried over from a stick before this one (hot-plug: main/stick.cpp).
+    addr_ = 0; ep_out_ = ep_in_ = 0; mps_out_ = mps_in_ = 64; blocks_ = 0; block_size_ = 512; read_fails = 0;
 #if BOARD_XDJ1000MK2
     // A program before us (a reload mid-read) may have left the DMA running
     // and the IN pipe on D0FIFO: a pipe on one FIFO port can't be selected
@@ -411,16 +416,18 @@ bool open_stick(uint32_t ms)
     p32(CHCR0) = 0;
     r16(D0FIFOSEL) = 0;
     r16(0x2C) = 0;                              // D1FIFOSEL
+    bg = Bg::Idle; dma_ok = true; dma_failed_once = false;   // each stick gets DMA again
 #endif
     // SCKE | HSE | DCFM (host) | DRPD (pull-downs) | USBE (the R8A66597 layout).
     // HSE lets the reset's chirp pick high speed: without it the stick ran
     // at full speed, 12 Mbit/s, about 1 MB/s read (stock reads it at high).
     r16(SYSCFG) = 0x04E1;
     r16(INTSTS1) = 0;
-    // BCHG tells us when a device comes or goes; SACK / SIGN end a setup
-    // stage. Enabled so the real controller latches them (Linux's driver
-    // does); the CPU's interrupts stay masked, we poll.
-    r16(INTENB1) = BCHG | SACK | SIGN;
+    // BCHG tells us when a device comes or goes, DTCH that it went (hot-plug:
+    // detached()); SACK / SIGN end a setup stage. Enabled so the real
+    // controller latches them (Linux's driver does); the CPU's interrupts
+    // stay masked, we poll.
+    r16(INTENB1) = BCHG | DTCH | SACK | SIGN;
     // Same for the pipes' ready / empty flags: with their enables clear the
     // real controller never sets BRDYSTS / BEMPSTS (the data sat in the FIFO,
     // FRDY set, with BRDYSTS 0). Every pipe: the bulk pipes need them too.
@@ -502,7 +509,54 @@ bool open_stick(uint32_t ms)
     block_size_ = static_cast<uint32_t>(cap[4]) << 24 | cap[5] << 16 | cap[6] << 8 | cap[7];
     con_printf("usb: stick ready, %u blocks of %u bytes (%u MB)\n", blocks_, block_size_,
                static_cast<unsigned>((static_cast<uint64_t>(blocks_) * block_size_) >> 20));
+    // The bus reset drove the line to SE0, which may have latched DTCH: only
+    // a detach from here on counts (detached()).
+    r16(INTSTS1) = static_cast<uint16_t>(~(DTCH | ATTCH | BCHG));
     return block_size_ == 512;
+}
+
+bool line_attached() { return (r16(SYSSTS0) & 3) != 0; }
+bool detached() { return (r16(INTSTS1) & DTCH) != 0; }
+int read_failures() { return read_fails; }
+
+bool responds()
+{
+#if BOARD_XDJ1000MK2
+    settle();
+#endif
+    if (!ep_in_ || !ep_out_) return false;
+    r16(INTSTS1) = static_cast<uint16_t>(~DTCH);   // asked afresh: a stick that answers was a false alarm
+    uint8_t cbw[31] = {0x55, 0x53, 0x42, 0x43};
+    const uint32_t tag = tag_++;
+    memcpy(cbw + 4, &tag, 4);
+    cbw[14] = 6;                                   // TEST UNIT READY: no data phase, the CDB all zeros
+    if (!bulk_out(cbw, 31)) return false;
+    uint8_t csw[13];
+    if (bulk_in(csw, 13) != 13) return false;
+    uint32_t sig;
+    memcpy(&sig, csw, 4);
+    if (sig != 0x53425355u) return false;
+    read_fails = 0;                                // passed or failed (UNIT ATTENTION, say): someone answered
+    return true;
+}
+
+void close()
+{
+#if BOARD_XDJ1000MK2
+    if (bg == Bg::Busy) dma_stop(bg_len, true);    // gone mid-read: stop the channel, no complaint
+    bg = Bg::Idle;
+    r16(D0FIFOSEL) = 0;
+#endif
+    for (int p = kOut; p <= kIn; p++) {
+        if ((r16(PIPECTR(p)) & 3) == 3) r16(PIPECTR(p)) = 2;   // out of STALL by STALL10, as reset_recovery
+        r16(PIPECTR(p)) = 0;                       // PID NAK
+        r16(PIPETRE(p)) = 0;
+    }
+    fifo_select(0);
+    r16(CFIFOCTR) = BCLR;
+    r16(DVSTCTR0) = 0;                             // UACT off: no SOFs to an empty port (stock's idle value)
+    addr_ = 0; ep_out_ = ep_in_ = 0; blocks_ = 0;
+    r16(INTSTS1) = static_cast<uint16_t>(~(DTCH | ATTCH | BCHG));
 }
 
 uint32_t blocks() { return blocks_; }
@@ -521,6 +575,7 @@ uint32_t block_size() { return block_size_; }
 
 bool read(uint32_t lba, uint32_t count, void *dst)
 {
+    if (!blocks_) return false;                         // no stick (never opened, or pulled out: close())
 #if BOARD_XDJ1000MK2
     settle();
 #endif
@@ -539,16 +594,18 @@ bool read(uint32_t lba, uint32_t count, void *dst)
                 if (scsi(cdb, 10, p, n * 512)) { lba += n; count -= n; p += n * 512; continue; }
             }
 #endif
+            read_fails++;
             return false;
         }
         lba += n; count -= n; p += n * 512;
     }
+    read_fails = 0;
     return true;
 }
 #if BOARD_XDJ1000MK2
 bool read_begin(uint32_t lba, uint32_t count, void *dst)
 {
-    if (bg != Bg::Idle || !dma_ok || !count || count > 128 || (reinterpret_cast<uintptr_t>(dst) & 3) || mps_in_ % 4)
+    if (!blocks_ || bg != Bg::Idle || !dma_ok || !count || count > 128 || (reinterpret_cast<uintptr_t>(dst) & 3) || mps_in_ % 4)
         return false;
     const int64_t t0 = tmu_us64();
     const uint32_t len = count * 512;
