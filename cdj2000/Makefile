@@ -310,5 +310,9 @@ clean:
 EMU_IMG ?= freedj-emu
 emu-image:
 	docker build -t $(EMU_IMG) -f tools/Dockerfile.emu tools
+# Every test runs, whatever the ones before it did; the failed ones are listed last.
 test-emu-docker:
-	docker run --rm --init -u $(shell id -u):$(shell id -g) -v $(abspath $(CURDIR)/..):/w -w /w/cdj2000 $(EMU_IMG) make -k BOARD=$(BOARD) test-emu
+	docker run --rm --init -u $(shell id -u):$(shell id -g) -v $(abspath $(CURDIR)/..):/w -w /w/cdj2000 $(EMU_IMG) sh -c '\
+	  make -s -n BOARD=$(BOARD) test-emu > /tmp/tests; bad=""; \
+	  while read -r t; do echo; echo "=== $$t"; sh -c "$$t" </dev/null || bad="$$bad\n  $$t"; done < /tmp/tests; \
+	  echo; if [ -n "$$bad" ]; then printf "FAILED:$$bad\n"; exit 1; fi; echo "every emulator test passed"'
