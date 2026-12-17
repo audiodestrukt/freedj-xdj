@@ -263,6 +263,7 @@ test: $(B)/main.bin build/gui.flash test-hid test-stick
 	python3 tools/test_color.py $(B)/main.bin
 	python3 tools/test_touch.py $(B)/main.bin
 	python3 tools/test_browse.py $(B)/main.bin
+	python3 tools/test_taglist.py $(B)/main.bin
 	python3 tools/test_playlist.py $(B)/main.bin
 	python3 tools/test_menu.py $(B)/main.bin
 	python3 tools/test_screen.py $(B)/main.bin
@@ -286,6 +287,7 @@ test: $(B)/main.bin test-hid test-stick test-dsp-layout
 	BOARD=$(BOARD) python3 tools/test_color.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_touch.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_browse.py $(B)/main.bin
+	BOARD=$(BOARD) python3 tools/test_taglist.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_playlist.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_menu.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_nfs.py $(B)/main.bin

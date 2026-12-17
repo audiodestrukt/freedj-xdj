@@ -44,6 +44,8 @@ const char* typeName(Type t)
     case Type::Touch:        return "touch";
     case Type::Menu:         return "menu";
     case Type::Stem:         return "stem";
+    case Type::TagTrack:     return "tag track";
+    case Type::TagList:      return "tag list";
     }
     return "?";
 }

@@ -53,6 +53,8 @@ enum class Type : uint8_t {
     Touch,        // touch screen: delta = x (px), position = y (px); pressed = down
     Menu,         // toggle the Utility (settings) overlay
     Stem,         // prepared stems: delta = 1 drums, 2 vocal, 3 harmonics (toggle mute on press), 4 = all back on
+    TagTrack,     // tag (or untag) the highlighted track, else the loaded one
+    TagList,      // open or close the tag list
 };
 
 enum : uint8_t { DeckA = 0, DeckB = 1, DeckAny = 0xFF };

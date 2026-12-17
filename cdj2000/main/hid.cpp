@@ -60,6 +60,7 @@ constexpr Bind kBind[] = {
     {Ctl::TempoReset, Type::TempoReset, 0, 0},
     {Ctl::BrowsePush, Type::Load, 0, 0},      {Ctl::Back, Type::Back, 0, 0},
     {Ctl::Menu, Type::Menu, 0, 0},            {Ctl::Quantize, Type::Quantize, 0, 0},
+    {Ctl::TagTrack, Type::TagTrack, 0, 0},
 };
 
 Out control(Ctl c, bool pressed)
