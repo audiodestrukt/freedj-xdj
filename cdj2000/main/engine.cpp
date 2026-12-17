@@ -72,7 +72,8 @@ std::vector<PlEntry> plEntries;
 // The rows of the browse view as it stands (rebuilt on each navigation).
 // kind: 0 folder, 1 playlist, 2 track (ref = list index), 3 all-tracks,
 // 4 a linked player's media (ref = its player number), 5 one of its tracks (ref = linkList index),
-// 6 a note (nothing to open: "no linked media").
+// 6 a note (nothing to open: "no linked media"), 7 the tag list's tag / remove
+// the loaded track, 8 a tagged track (ref = tags index).
 struct BrowseRow { std::string label, tag; int kind; uint32_t ref; };
 // The tracks of the linked player being browsed (LINK), from its dbserver.
 // From its dbserver, or (a player without one, as FreeDJ's ESP deck) its
@@ -80,6 +81,15 @@ struct BrowseRow { std::string label, tag; int kind; uint32_t ref; };
 struct LinkTrack { uint8_t player; uint32_t ip, id; std::string title, key, path, anlz; };
 std::vector<LinkTrack> linkList;
 std::vector<BrowseRow> browseRows;
+
+// The tag list (TAG LIST): tracks tagged with TAG TRACK, or with the list's
+// first row (the XDJ-700 has no TAG TRACK key mapped yet), up to 100 as on
+// the unit. A stick track is known by its path, a linked player's by player
+// and ID. Kept in memory; the stick's tags go when the stick does.
+struct Tag { uint8_t player; uint32_t id; std::string audio, label, key; LinkTrack link; };
+std::vector<Tag> tags;
+constexpr size_t kTagsMax = 100;
+LinkTrack loadedLink;            // the loaded track's, when it came over the link (to tag it)
 
 struct HotCue { bool set = false, loop = false; double start = 0, end = 0; };
 struct Deck {
@@ -98,7 +108,7 @@ struct Deck {
     bool browseTree = false;      // Tree view (folders/playlists) vs Tracks view
     uint32_t browseNode = 0;      // current folder (Tree) or playlist (Tracks); 0 = root/all
     uint8_t browseLink = 0;       // the linked player whose tracks are listed (LINK); 0 = our stick
-    uint8_t browseSrc = 0;        // what the list browses: 0 everything (BROWSE), 1 our stick (USB key), 2 linked media (LINK key)
+    uint8_t browseSrc = 0;        // what the list browses: 0 everything (BROWSE), 1 our stick (USB key), 2 linked media (LINK key), 3 the tag list
     int browseTop = 0;             // first visible row of the browse list
     int waveZoom = 0;             // detailed-waveform zoom level (0 = default)
     bool menuOpen = false;        // the Utility (settings) overlay
@@ -260,6 +270,7 @@ bool loadLink(int k)
         if (!loadPath(at + lt.path, lt.anlz.empty() ? "" : at + lt.anlz, lt.id, lt.key, nullptr, nullptr, k + 1, lt.player)) {
             con_printf("deck: LINK load failed\n"); return false;
         }
+        loadedLink = lt;
         linkPrefill();
         con_printf("deck: LINK loaded in %u ms\n", static_cast<unsigned>((tmu_us() - t0) / 1000));
         return true;
@@ -281,6 +292,7 @@ bool loadLink(int k)
     con_printf("deck: LINK player %u track %u: %s (%u beats; asked in %u ms)\n", lt.player, static_cast<unsigned>(lt.id), audio.c_str(),
                static_cast<unsigned>(beats.size()), static_cast<unsigned>((tmu_us() - t0) / 1000));
     if (!loadPath(audio, "", lt.id, lt.key, &beats, &preview, k + 1, lt.player)) { con_printf("deck: LINK load failed\n"); return false; }
+    loadedLink = lt;
     linkPrefill();
     con_printf("deck: LINK loaded in %u ms\n", static_cast<unsigned>((tmu_us() - t0) / 1000));
     return true;
@@ -703,10 +715,68 @@ void linkPost(LinkJob job, uint8_t player, int row)
     linkJobPlayer = player; linkJobRow = row; linkJob = job;
 }
 
+int tagFind(const Tag &t)
+{
+    for (int i = 0; i < static_cast<int>(tags.size()); i++)
+        if (tags[i].player == t.player && (t.player ? tags[i].id == t.id : tags[i].audio == t.audio)) return i;
+    return -1;
+}
+bool tagged(const Tag &t) { return tagFind(t) >= 0; }
+Tag tagOfStick(int i) { const Track &t = list[i]; return Tag{0, t.id, t.audio, baseOf(t.audio), t.key, LinkTrack{}}; }
+Tag tagOfLink(const LinkTrack &lt) { return Tag{lt.player, lt.id, "", lt.title, lt.key, lt}; }
+// The loaded track as a tag: false with none loaded.
+bool tagOfLoaded(Tag &t)
+{
+    if (!d.loaded) return false;
+    if (loaded_from) { t = tagOfLink(loadedLink); return true; }
+    if (loaded_no < 1 || loaded_no > static_cast<int>(list.size())) return false;
+    t = tagOfStick(loaded_no - 1);
+    return true;
+}
+void tagToggle(const Tag &t)
+{
+    const int i = tagFind(t);
+    if (i >= 0) {
+        tags.erase(tags.begin() + i);
+        con_printf("deck: untagged %s (%d tagged)\n", t.label.c_str(), static_cast<int>(tags.size()));
+    } else if (tags.size() >= kTagsMax) {
+        con_printf("deck: the tag list is full (%d)\n", static_cast<int>(kTagsMax));
+    } else {
+        tags.push_back(t);
+        con_printf("deck: tagged %s (%d tagged)\n", t.label.c_str(), static_cast<int>(tags.size()));
+    }
+}
+// Load a tagged track: the stick's by its path, a linked player's through
+// the link worker, as from that player's list.
+void tagLoad(int i)
+{
+    if (i < 0 || i >= static_cast<int>(tags.size())) return;
+    const Tag t = tags[i];
+    if (t.player) {
+        int k = 0;
+        for (; k < static_cast<int>(linkList.size()); k++) if (linkList[k].player == t.player && linkList[k].id == t.id) break;
+        if (k == static_cast<int>(linkList.size())) linkList.push_back(t.link);
+        d.browsing = false; con_printf("deck: tag list load %d %s\n", i + 1, t.label.c_str());
+        linkPost(LinkJob::Load, 0, k);
+        return;
+    }
+    for (int k = 0; k < static_cast<int>(list.size()); k++)
+        if (list[k].audio == t.audio) { load(k); d.browsing = false; con_printf("deck: tag list load %d %s\n", i + 1, t.label.c_str()); return; }
+    con_printf("deck: tag list: %s is not on the stick\n", t.label.c_str());
+}
+
 void browseRebuild()
 {
     browseRows.clear();
-    if (d.browseLink) {                               // a linked player's tracks
+    if (d.browseSrc == 3) {                           // the tag list: the loaded track's row, then the tags
+        Tag lt;
+        if (tagOfLoaded(lt)) {
+            const bool on = tagged(lt);
+            browseRows.push_back({on ? "Remove the loaded track" : "Tag the loaded track", on ? "-" : "+", 7, 0});
+        }
+        if (tags.empty()) browseRows.push_back({"No tagged tracks", "", 6, 0});
+        for (int i = 0; i < static_cast<int>(tags.size()); i++) browseRows.push_back({tags[i].label, tags[i].key, 8, static_cast<uint32_t>(i)});
+    } else if (d.browseLink) {                        // a linked player's tracks
         for (int i = 0; i < static_cast<int>(linkList.size()); i++) browseRows.push_back({linkList[i].title, linkList[i].key, 5, static_cast<uint32_t>(i)});
     } else if (d.browseTree) {                        // folders + playlists at this node
         if (d.browseNode == 0 && !list.empty() && d.browseSrc != 2) browseRows.push_back({"All Tracks", "ALL", 3, 0});
@@ -733,6 +803,10 @@ void browseRebuild()
         std::sort(es.begin(), es.end(), [](const PlEntry *a, const PlEntry *b) { return a->idx < b->idx; });
         for (const PlEntry *e : es) { const int li = trackIndexById(e->track); if (li >= 0) browseRows.push_back({baseOf(list[li].audio), list[li].key, 2, static_cast<uint32_t>(li)}); }
     }
+    if (!tags.empty())                                // a tagged track is marked, wherever it is listed
+        for (BrowseRow &r : browseRows)
+            if ((r.kind == 2 && tagged(tagOfStick(static_cast<int>(r.ref)))) ||
+                (r.kind == 5 && r.ref < linkList.size() && tagged(tagOfLink(linkList[r.ref])))) r.label = "* " + r.label;
     const int n = static_cast<int>(browseRows.size());
     if (d.selected >= n) d.selected = n ? n - 1 : 0;
     if (d.selected < 0) d.selected = 0;
@@ -743,22 +817,34 @@ void browseScroll()
     if (d.selected < d.browseTop) d.browseTop = d.selected;
     if (d.selected >= d.browseTop + kBrowseRowsMax) d.browseTop = d.selected - kBrowseRowsMax + 1;
 }
+// The list rebuilt where it stands (a tag changed): the highlight and scroll kept.
+void browseRefresh()
+{
+    const int sel = d.selected, top = d.browseTop;
+    browseRebuild();
+    const int n = static_cast<int>(browseRows.size());
+    d.selected = sel < n ? sel : n ? n - 1 : 0;
+    d.browseTop = top;
+    browseScroll();
+}
 // Open the list at its root: everything (BROWSE), our stick (the USB key)
 // or the linked players' media (the LINK key), as the unit's source keys.
 void browseOpen(uint8_t src = 0)
 {
     prolink::Source s[8];
     d.browseSrc = src;
-    d.browseTree = src == 2 || !plTree.empty() || (src == 0 && linkSources(s, 8) > 0);
+    d.browseTree = src != 3 && (src == 2 || !plTree.empty() || (src == 0 && linkSources(s, 8) > 0));
     d.browsing = true; d.menuOpen = false; d.browseNode = 0; d.browseLink = 0; d.selected = 0;
     browseRebuild();
-    con_printf("deck: browse %s, %d rows\n", src == 2 ? "LINK" : src == 1 ? "USB" : "all", static_cast<int>(browseRows.size()));
+    con_printf("deck: browse %s, %d rows\n", src == 3 ? "TAG LIST" : src == 2 ? "LINK" : src == 1 ? "USB" : "all", static_cast<int>(browseRows.size()));
 }
 void browseActivate(int row)
 {
     if (row < 0 || row >= static_cast<int>(browseRows.size())) return;
     const BrowseRow r = browseRows[row];
     if (r.kind == 6) return;                          // a note
+    if (r.kind == 7) { Tag t; if (tagOfLoaded(t)) tagToggle(t); browseRefresh(); return; }
+    if (r.kind == 8) { tagLoad(static_cast<int>(r.ref)); return; }
     if (r.kind == 2) { load(static_cast<int>(r.ref)); d.browsing = false; con_printf("deck: browse load %d %s\n", row + 1, r.label.c_str()); return; }
     if (r.kind == 5) {                                // a linked player's track: loaded by the link worker
         d.browsing = false; con_printf("deck: browse load %d %s\n", row + 1, r.label.c_str());
@@ -789,6 +875,7 @@ void menuCycle(int i)                             // cycle the selected Utility 
 void browseBack()
 {
     prolink::Source src[8];
+    if (d.browseSrc == 3) { d.browsing = false; con_printf("deck: tag list closed\n"); return; }   // one level: BACK closes it
     if (d.browseLink) {                                       // out of a linked player's tracks, to the root
         d.browseLink = 0; d.browseTree = true; d.browseNode = 0;
     } else if (!d.browseTree) {
@@ -828,6 +915,7 @@ void eject()
         list.clear();
         plTree.clear();
         plEntries.clear();
+        tags.erase(std::remove_if(tags.begin(), tags.end(), [](const Tag &t) { return !t.player; }), tags.end());
         if (d.browsing) { d.browsing = false; browseRows.clear(); d.selected = d.browseTop = 0; d.browseNode = 0; d.browseTree = false; }
         generation++;
         con_printf("deck: the stick's tracks gone; the LINK track plays on\n");
@@ -842,6 +930,7 @@ void eject()
     list.clear();
     plTree.clear();
     plEntries.clear();
+    tags.erase(std::remove_if(tags.begin(), tags.end(), [](const Tag &t) { return !t.player; }), tags.end());
     browseRows.clear();
     d.selected = d.browseTop = 0;
     d.browseNode = 0;
@@ -890,6 +979,29 @@ void apply(const deck::Event &e)
         d.selected = ((d.selected + e.delta) % n + n) % n;
         browseScroll();
         con_printf("deck: browse %d/%d %s\n", d.selected + 1, n, browseRows[d.selected].label.c_str());
+        break;
+    }
+    case Type::TagList:                          // TAG LIST: toggles the list of tagged tracks
+        if (!e.pressed) break;
+        if (d.browsing && d.browseSrc == 3) { d.browsing = false; con_printf("deck: tag list closed\n"); }
+        else browseOpen(3);
+        break;
+    case Type::TagTrack: {                       // TAG TRACK: the highlighted track, or (no list) the loaded one
+        if (!e.pressed || d.menuOpen) break;
+        Tag t;
+        bool have = false;
+        if (d.browsing) {
+            if (d.selected >= 0 && d.selected < static_cast<int>(browseRows.size())) {
+                const BrowseRow &r = browseRows[d.selected];
+                if (r.kind == 2) { t = tagOfStick(static_cast<int>(r.ref)); have = true; }
+                else if (r.kind == 5 && r.ref < linkList.size()) { t = tagOfLink(linkList[r.ref]); have = true; }
+                else if (r.kind == 8 && r.ref < tags.size()) { t = tags[r.ref]; have = true; }
+                else if (r.kind == 7) have = tagOfLoaded(t);
+            }
+        } else have = tagOfLoaded(t);
+        if (!have) { con_printf("deck: no track to tag\n"); break; }
+        tagToggle(t);
+        if (d.browsing) browseRefresh();
         break;
     }
     case Type::Back:
@@ -1046,7 +1158,8 @@ void apply(const deck::Event &e)
         case XDJ_STEM: case XDJ_STEM + 1: case XDJ_STEM + 2: case XDJ_STEM + 3:
             if (d.perform) press(Type::Stem, static_cast<int16_t>(hit - XDJ_STEM + 1));
             break;
-        case XDJ_KEY_TAGLIST: case XDJ_KEY_INFO:
+        case XDJ_KEY_TAGLIST: press(Type::TagList); break;
+        case XDJ_KEY_INFO:
             con_printf("deck: that screen isn't there yet\n");
             break;
         case XDJ_LINK: browseOpen(2); break;     // the linked players' media

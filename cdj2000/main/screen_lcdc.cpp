@@ -242,7 +242,7 @@ void service()
     static dd_xdj xx;
     xx.sync = v.sync; xx.master = v.master; xx.slip = v.slip; xx.quantize = 1;
     xx.linked = v.linked; xx.auto_cue = v.auto_cue; xx.player = v.player;
-    xx.active_key = engine::menu_open() ? 3 : engine::browsing() ? 0 : v.perform ? 4 : -1;
+    xx.active_key = engine::menu_open() ? 3 : engine::browsing() ? (engine::browse_source() == 3 ? 1 : 0) : v.perform ? 4 : -1;
     xx.perform = v.perform; xx.stems = v.stems; xx.stem_on = v.stem_on;
     xx.track_no = v.track_no; xx.source = v.source; xx.browse_src = engine::browse_source(); xx.mem_n = v.mem_n;
     for (int i = 0; i < v.mem_n; i++) xx.mem_ms[i] = v.mem_ms[i];
@@ -267,6 +267,7 @@ void service()
         }
         f.browsing = 1; f.browse_titles = titles; f.browse_keys = keys; f.browse_rows = rows;
         f.browse_sel = engine::browse_sel() - base; f.browse_total = total; f.browse_base = base;
+        if (engine::browse_source() == 3) f.list_title = "TAG LIST";
     }
     dd_draw(&f, pos_ms);
     t0 = tmu_us();
