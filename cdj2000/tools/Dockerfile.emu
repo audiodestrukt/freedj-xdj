@@ -12,12 +12,17 @@ ARG EMU_REPO=https://github.com/Stijn-Jacobs/cdj-nxs2-qemu
 ARG EMU_COMMIT=c9c69f2a6e01888d086c37e293595ec5ad942fd2
 RUN git init -q /emu && cd /emu && git fetch -q --depth 1 $EMU_REPO $EMU_COMMIT && git checkout -q FETCH_HEAD \
     && QEMU_BUILD=/build bash build.sh source main \
-    && strip -o /qemu-system-sh4 /build/qemu-system-sh4
+    && strip -o /qemu-system-sh4 /build/qemu-system-sh4 \
+    && C66X_JIT_LIBDIR=/c6xlib bash build.sh dsp
 
 FROM ubuntu:24.04
-RUN apt-get update && apt-get install -y --no-install-recommends make python3 flac ffmpeg libglib2.0-0t64 libpixman-1-0 zlib1g \
+# gcc: the DSP core's run-time JIT (C66X_JIT_AUTO) compiles the DSP program's
+# hot code with it; interpreted alone, the DSP runs slower than real time.
+RUN apt-get update && apt-get install -y --no-install-recommends make python3 flac ffmpeg libglib2.0-0t64 libpixman-1-0 zlib1g gcc libc6-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /qemu-system-sh4 /opt/emu/bin/qemu-system-sh4
 COPY --from=build /emu/qemu-src/pc-bios /opt/emu/share/qemu
+COPY --from=build /emu/hw/cdj/c6x /opt/emu/c6x
+COPY --from=build /c6xlib/libc66x.so /opt/emu/lib/libc66x.so
 RUN ldd /opt/emu/bin/qemu-system-sh4 && /opt/emu/bin/qemu-system-sh4 -M help | grep -q xdj700
-ENV CDJ_QEMU=/opt/emu/bin/qemu-system-sh4
+ENV CDJ_QEMU=/opt/emu/bin/qemu-system-sh4 C66X_JIT_GEN=/opt/emu/c6x/tools/dsp_jitgen.py C66X_JIT_LIB=/opt/emu/lib/libc66x.so

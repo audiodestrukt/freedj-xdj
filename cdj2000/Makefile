@@ -311,8 +311,14 @@ EMU_IMG ?= freedj-emu
 emu-image:
 	docker build -t $(EMU_IMG) -f tools/Dockerfile.emu tools
 # Every test runs, whatever the ones before it did; the failed ones are listed last.
+# The DSP's JIT is warmed first (tools/emu_warm.py), its modules kept in
+# $(B)/jit; EMU_JIT=0 runs the DSP interpreted.
+EMU_JIT ?= 1
 test-emu-docker:
-	docker run --rm --init -u $(shell id -u):$(shell id -g) -v $(abspath $(CURDIR)/..):/w -w /w/cdj2000 $(EMU_IMG) sh -c '\
+	docker run --rm --init -u $(shell id -u):$(shell id -g) -e HOME=/tmp -e BOARD=$(BOARD) \
+	  $(if $(filter 1,$(EMU_JIT)),-e C66X_JIT_AUTO=/w/cdj2000/$(B)/jit) \
+	  -v $(abspath $(CURDIR)/..):/w -w /w/cdj2000 $(EMU_IMG) sh -c '\
+	  python3 tools/emu_warm.py; \
 	  make -s -n BOARD=$(BOARD) test-emu > /tmp/tests; bad=""; \
 	  while read -r t; do echo; echo "=== $$t"; sh -c "$$t" </dev/null || bad="$$bad\n  $$t"; done < /tmp/tests; \
 	  echo; if [ -n "$$bad" ]; then printf "FAILED:$$bad\n"; exit 1; fi; echo "every emulator test passed"'

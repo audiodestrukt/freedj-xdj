@@ -116,7 +116,7 @@ jobs:
   emulator-tests:
     needs: [firmware, emulator-image]
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -144,5 +144,6 @@ jobs:
           name: emulator-logs-${{ matrix.board }}
           path: |
             cdj2000/build/*.log
+            cdj2000/build-*/jit/*/gen.log
             cdj2000/build/*.ppm
           retention-days: 7
