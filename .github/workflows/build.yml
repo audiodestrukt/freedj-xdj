@@ -1,0 +1,81 @@
+# Every PR and push to main: cross-compile the firmware as it is deployed
+# (SQ=1, both XDJs, and the CDJ-2000's main image), build the installer's
+# payloads, and run the tests that need no emulator. The emulator tests
+# (make test) need cdj-nxs2-qemu and are not run here.
+name: Build
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  host-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Web installer, against a simulated deck
+        run: make test-web
+      - name: Control maps and stick hot-plug
+        run: make -C cdj2000 test-hid test-stick
+
+  firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      # tools/font.py bakes DejaVu into the image with Pillow.
+      - name: Fonts and Pillow
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-dejavu-core python3-pil
+
+      # The toolchains are GCC built from source: kept until a Dockerfile changes.
+      # A PR reads the cache main saved, so only the first run is slow.
+      - name: Toolchain cache
+        id: toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/toolchain.tar.zst
+          key: toolchain-${{ runner.arch }}-${{ hashFiles('cdj2000/tools/Dockerfile', 'cdj2000/tools/Dockerfile.c6x', 'cdj2000/tools/Dockerfile.c6x-gcc') }}
+      - name: Load the toolchains
+        if: steps.toolchain.outputs.cache-hit == 'true'
+        run: zstd -dc ~/toolchain.tar.zst | docker load
+      - name: Build the toolchains
+        if: steps.toolchain.outputs.cache-hit != 'true'
+        run: |
+          set -o pipefail
+          docker build -t freedj-sh4-gcc cdj2000/tools
+          docker build -t freedj-c6x-as -f cdj2000/tools/Dockerfile.c6x cdj2000/tools
+          docker build -t freedj-c6x-gcc -f cdj2000/tools/Dockerfile.c6x-gcc cdj2000/tools
+          docker save freedj-sh4-gcc freedj-c6x-as freedj-c6x-gcc | zstd -T0 -o ~/toolchain.tar.zst
+
+      - name: XDJ-1000MK2 and XDJ-700 images, and their DSP memory maps
+        run: make -C cdj2000 test-dsp-layout SQ=1
+      - name: CDJ-2000 main image
+        run: make -C cdj2000 BOARD=cdj2000 build/main.bin
+      - name: Installer payloads
+        run: make -C host/payloads fastload.bin fastload_xdj700.bin takeover.bin dspregs_xdj700.bin peek_xdj700.bin
+
+      - name: Sizes and checksums
+        run: |
+          {
+            echo '```'
+            wc -c cdj2000/build*/main.bin host/payloads/*.bin
+            sha256sum cdj2000/build*/main.bin host/payloads/*.bin
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            cdj2000/build*/main.bin
+            host/payloads/*.bin
+          if-no-files-found: error
+          retention-days: 30
