@@ -1,0 +1,23 @@
+# cdj-nxs2-qemu's qemu-system-sh4 (the emulated decks) and what the emulator
+# tests use, for CI and for hosts without a build of it. No vendor firmware.
+#   docker build -t freedj-emu -f tools/Dockerfile.emu tools
+# EMU_COMMIT is cdj-nxs2-qemu's PR #36: the XDJ-700's 32 MB of DSP SDRAM and
+# CDJ_C6747_STALL_MS, which test_longplay and test_dsp_watchdog need. Move it
+# to a commit on main once that is merged.
+FROM ubuntu:24.04 AS build
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential git ca-certificates ninja-build meson pkg-config \
+      python3-venv flex bison libglib2.0-dev libpixman-1-dev zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+ARG EMU_REPO=https://github.com/Stijn-Jacobs/cdj-nxs2-qemu
+ARG EMU_COMMIT=c9c69f2a6e01888d086c37e293595ec5ad942fd2
+RUN git init -q /emu && cd /emu && git fetch -q --depth 1 $EMU_REPO $EMU_COMMIT && git checkout -q FETCH_HEAD \
+    && QEMU_BUILD=/build bash build.sh source main \
+    && strip -o /qemu-system-sh4 /build/qemu-system-sh4
+
+FROM ubuntu:24.04
+RUN apt-get update && apt-get install -y --no-install-recommends make python3 flac ffmpeg libglib2.0-0t64 libpixman-1-0 zlib1g \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /qemu-system-sh4 /opt/emu/bin/qemu-system-sh4
+COPY --from=build /emu/qemu-src/pc-bios /opt/emu/share/qemu
+RUN ldd /opt/emu/bin/qemu-system-sh4 && /opt/emu/bin/qemu-system-sh4 -M help | grep -q xdj700
+ENV CDJ_QEMU=/opt/emu/bin/qemu-system-sh4

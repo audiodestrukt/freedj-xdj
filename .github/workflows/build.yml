@@ -1,7 +1,8 @@
 # Every PR and push to main: cross-compile the firmware as it is deployed
 # (SQ=1, both XDJs, and the CDJ-2000's main image), build the installer's
-# payloads, and run the tests that need no emulator. The emulator tests
-# (make test) need cdj-nxs2-qemu and are not run here.
+# payloads, and run the tests that need no emulator. Then the emulator tests
+# on both XDJs, on cdj-nxs2-qemu from tools/Dockerfile.emu (the images built
+# SQ=0: QEMU does not model the store queues' ordering).
 name: Build
 on:
   pull_request:
@@ -79,3 +80,67 @@ jobs:
             host/payloads/*.bin
           if-no-files-found: error
           retention-days: 30
+
+      # After the upload: the same trees rebuilt without the store queues.
+      - name: The XDJ images for the emulator (SQ=0)
+        run: make -C cdj2000 BOARD=xdj1000mk2 && make -C cdj2000 BOARD=xdj700
+      - uses: actions/upload-artifact@v4
+        with:
+          name: emulator-images
+          path: |
+            cdj2000/build-xdj*/main.bin
+            cdj2000/build/*.idle
+          if-no-files-found: error
+          retention-days: 3
+
+  # cdj-nxs2-qemu, built once and kept until tools/Dockerfile.emu changes.
+  emulator-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Emulator cache
+        id: emu
+        uses: actions/cache@v4
+        with:
+          path: ~/emu.tar.zst
+          key: emu-${{ runner.arch }}-${{ hashFiles('cdj2000/tools/Dockerfile.emu') }}
+          lookup-only: true
+      - name: Build the emulator
+        if: steps.emu.outputs.cache-hit != 'true'
+        run: |
+          set -o pipefail
+          make -C cdj2000 emu-image
+          docker save freedj-emu | zstd -T0 -o ~/emu.tar.zst
+
+  emulator-tests:
+    needs: [firmware, emulator-image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [xdj1000mk2, xdj700]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/emu.tar.zst
+          key: emu-${{ runner.arch }}-${{ hashFiles('cdj2000/tools/Dockerfile.emu') }}
+          fail-on-cache-miss: true
+      - name: Load the emulator
+        run: zstd -dc ~/emu.tar.zst | docker load
+      - uses: actions/download-artifact@v4
+        with:
+          name: emulator-images
+          path: cdj2000
+      - name: Emulator tests
+        run: make -C cdj2000 BOARD=${{ matrix.board }} test-emu-docker
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: emulator-logs-${{ matrix.board }}
+          path: |
+            cdj2000/build/*.log
+            cdj2000/build/*.ppm
+          retention-days: 7

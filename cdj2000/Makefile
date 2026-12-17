@@ -251,6 +251,9 @@ emu: $(B)/main.bin build/gui.flash
 # its own 32 MB and has CDJ_C6747_STALL_MS.
 ifeq ($(BOARD),cdj2000)
 test: $(B)/main.bin build/gui.flash test-hid test-stick
+	$(MAKE) test-emu
+# The emulator tests alone, on the images as they are built (SQ=0).
+test-emu:
 	python3 tools/test_splash.py $(B)/main.bin
 	python3 tools/test_panel.py $(B)/main.bin
 	python3 tools/test_link.py $(B)/main.bin
@@ -272,6 +275,8 @@ test: $(B)/main.bin build/gui.flash test-hid test-stick
 	python3 tools/test_dbserver.py $(B)/main.bin
 else
 test: $(B)/main.bin test-hid test-stick test-dsp-layout
+	$(MAKE) test-emu
+test-emu:
 	BOARD=$(BOARD) python3 tools/test_panel.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_audio.py $(B)/main.bin
 	BOARD=$(BOARD) TRACK_FORMAT=flac16 python3 tools/test_audio.py $(B)/main.bin
@@ -298,4 +303,12 @@ endif
 
 clean:
 	rm -rf build
-.PHONY: all image emu test clean
+.PHONY: all image emu test test-emu emu-image test-emu-docker clean
+# The same with the emulator from a Docker image (tools/Dockerfile.emu), for
+# CI and for hosts without a build of cdj-nxs2-qemu:
+#   make emu-image; make BOARD=xdj700 && make BOARD=xdj700 test-emu-docker
+EMU_IMG ?= freedj-emu
+emu-image:
+	docker build -t $(EMU_IMG) -f tools/Dockerfile.emu tools
+test-emu-docker:
+	docker run --rm --init -u $(shell id -u):$(shell id -g) -v $(abspath $(CURDIR)/..):/w -w /w/cdj2000 $(EMU_IMG) make -k BOARD=$(BOARD) test-emu
