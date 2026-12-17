@@ -134,6 +134,8 @@ jobs:
         with:
           name: emulator-images
           path: cdj2000
+      - name: The runner's processor
+        run: lscpu | grep -E 'Model name|^CPU\(s\)|MHz|Flags' | cut -c1-400; free -m
       - name: Emulator tests
         run: make -C cdj2000 BOARD=${{ matrix.board }} test-emu-docker
       - uses: actions/upload-artifact@v4
