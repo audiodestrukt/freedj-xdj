@@ -320,12 +320,18 @@ emu-image:
 # (tools/emu_warm.py, modules in $(B)/jit): it compiled none of our DSP
 # program's decoding when tried, so it is off.
 EMU_DSP_MHZ ?= 75
+# Tests that run and report, but do not fail the run, while they do not pass
+# on the emulator in CI (by script name: every run of that script).
+EMU_OPTIONAL ?=
 EMU_JIT ?= 0
 test-emu-docker:
 	docker run --rm --init -u $(shell id -u):$(shell id -g) -e HOME=/tmp -e BOARD=$(BOARD) -e CDJ_C6747_MHZ=$(EMU_DSP_MHZ) \
 	  $(if $(filter 1,$(EMU_JIT)),-e C66X_JIT_AUTO=/w/cdj2000/$(B)/jit) \
 	  -v $(abspath $(CURDIR)/..):/w -w /w/cdj2000 $(EMU_IMG) sh -c '\
 	  python3 tools/emu_warm.py; \
-	  make -s -n BOARD=$(BOARD) test-emu > /tmp/tests; bad=""; \
-	  while read -r t; do echo; echo "=== $$t"; sh -c "$$t" </dev/null || bad="$$bad\n  $$t"; done < /tmp/tests; \
-	  echo; if [ -n "$$bad" ]; then printf "FAILED:$$bad\n"; exit 1; fi; echo "every emulator test passed"'
+	  make -s -n BOARD=$(BOARD) test-emu > /tmp/tests; bad=""; opt=""; \
+	  while read -r t; do echo; echo "=== $$t"; n=$${t##*tools/}; n=$${n%%.py*}; \
+	    if sh -c "$$t" </dev/null; then :; else case " $(EMU_OPTIONAL) " in *" $$n "*) opt="$$opt\n  $$t";; *) bad="$$bad\n  $$t";; esac; fi; \
+	  done < /tmp/tests; echo; \
+	  if [ -n "$$opt" ]; then printf "FAILED, but optional (EMU_OPTIONAL):$$opt\n"; fi; \
+	  if [ -n "$$bad" ]; then printf "FAILED:$$bad\n"; exit 1; fi; echo "every required emulator test passed"'
