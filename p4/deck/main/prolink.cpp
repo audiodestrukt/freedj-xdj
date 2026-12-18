@@ -169,9 +169,30 @@ static void onAnnounce(const uint8_t* d, int n, int64_t now)
 {
     if (!isLink(d, n) || d[0x0a] != kAnnounce || n < 0x30) return;
     const uint8_t player = d[0x24];
-    if (player == s_player || player == 0) return;
+    if (player == 0) return;
     uint32_t ip;
     memcpy(&ip, d + 0x2c, 4);
+    if (player == s_player) {
+        // Another device on our number (two FreeDJ decks both start as 2):
+        // the one with the higher address moves to the lowest number no
+        // player we have heard is on, so exactly one of the two moves.
+        const uint32_t me = net::ip();
+        if (!ip || !me || ip == me || __builtin_bswap32(me) < __builtin_bswap32(ip)) return;
+        uint8_t to = 0;
+        taskENTER_CRITICAL(&s_mux);
+        for (uint8_t c = 1; c <= 4 && !to; c++) {
+            if (c == s_player) continue;
+            bool used = false;
+            for (const auto& q : s_peers) if (q.player == c && q.seenUs && now - q.seenUs < kForgetUs) used = true;
+            if (!used) to = c;
+        }
+        const uint8_t was = s_player;
+        if (to) s_player = to;
+        taskEXIT_CRITICAL(&s_mux);
+        if (to) ESP_LOGI(TAG, "player %u is " IPSTR "'s too: we are player %u now", was, IP2STR((esp_ip4_addr_t*)&ip), to);
+        else ESP_LOGI(TAG, "player %u is " IPSTR "'s too, and 1-4 are all taken: staying", was, IP2STR((esp_ip4_addr_t*)&ip));
+        return;
+    }
     taskENTER_CRITICAL(&s_mux);
     if (Peer* p = peerFor(player, ip, now)) { memcpy(p->name, d + 0x0c, 20); p->name[20] = 0; }
     taskEXIT_CRITICAL(&s_mux);
