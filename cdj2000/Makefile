@@ -251,6 +251,9 @@ emu: $(B)/main.bin build/gui.flash
 # its own 32 MB and has CDJ_C6747_STALL_MS.
 ifeq ($(BOARD),cdj2000)
 test: $(B)/main.bin build/gui.flash test-hid test-stick
+	$(MAKE) test-emu
+# The emulator tests alone, on the images as they are built (SQ=0).
+test-emu:
 	python3 tools/test_splash.py $(B)/main.bin
 	python3 tools/test_panel.py $(B)/main.bin
 	python3 tools/test_link.py $(B)/main.bin
@@ -272,6 +275,8 @@ test: $(B)/main.bin build/gui.flash test-hid test-stick
 	python3 tools/test_dbserver.py $(B)/main.bin
 else
 test: $(B)/main.bin test-hid test-stick test-dsp-layout
+	$(MAKE) test-emu
+test-emu:
 	BOARD=$(BOARD) python3 tools/test_panel.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_audio.py $(B)/main.bin
 	BOARD=$(BOARD) TRACK_FORMAT=flac16 python3 tools/test_audio.py $(B)/main.bin
@@ -298,4 +303,35 @@ endif
 
 clean:
 	rm -rf build
-.PHONY: all image emu test clean
+.PHONY: all image emu test test-emu emu-image test-emu-docker clean
+# The same with the emulator from a Docker image (tools/Dockerfile.emu), for
+# CI and for hosts without a build of cdj-nxs2-qemu:
+#   make emu-image; make BOARD=xdj700 && make BOARD=xdj700 test-emu-docker
+EMU_IMG ?= freedj-emu
+emu-image:
+	docker build -t $(EMU_IMG) -f tools/Dockerfile.emu tools
+# Every test runs, whatever the ones before it did; the failed ones are listed last.
+# The emulator interprets the DSP, about 90 million of its cycles a second on
+# a CI runner: at the C6747's own 300 MHz the DSP program's decoding ahead
+# takes the deck below real time, and the tests that time its beats fail.
+# EMU_DSP_MHZ clocks the emulated DSP slower (75 MHz still decodes and renders
+# in time; 50 does not). EMU_DSP_MHZ=300 is the chip as it is.
+# EMU_JIT=1 turns on the DSP's run-time JIT instead, warmed first
+# (tools/emu_warm.py, modules in $(B)/jit): it compiled none of our DSP
+# program's decoding when tried, so it is off.
+EMU_DSP_MHZ ?= 75
+# Tests that run and report, but do not fail the run, while they do not pass
+# on the emulator in CI (by script name: every run of that script).
+EMU_OPTIONAL ?=
+EMU_JIT ?= 0
+test-emu-docker:
+	docker run --rm --init -u $(shell id -u):$(shell id -g) -e HOME=/tmp -e BOARD=$(BOARD) -e CDJ_C6747_MHZ=$(EMU_DSP_MHZ) \
+	  $(if $(filter 1,$(EMU_JIT)),-e C66X_JIT_AUTO=/w/cdj2000/$(B)/jit) \
+	  -v $(abspath $(CURDIR)/..):/w -w /w/cdj2000 $(EMU_IMG) sh -c '\
+	  python3 tools/emu_warm.py; \
+	  make -s -n BOARD=$(BOARD) test-emu > /tmp/tests; bad=""; opt=""; \
+	  while read -r t; do echo; echo "=== $$t"; n=$${t##*tools/}; n=$${n%%.py*}; \
+	    if sh -c "$$t" </dev/null; then :; else case " $(EMU_OPTIONAL) " in *" $$n "*) opt="$$opt\n  $$t";; *) bad="$$bad\n  $$t";; esac; fi; \
+	  done < /tmp/tests; echo; \
+	  if [ -n "$$opt" ]; then printf "FAILED, but optional (EMU_OPTIONAL):$$opt\n"; fi; \
+	  if [ -n "$$bad" ]; then printf "FAILED:$$bad\n"; exit 1; fi; echo "every required emulator test passed"'
