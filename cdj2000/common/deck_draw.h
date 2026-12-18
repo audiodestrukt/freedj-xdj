@@ -48,6 +48,8 @@ typedef struct {
     uint8_t perform;                        /* PERFORM: the stem pads are up */
     uint8_t stems;                          /* 0 none for this track, 1 aligning, 2 ready, 3 refused */
     uint8_t stem_on;                        /* bit per stem (drums, vocal, harmonics): playing */
+    uint8_t phase_view;                     /* the PHASE METER where the beat count is */
+    int8_t  phase_beats, phase_fine;        /* against the master: beats apart 0-3 (-1 none), hundredths of a beat */
 } dd_xdj;
 
 typedef struct {

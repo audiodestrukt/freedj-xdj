@@ -48,6 +48,8 @@ struct View {
     uint8_t mem_n;                      // memory cues, sorted, the first 8
     uint32_t mem_ms[8];
     bool perform;                       // PERFORM: the stem pads are up
+    bool phase_view;                    // the PHASE METER shown where the beat count is
+    int8_t phase_beats, phase_fine;     // against the master: beats apart in the bar 0-3 (-1 no master), and hundredths of a beat
     uint8_t stems;                      // prepared stems: 0 none, 1 aligning, 2 ready, 3 refused
     uint8_t stem_on;                    // bit per stem (drums, vocal, harmonics): playing
 };

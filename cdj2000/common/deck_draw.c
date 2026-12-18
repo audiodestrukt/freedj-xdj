@@ -652,11 +652,32 @@ static void xd_phase(const dd_xdj *x, uint32_t pos)
     bars_to(pos, dd_st->hot_ms, 3, hc);
     uint32_t h = mix(mix(mix(17, dd_st->beat_in_bar), (uint32_t)bar), x->master);
     h = mix_s(mix_s(h, m), hc);
+    const int fine = x->phase_beats < 0 ? 0 : x->phase_fine / 2 * 2;   /* steps of 2 % of a beat: no redraw for less */
+    h = mix(mix(mix(h, x->phase_view), (uint32_t)(x->phase_beats + 1)), (uint32_t)(fine + 64));
     if (!changed(RG_PHASE, h)) return;
     const xdj_rect r = xdj_phase;
     fill(r.x0, r.y0, xdj_bars.x1, r.y1, X_BG);
     const int gap = 3, rh = (r.y1 - r.y0 - gap) / 2, cw = (r.x1 - r.x0 - 3 * gap) / 4;
-    for (int i = 0; i < 4; i++) {
+    if (x->phase_view) {
+        /* PHASE METER: the master's bar as four segments; lit, the beat of it
+           our bar starts on (the first: bars aligned, orange; else red), and
+           below, how far our beat is ahead (right) or behind (left) of its,
+           up to half a beat either side of the centre. No master: frames. */
+        for (int i = 0; i < 4; i++) {
+            const xdj_rect top = { (short)(r.x0 + i * (cw + gap)), r.y0, (short)(r.x0 + i * (cw + gap) + cw), (short)(r.y0 + rh) };
+            if (x->phase_beats == i) rfill(top, i == 0 ? X_ORANGE : X_RED); else frame_rect(top, X_BLUE_D);
+        }
+        const xdj_rect bot = { r.x0, (short)(r.y0 + rh + gap), r.x1, (short)(r.y0 + 2 * rh + gap) };
+        frame_rect(bot, X_BLUE_D);
+        const int cx = (r.x0 + r.x1) / 2, half = (r.x1 - r.x0) / 2 - 2;
+        if (x->phase_beats >= 0) {
+            const int dx = fine * half / 50;
+            const int a = dx < 0 ? cx + dx : cx, b = dx < 0 ? cx : cx + dx;
+            const int ok = fine >= -4 && fine <= 4;       /* within 4 % of a beat: on */
+            fill(a, bot.y0 + 2, b + 1, bot.y1 - 2, ok ? X_GREEN : X_ORANGE);
+        }
+        fill(cx - 1, bot.y0, cx + 1, bot.y1, X_TEXT);      /* the centre: on the beat */
+    } else for (int i = 0; i < 4; i++) {
         const xdj_rect top = { (short)(r.x0 + i * (cw + gap)), r.y0, (short)(r.x0 + i * (cw + gap) + cw), (short)(r.y0 + rh) };
         const xdj_rect bot = { top.x0, (short)(r.y0 + rh + gap), top.x1, (short)(r.y0 + 2 * rh + gap) };
         if (bar == i + 1) rfill(top, X_BLUE); else frame_rect(top, X_BLUE_D);

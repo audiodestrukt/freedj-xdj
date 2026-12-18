@@ -117,6 +117,7 @@ struct Deck {
     bool timeElapsed = false;     // big readout shows elapsed, not remaining (Utility)
     bool jogBright = true;        // jog-ring brightness (Utility; display only)
     bool perform = false;         // PERFORM: the stem pads are up (XDJ)
+    bool phaseView = false;       // the PHASE METER where the beat count is (touch it, XDJ)
     bool stemOn[3] = {true, true, true};   // drums, vocal, harmonics playing (as the pads ask)
     bool stemHeard[3] = {true, true, true};   // ... as the mix has them: it follows stemOn once the stems that takes are made
     int64_t aloneSince = 0;                     // playing with no tempo master since (us); 0 = n/a
@@ -1174,23 +1175,9 @@ void apply(const deck::Event &e)
         case XDJ_CALL_NEXT: press(Type::CueCall, 1); break;
         case XDJ_RANGE: press(Type::TempoRange); break;
         case XDJ_TIME: d.timeElapsed = !d.timeElapsed; break;
-        case XDJ_PHASE:                          // the beat meter: the beat lit now becomes the one tapped
-            if (d.loaded && !grid.empty()) {
-                const int gap = 3, cw = (xdj_phase.x1 - xdj_phase.x0 - 3 * gap) / 4;   // as deck_draw.c's xd_phase
-                int want = (tx - xdj_phase.x0) / (cw + gap) + 1;
-                want = want < 1 ? 1 : want > 4 ? 4 : want;
-                const double b = grid.beatAt(heardMs());
-                if (b < 0) break;
-                const int now = grid.inBarAt(static_cast<long>(b));
-                const int shift = ((want - now) % 4 + 4) % 4;
-                if (!shift) break;
-                // Renumber the whole grid: its beats stay where they are,
-                // the bars move (the display, beat packets, sync and phrase
-                // follow). For this load only: the stick's analysis is untouched.
-                for (auto &bt : grid.beats) bt.inBar = static_cast<uint8_t>((bt.inBar - 1 + shift) % 4 + 1);
-                generation++;
-                con_printf("deck: beat %d is now beat %d (grid's bars moved %d)\n", now, want, shift);
-            }
+        case XDJ_PHASE:                          // as the unit: the beat count and the PHASE METER, in turn
+            d.phaseView = !d.phaseView;
+            con_printf("deck: %s\n", d.phaseView ? "phase meter" : "beat count");
             break;
         case XDJ_WAVE: case XDJ_ZOOM:            // the enlarged waveform's zoom
             if (d.loaded) { d.waveZoom = (d.waveZoom + 1) % kZoomLevels; con_printf("deck: wave zoom %d\n", d.waveZoom); }
@@ -1398,6 +1385,8 @@ View view()
     v.source = !d.loaded ? 0 : loaded_from ? 2 : 1;
     v.mem_n = 0;
     v.perform = d.perform;
+    v.phase_view = d.phaseView;
+    v.phase_beats = -1;                          // no master (set below when there is one)
     v.stems = stems.state() == StemStream::kAligning ? 1 : stems.state() == StemStream::kReady ? 2 : stems.state() == StemStream::kFailed ? 3 : 0;
     v.stem_on = static_cast<uint8_t>(d.stemOn[0] | d.stemOn[1] << 1 | d.stemOn[2] << 2);
     if (d.loaded) for (double m : d.mem) if (v.mem_n < 8) v.mem_ms[v.mem_n++] = static_cast<uint32_t>(m * 1000.0 / rate());
@@ -1417,6 +1406,19 @@ View view()
         v.bpm = grid.bpmAt(heard) * d.tempo;
         const double b = grid.beatAt(heard);
         v.beat_in_bar = b >= 0 ? static_cast<uint8_t>(grid.inBarAt(static_cast<long>(b))) : 0;
+        // The PHASE METER: where our beats are against the tempo master's,
+        // at this instant: whole beats apart in the bar (0 = bars aligned)
+        // and the fraction of a beat ahead (+) or behind (-).
+        prolink::Master m;
+        if (b >= 0 && !v.master && prolink::master(m) && m.present && m.beating && m.bpm > 0 && m.beatInBar) {
+            const double mx = static_cast<double>(tmu_us64() - m.beatUs) / (60e6 / m.bpm);
+            const double ours = (v.beat_in_bar - 1) + (b - floor(b));
+            double dlt = ours - ((m.beatInBar - 1) + mx);
+            dlt -= 4.0 * floor(dlt / 4.0);                     // [0, 4)
+            const double whole = floor(dlt + 0.5);
+            v.phase_beats = static_cast<int8_t>(static_cast<int>(whole) % 4);
+            v.phase_fine = static_cast<int8_t>((dlt - whole) * 100.0);   // -50 .. 49
+        }
         v.first_beat_ms = grid.beats.front().ms;
         const float bpm0 = grid.beats.front().bpm100 / 100.0f;
         v.beat_us = bpm0 > 0 ? static_cast<uint32_t>(60e6f / bpm0) : 0;

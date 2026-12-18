@@ -244,6 +244,7 @@ void service()
     xx.linked = v.linked; xx.auto_cue = v.auto_cue; xx.player = v.player;
     xx.active_key = engine::menu_open() ? 3 : engine::browsing() ? (engine::browse_source() == 3 ? 1 : 0) : v.perform ? 4 : -1;
     xx.perform = v.perform; xx.stems = v.stems; xx.stem_on = v.stem_on;
+    xx.phase_view = v.phase_view; xx.phase_beats = v.phase_beats; xx.phase_fine = v.phase_fine;
     xx.track_no = v.track_no; xx.source = v.source; xx.browse_src = engine::browse_source(); xx.mem_n = v.mem_n;
     for (int i = 0; i < v.mem_n; i++) xx.mem_ms[i] = v.mem_ms[i];
     f.xdj = &xx;
