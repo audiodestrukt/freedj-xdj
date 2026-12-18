@@ -311,11 +311,18 @@ EMU_IMG ?= freedj-emu
 emu-image:
 	docker build -t $(EMU_IMG) -f tools/Dockerfile.emu tools
 # Every test runs, whatever the ones before it did; the failed ones are listed last.
-# The DSP's JIT is warmed first (tools/emu_warm.py), its modules kept in
-# $(B)/jit; EMU_JIT=0 runs the DSP interpreted.
-EMU_JIT ?= 1
+# The emulator interprets the DSP, about 90 million of its cycles a second on
+# a CI runner: at the C6747's own 300 MHz the DSP program's decoding ahead
+# takes the deck below real time, and the tests that time its beats fail.
+# EMU_DSP_MHZ clocks the emulated DSP slower (75 MHz still decodes and renders
+# in time; 50 does not). EMU_DSP_MHZ=300 is the chip as it is.
+# EMU_JIT=1 turns on the DSP's run-time JIT instead, warmed first
+# (tools/emu_warm.py, modules in $(B)/jit): it compiled none of our DSP
+# program's decoding when tried, so it is off.
+EMU_DSP_MHZ ?= 75
+EMU_JIT ?= 0
 test-emu-docker:
-	docker run --rm --init -u $(shell id -u):$(shell id -g) -e HOME=/tmp -e BOARD=$(BOARD) \
+	docker run --rm --init -u $(shell id -u):$(shell id -g) -e HOME=/tmp -e BOARD=$(BOARD) -e CDJ_C6747_MHZ=$(EMU_DSP_MHZ) \
 	  $(if $(filter 1,$(EMU_JIT)),-e C66X_JIT_AUTO=/w/cdj2000/$(B)/jit) \
 	  -v $(abspath $(CURDIR)/..):/w -w /w/cdj2000 $(EMU_IMG) sh -c '\
 	  python3 tools/emu_warm.py; \
