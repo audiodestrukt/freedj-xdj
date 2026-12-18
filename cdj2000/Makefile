@@ -284,6 +284,7 @@ test-emu:
 	BOARD=$(BOARD) python3 tools/test_longplay.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_dsp_watchdog.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_link.py $(B)/main.bin
+	BOARD=$(BOARD) python3 tools/test_aes67.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_usb.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_hotplug.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_deck_link.py $(B)/main.bin
