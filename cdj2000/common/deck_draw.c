@@ -664,7 +664,9 @@ static void xd_phase(const dd_xdj *x, uint32_t pos)
            fixed playhead, 8 beats across: the master's (its beat packets)
            above, ours (the grid) below. A row's downbeat tick is tall, in
            orange (master) or blue (ours); with no phase, a flat line. */
-        const int H = r.y1 - r.y0, tag_w = 42;
+        const int H = r.y1 - r.y0;
+        const int lw = text_width(&xf_cap, "MASTER") > text_width(&xf_cap, "PLAYER") ? text_width(&xf_cap, "MASTER") : text_width(&xf_cap, "PLAYER");
+        const int tag_w = lw + 4;                          /* the label's width, then the number box */
         if (!x->master) {
             text(&xf_cap, r.x0, r.y0 + 1, "MASTER", X_TEXT, X_BG);
             text(&xf_cap, r.x0, r.y0 + H / 2 + 1, "PLAYER", X_TEXT, X_BG);
