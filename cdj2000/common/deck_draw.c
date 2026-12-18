@@ -652,31 +652,45 @@ static void xd_phase(const dd_xdj *x, uint32_t pos)
     bars_to(pos, dd_st->hot_ms, 3, hc);
     uint32_t h = mix(mix(mix(17, dd_st->beat_in_bar), (uint32_t)bar), x->master);
     h = mix_s(mix_s(h, m), hc);
-    const int fine = x->phase_beats < 0 ? 0 : x->phase_fine / 2 * 2;   /* steps of 2 % of a beat: no redraw for less */
-    h = mix(mix(mix(h, x->phase_view), (uint32_t)(x->phase_beats + 1)), (uint32_t)(fine + 64));
+    if (x->phase_view)
+        h = mix(mix(mix(mix(h, 99), x->phase_ours / 8), x->phase_master / 8), (uint32_t)(x->master_bib << 8 | x->master_player));
     if (!changed(RG_PHASE, h)) return;
     const xdj_rect r = xdj_phase;
     fill(r.x0, r.y0, xdj_bars.x1, r.y1, X_BG);
     const int gap = 3, rh = (r.y1 - r.y0 - gap) / 2, cw = (r.x1 - r.x0 - 3 * gap) / 4;
     if (x->phase_view) {
-        /* PHASE METER: the master's bar as four segments; lit, the beat of it
-           our bar starts on (the first: bars aligned, orange; else red), and
-           below, how far our beat is ahead (right) or behind (left) of its,
-           up to half a beat either side of the centre. No master: frames. */
-        for (int i = 0; i < 4; i++) {
-            const xdj_rect top = { (short)(r.x0 + i * (cw + gap)), r.y0, (short)(r.x0 + i * (cw + gap) + cw), (short)(r.y0 + rh) };
-            if (x->phase_beats == i) rfill(top, i == 0 ? X_ORANGE : X_RED); else frame_rect(top, X_BLUE_D);
+        /* PHASE METER, as freedj-3000's draw_phase_ticks: MASTER PLAYER [n]
+           (not when we are the master), then two rows of beat ticks under a
+           fixed playhead, 8 beats across: the master's (its beat packets)
+           above, ours (the grid) below. A row's downbeat tick is tall, in
+           orange (master) or blue (ours); with no phase, a flat line. */
+        const int H = r.y1 - r.y0, tag_w = 42;
+        if (!x->master) {
+            text(&xf_cap, r.x0, r.y0 + 1, "MASTER", X_TEXT, X_BG);
+            text(&xf_cap, r.x0, r.y0 + H / 2 + 1, "PLAYER", X_TEXT, X_BG);
+            char n[3] = { x->master_player ? (char)('0' + x->master_player % 10) : '-', 0, 0 };
+            const xdj_rect gb = { (short)(r.x0 + tag_w), (short)(r.y0 + H / 4 - 2), (short)(r.x0 + tag_w + H / 2 + 4), (short)(r.y0 + H / 4 + H / 2 + 2) };
+            rfill(gb, X_GOLD);
+            text_cc(&xf_cap, (gb.x0 + gb.x1) / 2, (gb.y0 + gb.y1) / 2, n, X_BLACK, X_GOLD);
         }
-        const xdj_rect bot = { r.x0, (short)(r.y0 + rh + gap), r.x1, (short)(r.y0 + 2 * rh + gap) };
-        frame_rect(bot, X_BLUE_D);
-        const int cx = (r.x0 + r.x1) / 2, half = (r.x1 - r.x0) / 2 - 2;
-        if (x->phase_beats >= 0) {
-            const int dx = fine * half / 50;
-            const int a = dx < 0 ? cx + dx : cx, b = dx < 0 ? cx : cx + dx;
-            const int ok = fine >= -4 && fine <= 4;       /* within 4 % of a beat: on */
-            fill(a, bot.y0 + 2, b + 1, bot.y1 - 2, ok ? X_GREEN : X_ORANGE);
+        const int x0 = r.x0 + tag_w + H / 2 + 10, w = xdj_bars.x0 - 6 - x0;
+        const int beat_px = w / 8, cx = x0 + w / 2;
+        const struct { int y; uint16_t ph; int bib; uint16_t col; } rows[2] = {
+            { r.y0 + H * 30 / 100 + 4, x->master ? (uint16_t)0xFFFF : x->phase_master, x->master_bib ? x->master_bib : 1, X_ORANGE },
+            { r.y0 + H * 78 / 100 + 2, x->phase_ours, dd_st->beat_in_bar ? dd_st->beat_in_bar : 1, X_BLUE },
+        };
+        for (int k = 0; k < 2; k++) {
+            fill(x0, rows[k].y, x0 + w, rows[k].y + 1, X_FAINT);
+            if (rows[k].ph == 0xFFFF) continue;
+            for (int i = -4; i <= 4; i++) {
+                const int tx = cx + (i * 1000 - (int)rows[k].ph) * beat_px / 1000;
+                if (tx < x0 || tx > x0 + w - 2) continue;
+                const int is_bar = ((i + rows[k].bib - 1) % 4 + 4) % 4 == 0;
+                const int len = is_bar ? H * 40 / 100 : H * 22 / 100;
+                fill(tx, rows[k].y - len, tx + 2, rows[k].y, is_bar ? rows[k].col : X_DIM);
+            }
         }
-        fill(cx - 1, bot.y0, cx + 1, bot.y1, X_TEXT);      /* the centre: on the beat */
+        fill(cx - 1, r.y0, cx + 1, r.y1, X_TEXT);          /* the playhead */
     } else for (int i = 0; i < 4; i++) {
         const xdj_rect top = { (short)(r.x0 + i * (cw + gap)), r.y0, (short)(r.x0 + i * (cw + gap) + cw), (short)(r.y0 + rh) };
         const xdj_rect bot = { top.x0, (short)(r.y0 + rh + gap), top.x1, (short)(r.y0 + 2 * rh + gap) };

@@ -1386,7 +1386,7 @@ View view()
     v.mem_n = 0;
     v.perform = d.perform;
     v.phase_view = d.phaseView;
-    v.phase_beats = -1;                          // no master (set below when there is one)
+    v.phase_ours = v.phase_master = 0xFFFF;      // none, until the grid and a master say otherwise
     v.stems = stems.state() == StemStream::kAligning ? 1 : stems.state() == StemStream::kReady ? 2 : stems.state() == StemStream::kFailed ? 3 : 0;
     v.stem_on = static_cast<uint8_t>(d.stemOn[0] | d.stemOn[1] << 1 | d.stemOn[2] << 2);
     if (d.loaded) for (double m : d.mem) if (v.mem_n < 8) v.mem_ms[v.mem_n++] = static_cast<uint32_t>(m * 1000.0 / rate());
@@ -1406,18 +1406,16 @@ View view()
         v.bpm = grid.bpmAt(heard) * d.tempo;
         const double b = grid.beatAt(heard);
         v.beat_in_bar = b >= 0 ? static_cast<uint8_t>(grid.inBarAt(static_cast<long>(b))) : 0;
-        // The PHASE METER: where our beats are against the tempo master's,
-        // at this instant: whole beats apart in the bar (0 = bars aligned)
-        // and the fraction of a beat ahead (+) or behind (-).
+        // The PHASE METER (freedj-3000's draw_phase_ticks): our grid's beat
+        // phase, and the tempo master's from its beat packets, each with the
+        // beat-in-bar its ticks count from.
+        if (b >= 0) v.phase_ours = static_cast<uint16_t>((b - floor(b)) * 1000.0);
         prolink::Master m;
-        if (b >= 0 && !v.master && prolink::master(m) && m.present && m.beating && m.bpm > 0 && m.beatInBar) {
-            const double mx = static_cast<double>(tmu_us64() - m.beatUs) / (60e6 / m.bpm);
-            const double ours = (v.beat_in_bar - 1) + (b - floor(b));
-            double dlt = ours - ((m.beatInBar - 1) + mx);
-            dlt -= 4.0 * floor(dlt / 4.0);                     // [0, 4)
-            const double whole = floor(dlt + 0.5);
-            v.phase_beats = static_cast<int8_t>(static_cast<int>(whole) % 4);
-            v.phase_fine = static_cast<int8_t>((dlt - whole) * 100.0);   // -50 .. 49
+        if (!v.master && prolink::master(m) && m.present && m.beating && m.bpm > 0 && m.beatInBar) {
+            const double mx = static_cast<double>(tmu_us64() - m.beatUs) / (60e6 / m.bpm);   // beats since its last packet
+            v.phase_master = static_cast<uint16_t>((mx - floor(mx)) * 1000.0);
+            v.master_bib = static_cast<uint8_t>((m.beatInBar - 1 + static_cast<int>(floor(mx))) % 4 + 1);
+            v.master_player = m.player;
         }
         v.first_beat_ms = grid.beats.front().ms;
         const float bpm0 = grid.beats.front().bpm100 / 100.0f;

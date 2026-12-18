@@ -49,7 +49,8 @@ typedef struct {
     uint8_t stems;                          /* 0 none for this track, 1 aligning, 2 ready, 3 refused */
     uint8_t stem_on;                        /* bit per stem (drums, vocal, harmonics): playing */
     uint8_t phase_view;                     /* the PHASE METER where the beat count is */
-    int8_t  phase_beats, phase_fine;        /* against the master: beats apart 0-3 (-1 none), hundredths of a beat */
+    uint16_t phase_ours, phase_master;      /* thousandths into the beat: ours, the master's; 0xFFFF none */
+    uint8_t master_bib, master_player;      /* the master's beat in its bar, its player number */
 } dd_xdj;
 
 typedef struct {
