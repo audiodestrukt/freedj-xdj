@@ -1174,6 +1174,24 @@ void apply(const deck::Event &e)
         case XDJ_CALL_NEXT: press(Type::CueCall, 1); break;
         case XDJ_RANGE: press(Type::TempoRange); break;
         case XDJ_TIME: d.timeElapsed = !d.timeElapsed; break;
+        case XDJ_PHASE:                          // the beat meter: the beat lit now becomes the one tapped
+            if (d.loaded && !grid.empty()) {
+                const int gap = 3, cw = (xdj_phase.x1 - xdj_phase.x0 - 3 * gap) / 4;   // as deck_draw.c's xd_phase
+                int want = (tx - xdj_phase.x0) / (cw + gap) + 1;
+                want = want < 1 ? 1 : want > 4 ? 4 : want;
+                const double b = grid.beatAt(heardMs());
+                if (b < 0) break;
+                const int now = grid.inBarAt(static_cast<long>(b));
+                const int shift = ((want - now) % 4 + 4) % 4;
+                if (!shift) break;
+                // Renumber the whole grid: its beats stay where they are,
+                // the bars move (the display, beat packets, sync and phrase
+                // follow). For this load only: the stick's analysis is untouched.
+                for (auto &bt : grid.beats) bt.inBar = static_cast<uint8_t>((bt.inBar - 1 + shift) % 4 + 1);
+                generation++;
+                con_printf("deck: beat %d is now beat %d (grid's bars moved %d)\n", now, want, shift);
+            }
+            break;
         case XDJ_WAVE: case XDJ_ZOOM:            // the enlarged waveform's zoom
             if (d.loaded) { d.waveZoom = (d.waveZoom + 1) % kZoomLevels; con_printf("deck: wave zoom %d\n", d.waveZoom); }
             break;
