@@ -11,6 +11,7 @@ The XDJ-700 only: the other boards have no such screen, a no-op pass there.
 """
 import os, re, shutil, socket, struct, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from deck_time import realtime_check
 from fatimage import make_image, anlz
 from test_link import QEMU, BOARD, MACHINE, dsp_idle_env
 from test_audio import PP_DSP, L2_BASE, HALF, SHIFT
@@ -255,8 +256,12 @@ def back(turns):
             at.append(num[0] if all(num[k] == num[0] - k + 2 * HALF for k in range(new, HALF)) else None)
         c("and the DAC gets the track's own frames, backwards, none missing", None not in at, f"halves from {at}")
         if None not in at:
-            want = ms(m) - ran * 1000
-            c("from where it should be by then", abs(at[0] / 44.1 - want) < 700, f"{at[0] / 44.1:.0f} ms, {want:.0f} expected")
+            want, pos = ms(m) - ran * 1000, at[0] / 44.1
+            # At any speed: back from where REV began, and no further than
+            # real time allows.  Where exactly is in host time (deck_time.py):
+            # strict off CI, skipped on a runner, where the deck falls behind.
+            c("backwards from where REV began, no faster than real time", want - 700 < pos < ms(m), f"{pos:.0f} ms, between {want:.0f} and {ms(m)}")
+            realtime_check(c, "from where it should be by then", False, abs(pos - want) < 700, f"{pos:.0f} ms, {want:.0f} expected")
         d.no_fault()
     return go
 
