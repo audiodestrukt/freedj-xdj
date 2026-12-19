@@ -165,11 +165,20 @@ class Deck {
     const out = new Uint8Array(len);
     for (let o = 0; o < len; o += 16) {
       const n = Math.min(16, len - o);
-      const reply = await this.exchange(`${(addr + o).toString(16)},${(n - 1).toString(16)}BR`);
+      let reply = await this.exchange(`${(addr + o).toString(16)},${(n - 1).toString(16)}BR`);
       // Silence, not a garbled reply: a deck whose firmware died still takes
       // one report into its USB buffer, then never answers it.
       if (!reply) throw new Error(`no reply from the deck to a read of ${hex(addr + o)}: its firmware has stopped (power-cycle it)`);
-      const toks = reply.match(/(?<![0-9A-Za-z])[0-9a-fA-F]{2}(?![0-9A-Za-z])/g) || [];
+      const hexOf = r => r.match(/(?<![0-9A-Za-z])[0-9a-fA-F]{2}(?![0-9A-Za-z])/g) || [];
+      let toks = hexOf(reply);
+      // A reply that is not n bytes is not this read's: one left over from
+      // before, late on a slow link (a write's "R" - blastWrite does not wait
+      // for each - or an earlier read's). This read's reply comes after it.
+      for (let k = 0; k < 4096 && toks.length !== n; k++) {      // (a blastWrite of 4 KB leaves up to 1024)
+        const later = await this.exchange(null);
+        if (!later) break;
+        reply = later; toks = hexOf(reply);
+      }
       if (toks.length !== n) throw new Error(`${hex(addr + o)}: unclear memory reply (${toks.length} of ${n} bytes)`);
       toks.forEach((t, i) => { out[o + i] = parseInt(t, 16); });
     }
