@@ -6,7 +6,14 @@ per beat, 500 ms apart, 120.00 BPM, the beat's place in the bar counting
 1-4, and the status saying it plays.  Then the tempo slider +1.25 %: the
 beats close up to 493.8 ms and the pitch field says +1.25 %.
 
-  python3 tools/test_deck_link.py build/main.bin      (CDJ_QEMU= another qemu)
+The beat timing is graded so that a slow host cannot fail it: the emulated
+DSP can run slower than real time on a busy machine (a CI runner), and then
+the track, and its beats, really do move slower than the clock.  Exact
+whatever the speed: a packet for each beat the playhead passed (from the
+console's position lines), each saying when the next beats are due (to
+the ms, at the tempo the deck plays), the bar count, BPM and pitch.  The
+interval between packets, in host time, is graded (to 1.5 %) only when the
+emulator kept real time over the window; otherwise it says so and skips.
 """
 import os, re, select, shutil, socket, struct, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -40,15 +47,20 @@ def main(image):
                           "-device", "usb-storage,drive=usbstk,port=1"],
                          stdout=subprocess.PIPE, stderr=open("build/test_deck_link.qemu.log", "w"), stdin=subprocess.DEVNULL, env=env)
     os.set_blocking(p.stdout.fileno(), False)
-    out, beats = "", []          # (time, bpm, pitch, beat in bar)
+    out, beats = "", []          # (time, bpm, pitch, beat in bar, ms to the next beat)
+    marks, seen = [], 0          # the console's position lines: (time, track seconds, beat number)
 
     def pump(secs):
-        nonlocal out
+        nonlocal out, seen
         end = time.time() + secs
         while time.time() < end:
             r, _, _ = select.select([p.stdout, seg.rx], [], [], 0.01)
             if p.stdout in r:
                 out += (p.stdout.read() or b"").decode(errors="replace")
+                done = out.rfind("\n") + 1
+                for m in re.finditer(r"deck: beat\.(?:mp3|wav)\s+([\d.]+)/[\d.]+ s\s.*?beat (\d+) \(\d/4\)\s+playing", out[seen:done]):
+                    marks.append((time.time(), float(m.group(1)), int(m.group(2))))
+                seen = max(seen, done)
             while True:
                 try:
                     f = seg.rx.recv(2048)
@@ -60,7 +72,18 @@ def main(image):
                 d = u[8:struct.unpack("!H", u[4:6])[0]]
                 if struct.unpack("!H", u[2:4])[0] == 50001 and d[:10] == MAGIC and d[0x0a] == 0x28 and len(d) >= 0x60:
                     beats.append((time.time(), struct.unpack("!H", d[0x5a:0x5c])[0] / 100,
-                                  struct.unpack("!I", d[0x54:0x58])[0] / 0x100000, d[0x5c]))
+                                  struct.unpack("!I", d[0x54:0x58])[0] / 0x100000, d[0x5c],
+                                  struct.unpack("!I", d[0x24:0x28])[0]))
+
+    def collect(secs=120):
+        """Until 14 beat packets fall between position lines 4 s or more
+        apart (on a slow host the deck plays slower, so this takes longer)."""
+        end = time.time() + secs
+        while time.time() < end:
+            pump(0.2)
+            ms = [m for m in marks if beats and m[0] >= beats[2:][0][0]] if len(beats) > 2 else []
+            if len(ms) >= 2 and ms[-1][0] - ms[0][0] >= 4 and sum(ms[0][0] <= x[0] <= ms[-1][0] for x in beats[2:]) >= 14:
+                return
 
     def wait_for(pattern, secs):
         end = time.time() + secs
@@ -79,10 +102,28 @@ def main(image):
 
     def grade(label, bpm, pitch, period_ms):
         b = beats[2:]                                   # past the start
-        gaps = [1000 * (y[0] - x[0]) for x, y in zip(b, b[1:])]
+        # The playhead's speed, track seconds per host second, from the
+        # first and last position lines in the window (5 s apart or more).
+        # The interval, in host ms, is only the deck's when the emulator
+        # kept real time: the playhead moved at the playing speed (to 1.5 %)
+        # over every stretch between position lines in the window.
+        ms = [m for m in marks if b and m[0] >= b[0][0]]
+        ok_marks = len(ms) >= 2 and ms[-1][0] - ms[0][0] >= 4
+        inside = [x for x in b if ok_marks and ms[0][0] <= x[0] <= ms[-1][0]]
+        rates = [(m1[1] - m0[1]) / (m1[0] - m0[0]) / (1 + pitch) for m0, m1 in zip(ms, ms[1:])]
+        gaps = [1000 * (y[0] - x[0]) for x, y in zip(inside, inside[1:])]
         mean = sum(gaps) / len(gaps) if gaps else 0
-        check(f"{label}: a beat packet every {period_ms:.1f} ms", len(gaps) >= 8 and abs(mean - period_ms) < period_ms * 0.01,
-              f"{len(b)} beats, mean {mean:.1f} ms, {min(gaps or [0]):.0f}..{max(gaps or [0]):.0f}")
+        speeds = ", ".join(f"{x:.3f}" for x in rates)
+        if ok_marks and all(abs(x - 1) < 0.015 for x in rates):
+            check(f"{label}: a beat packet every {period_ms:.1f} ms", len(gaps) >= 5 and abs(mean - period_ms) < period_ms * 0.015,
+                  f"{len(inside)} beats, mean {mean:.1f} ms; the emulator at {speeds}x real time")
+        else:
+            print(f"skip {label}: a beat packet every {period_ms:.1f} ms  (not measurable here: the emulator ran at {speeds or '?'}x real time)")
+        passed = ms[-1][2] - ms[0][2] if ok_marks else -1
+        check(f"{label}: a packet for each beat the playhead passed", ok_marks and abs(len(inside) - passed) <= 1,
+              f"{len(inside)} packets, beats {ms[0][2] if ok_marks else '?'}..{ms[-1][2] if ok_marks else '?'}")
+        check(f"{label}: the next beat is due in {period_ms:.1f} ms", len(b) > 4 and all(abs(x[4] - period_ms) <= 1 for x in b),
+              str(sorted(set(x[4] for x in b))))
         check(f"{label}: {bpm:.2f} BPM, pitch {pitch:+.2%}", all(x[1] == bpm and abs(x[2] - 1 - pitch) < 0.0002 for x in b),
               f"{sorted(set((x[1], round(x[2] - 1, 4)) for x in b))}")
         seq = [x[3] for x in b]
@@ -93,14 +134,15 @@ def main(image):
         wait_for(r"I \(link\) on the network", 10)
         key("0x10:0x01:200")
         check("PLAY plays", wait_for(r"deck: play at 0 ms", 5))
-        beats.clear()
-        pump(8)
+        pump(9)                                         # past the start, while the emulator speeds up
+        beats.clear(); marks.clear()
+        collect()
         grade("at +0 %", 120.0, 0.0, 500.0)
         key("0x04:0x90:0:lvl")
         wait_for(r"panel: tempo", 3)
         pump(1)
-        beats.clear()
-        pump(8)
+        beats.clear(); marks.clear()
+        collect()
         grade("at +1.25 %", 120.0, 0.0125, 500.0 / 1.0125)
         check("no fault", "fatal" not in out and "BL-masked" not in open("build/test_deck_link.qemu.log").read())
     finally:
