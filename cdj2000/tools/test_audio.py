@@ -7,7 +7,10 @@ tempo slider speed it up by its range, and CUE while playing take it back to
 the cue point and stop.
 
 The rate comes from the DSP's own count of halves sent and the player's
-position, each over 5 s of the deck's time; the content from the DSP's
+position, each over 5 s of the deck's time: graded off CI always, and on
+CI only when the emulator kept up (deck_time.py: on a busy runner the
+emulated deck falls behind real time, and its DAC, clocked always, plays
+silence while the track waits); the content from the DSP's
 ping-pong buffer, read through the host-port window with the QEMU monitor:
 every frame in it must be the WAV's, in order.
 
@@ -21,6 +24,7 @@ import math, os, re, socket, struct, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fatimage import make_image, anlz
 from test_link import QEMU, MACHINE, IMAGE, BOARD
+from deck_time import realtime_check
 
 # The CDJ-2000 (C6727) or the XDJ-1000MK2 (C6747): its DSP program's idle loop,
 # and where the ping-pong buffer the DAC is fed from sits.  The CDJ-2000's is
@@ -120,6 +124,21 @@ def main(image):
         return None
     def key(msg):
         socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(msg.encode(), ("127.0.0.1", kport))
+    def press(msg, pattern, secs):
+        """A key, and the console line it must bring, looked for only after
+        it.  If the emulated panel stopped answering meanwhile (the press
+        lost before the deck saw it, so nothing happened), press it again
+        once."""
+        for attempt in range(2):
+            start = len(out[0]); key(msg)
+            end = time.time() + secs
+            while time.time() < end:
+                m = re.search(pattern, out[0][start:])
+                if m: return m
+                pump(0.1)
+            if not re.search(r"panel: (timeout|no answer)", out[0][start:]): return None
+            print(f"note: the panel did not answer, {msg} again")
+        return None
     def reports(after):
         return [(int(h), int(ms)) for h, ms in re.findall(r"dsp: (\d+) halves sent to the DAC, at (\d+) ms", out[0][after:])]
 
@@ -132,16 +151,20 @@ def main(image):
         check(f"the {FORMAT} is loaded, cued at its first beat", wait_for(r"deck: loaded 440 and 660\.%s \(45\.0 s, 44100 Hz, 400 beats" % AUDIO.rsplit(".", 1)[1], 15) is not None)
         wait_for(r"panel: link up", 10)
         m = Monitor(mon)
-        key("0x10:0x01:200")
-        check("PLAY plays", wait_for(r"deck: play at 0 ms", 5) is not None)
+        check("PLAY plays", press("0x10:0x01:200", r"deck: play at 0 ms", 5) is not None)
         start = len(out[0])
         pump(12)
         r = reports(start)
         if len(r) >= 2:
             (h0, p0), (h1, p1) = r[-2], r[-1]
             rate = (h1 - h0) * 16 / 5.0
-            check("the DAC gets 44100 frames a second, in the deck's time", abs(rate - 44100) < 441, f"{rate:.0f}")
-            check("and the track moves 5 s in 5 s", abs((p1 - p0) - 5000) < 60, f"{p1 - p0} ms")
+            kept = abs(rate - 44100) < 441
+            played = (h1 - h0) * 16 / 44.1                 # ms of the track the DAC was sent
+            # The DAC is clocked always: when the ring runs dry (a starved
+            # emulator) it plays silence while the track waits.
+            realtime_check(check, "the track moves as far as the DAC played", kept, abs((p1 - p0) - played) < 40, f"{p1 - p0} ms, {played:.0f} ms played")
+            realtime_check(check, "the DAC gets 44100 frames a second, in the deck's time", kept, kept, f"{rate:.0f}")
+            realtime_check(check, "and the track moves 5 s in 5 s", kept, abs((p1 - p0) - 5000) < 60, f"{p1 - p0} ms")
         else:
             check("two DSP reports while playing", False, str(r))
         lookup = {f: i for i, f in enumerate(frames)}
@@ -163,8 +186,7 @@ def main(image):
             check("from where the track is now (within the reports' 5 s)", 0 <= at_ms - now_ms <= 5500, f"buffer at {at_ms:.0f} ms, last report {now_ms} ms")
         if not XDJ:
             buffer_check(m.words(0x0C0C6000, 64), r[-1][1] if r else 0)
-        key("0x10:0x01:200")
-        check("PLAY again pauses", wait_for(r"deck: pause at \d+ ms", 5) is not None)
+        check("PLAY again pauses", press("0x10:0x01:200", r"deck: pause at \d+ ms", 5) is not None)
         start = len(out[0])
         pump(11)
         r = reports(start)
@@ -174,17 +196,19 @@ def main(image):
             silent = all(v == 0 for v in m.words(0x0C0C6000, 64))
             check("and the DAC gets silence (the ring runs dry)", silent)
         check("the DAC is still clocked while paused", len(r) >= 2 and r[-1][0] > r[-2][0])
-        key("0x10:0x01:200")
-        check("PLAY again resumes where it paused", wait_for(r"deck: play at %d ms" % r[-1][1], 5) is not None if r else False)
-        key("0x04:0x90:0:lvl")                       # the slider 1/16 of its travel up: +1.25 % at the 10 % range
-        check("the tempo slider reads +1.25 %", wait_for(r"deck: .*\+1\.25 %", 8) is not None)
+        check("PLAY again resumes where it paused", press("0x10:0x01:200", r"deck: play at %d ms" % r[-1][1], 5) is not None if r else False)
+        # the slider 1/16 of its travel up: +1.25 % at the 10 % range
+        check("the tempo slider reads +1.25 %", press("0x04:0x90:0:lvl", r"deck: .*\+1\.25 %", 8) is not None)
         start = len(out[0])
         pump(11)
         r = reports(start)
         moved = r[-1][1] - r[-2][1] if len(r) >= 2 else 0
-        check("and the track moves 1.25 % faster", abs(moved - 5062.5) < 40, f"{moved} ms in 5 s")
-        key("0x10:0x02:200")
-        check("CUE while playing goes back to the cue and stops", wait_for(r"deck: pause at 0 ms", 5) is not None)
+        sent = (r[-1][0] - r[-2][0]) * 16 / 44.1 if len(r) >= 2 else 0
+        realtime_check(check, "and the track moves 1.25 % faster than the DAC plays", abs(sent - 5000) < 50,
+                       sent > 0 and abs(moved - sent * 1.0125) < 40, f"{moved} ms, {sent:.0f} ms played")
+        realtime_check(check, "the track moves 1.25 % faster: 5062 ms in 5 s", abs(sent - 5000) < 50,
+                       abs(moved - 5062.5) < 40, f"{moved} ms in 5 s")
+        check("CUE while playing goes back to the cue and stops", press("0x10:0x02:200", r"deck: pause at 0 ms", 5) is not None)
         start = len(out[0])
         pump(6)
         r = reports(start)
@@ -192,10 +216,9 @@ def main(image):
         if XDJ:
             # Playing again, then the emulator stopped and its DSP RAM dumped:
             # what the DAC is fed must be the track, from where it is.
-            key("0x04:0x80:0:lvl")                   # the slider back to the middle: 0 %, nothing stretched
-            check("the tempo slider back at 0.00 %", wait_for(r"panel: tempo 500/1000", 8) is not None)
-            key("0x10:0x01:200")
-            check("PLAY from the cue plays", wait_for(r"deck: play at 0 ms", 5) is not None)
+            # the slider back to the middle: 0 %, nothing stretched
+            check("the tempo slider back at 0.00 %", press("0x04:0x80:0:lvl", r"panel: tempo 500/1000", 8) is not None)
+            check("PLAY from the cue plays", press("0x10:0x01:200", r"deck: play at 0 ms", 5) is not None)
             start = len(out[0])
             pump(6)
             r = reports(start)

@@ -326,13 +326,16 @@ EMU_DSP_MHZ ?= 75
 EMU_OPTIONAL ?=
 EMU_JIT ?= 0
 test-emu-docker:
-	docker run --rm --init -u $(shell id -u):$(shell id -g) -e HOME=/tmp -e BOARD=$(BOARD) -e CDJ_C6747_MHZ=$(EMU_DSP_MHZ) \
+	docker run --rm --init -u $(shell id -u):$(shell id -g) -e HOME=/tmp -e BOARD=$(BOARD) -e CDJ_C6747_MHZ=$(EMU_DSP_MHZ) $(if $(CI),-e CI=$(CI)) \
 	  $(if $(filter 1,$(EMU_JIT)),-e C66X_JIT_AUTO=/w/cdj2000/$(B)/jit) \
 	  -v $(abspath $(CURDIR)/..):/w -w /w/cdj2000 $(EMU_IMG) sh -c '\
 	  python3 tools/emu_warm.py; \
-	  make -s -n BOARD=$(BOARD) test-emu > /tmp/tests; bad=""; opt=""; \
+	  make -s -n BOARD=$(BOARD) test-emu > /tmp/tests; bad=""; opt=""; skip=""; \
 	  while read -r t; do echo; echo "=== $$t"; n=$${t##*tools/}; n=$${n%%.py*}; \
-	    if sh -c "$$t" </dev/null; then :; else case " $(EMU_OPTIONAL) " in *" $$n "*) opt="$$opt\n  $$t";; *) bad="$$bad\n  $$t";; esac; fi; \
+	    sh -c "$$t" </dev/null > /tmp/out 2>&1; rc=$$?; cat /tmp/out; \
+	    k=$$(grep -c "^skip " /tmp/out); [ "$$k" -gt 0 ] && skip="$$skip\n  $$t: $$k (the emulator was not at real time)"; \
+	    if [ $$rc -eq 0 ]; then :; else case " $(EMU_OPTIONAL) " in *" $$n "*) opt="$$opt\n  $$t";; *) bad="$$bad\n  $$t";; esac; fi; \
 	  done < /tmp/tests; echo; \
+	  if [ -n "$$skip" ]; then printf "real-time checks skipped (deck_time.py):$$skip\n"; fi; \
 	  if [ -n "$$opt" ]; then printf "FAILED, but optional (EMU_OPTIONAL):$$opt\n"; fi; \
 	  if [ -n "$$bad" ]; then printf "FAILED:$$bad\n"; exit 1; fi; echo "every required emulator test passed"'

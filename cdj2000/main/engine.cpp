@@ -1508,6 +1508,10 @@ void summary(char *out, int n)
              static_cast<double>(stream.seconds()), (d.tempo - 1.0) * 100.0, static_cast<double>(grid.bpmAt(ms) * d.tempo),
              static_cast<long>(floor(b)) + 1, grid.inBarAt(static_cast<long>(floor(b))), d.keylock ? "  MT" : "",
              d.looping ? "  loop" : "", d.playing ? "playing" : "paused");
+    if (d.slip) {                                // SLIP: where the shadow playhead is
+        const size_t k = strlen(out);
+        snprintf(out + k, n - k, "  slip %.2f s", d.slipPos / rate());
+    }
     if (stemHits + stemMisses) {                 // stems mixed since the last line: how much was there in time
         const size_t k = strlen(out);
         snprintf(out + k, n - k, "  stems %u%%", static_cast<unsigned>(100ull * stemHits / (stemHits + stemMisses)));

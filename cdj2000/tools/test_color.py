@@ -106,10 +106,13 @@ def main(image):
                     if at(a, x, y)[2] > 180 and at(a, x, y)[0] < 120 and at(a, x, y)[1] < 120)
         # The musical key, read from export.pdb's keys table, shown on screen.
         check("the track's key is read from export.pdb (key 8A)", "key 8A" in out[0], "console")
-        KX, KY = (184, 164) if MACHINE == "cdj2000" else (300, 346)
-        keypx = sum(1 for x in range(KX, KX + 120) for y in range(KY - 4, KY + 22)
-                    if at(a, x, y)[1] > 180 and at(a, x, y)[2] < 110 and at(a, x, y)[0] > 120)
-        check("and the KEY readout is drawn", keypx > 15, f"{keypx} lime px at KEY")
+        if MACHINE == "cdj2000":                        # "KEY 8A", the key in lime
+            keypx = sum(1 for x in range(184, 304) for y in range(160, 186)
+                        if at(a, x, y)[1] > 180 and at(a, x, y)[2] < 110 and at(a, x, y)[0] > 120)
+            check("and the KEY readout is drawn", keypx > 15, f"{keypx} lime px at KEY")
+        else:                                           # XDJ: at the title bar's right, a white badge then the key
+            keypx = sum(1 for x in range(690, 797) for y in range(62, 97) if min(at(a, x, y)) > 220)
+            check("and the KEY readout is drawn", keypx > 120, f"{keypx} white px at the title bar's right")
         check("the waveform is drawn in the analysis colours: red bands", reds > 60, f"{reds} red px")
         check("green bands", greens > 60, f"{greens} green px")
         check("blue bands", blues > 60, f"{blues} blue px")

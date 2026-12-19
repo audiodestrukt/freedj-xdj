@@ -96,13 +96,19 @@ def main(image):
         check("a loop is set", bl is not None, f"at {loop_ms} ms")
         key(key_msg("slip", 120))                # SLIP on
         check("SLIP engages", bool(wait_for(r"deck: slip on", 3)))
-        pump(5.0)                                # let the shadow playhead run on, several loops
+        # Let the shadow playhead run on, several loops: until the console
+        # shows it 3 s past the loop's start (in the deck's time, so a slow
+        # host waits longer rather than failing).
+        start, ghost, end = len(out), 0.0, time.time() + 40
+        while time.time() < end and ghost * 1000 < loop_ms + 3000:
+            pump(0.5)
+            g = re.findall(r"slip ([\d.]+) s", out[start:])
+            if g: ghost = float(g[-1])
         key(key_msg("reloop", 120))              # RELOOP/EXIT -> leave the loop
         rel = wait_for(r"deck: slip release to (\d+) ms", 3)
         rel_ms = int(rel.group(1)) if rel else -1
-        # A 2 s loop; after ~5 s of slip the ghost is well past one loop.
-        check("SLIP release jumps past the loop (shadow ran on)", rel is not None and rel_ms > loop_ms + 3000,
-              f"release {rel_ms} ms vs loop start {loop_ms} ms")
+        check("SLIP release jumps past the loop (shadow ran on)", rel is not None and rel_ms > loop_ms + 3000 and rel_ms >= ghost * 1000,
+              f"release {rel_ms} ms vs loop start {loop_ms} ms, shadow last seen at {ghost * 1000:.0f} ms")
 
         # LOOP x2 / 1/2 on a running loop.
         if has_key("loopx2"):

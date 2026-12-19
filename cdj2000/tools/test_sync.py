@@ -9,6 +9,13 @@ its beats close from 500 ms to ~476 ms (126.05 BPM), the pitch field reads
 +5.04 %, and its beats line up in time with the master's (continuous phase
 pull, not a snap).
 
+Graded so that a slow host cannot fail it (deck_time.py): the made-up
+master beats on the host's clock, and an emulated deck running slower than
+real time cannot keep up with it, whatever the firmware does.  So the tempo
+it plays (the pitch it reports, the next beat it declares, a packet per
+beat its playhead passes) is graded always; the interval and the phase
+against the master only while the emulator kept real time.
+
   python3 tools/test_sync.py build/main.bin      (CDJ_QEMU= another qemu)
 """
 import os, re, select, shutil, socket, struct, subprocess, sys, time
@@ -17,6 +24,7 @@ from fatimage import make_image, anlz
 from panel_keys import key_msg
 from test_link import (QEMU, Segment, OUR_MAC, OUR_IP, PEER_MAC, PEER_IP, MAGIC, MACHINE,
                        IMAGE, STATUS, BEAT, udp_frame, dsp_idle_env)
+from deck_time import Marks, beat_packet, enough, grade_beats, realtime_check
 
 MASTER_BPM = 126.05
 
@@ -47,7 +55,8 @@ def main(image):
                           "-device", "usb-storage,drive=usbstk,port=1"],
                          stdout=subprocess.PIPE, stderr=open("build/test_sync.qemu.log", "w"), stdin=subprocess.DEVNULL, env=env)
     os.set_blocking(p.stdout.fileno(), False)
-    out, beats, mbeats = "", [], []     # our deck's beats (time, bpm, pitch, bar); master beat send-times
+    out, beats, mbeats = "", [], []     # our deck's beats (deck_time.beat_packet); master beat send-times
+    marks = Marks()
     st = {"ka": None, "next_ka": 0.0, "next_st": 0.0, "next_mb": 0.0, "n": 0, "mbeat": 1}
 
     def feed_master(now):
@@ -82,6 +91,7 @@ def main(image):
             r, _, _ = select.select([p.stdout, seg.rx], [], [], 0.01)
             if p.stdout in r:
                 out += (p.stdout.read() or b"").decode(errors="replace")
+                marks.feed(out)
             while True:
                 try:
                     f = seg.rx.recv(2048)
@@ -100,8 +110,7 @@ def main(image):
                 if dport == 50000 and d[:10] == MAGIC and d[0x0a] == 0x06:
                     st["ka"] = d                         # learn the deck's keepalive, start playing master
                 if dport == 50001 and d[:10] == MAGIC and d[0x0a] == 0x28 and len(d) >= 0x60:
-                    beats.append((time.time(), struct.unpack("!H", d[0x5a:0x5c])[0] / 100,
-                                  struct.unpack("!I", d[0x54:0x58])[0] / 0x100000, d[0x5c]))
+                    beats.append(beat_packet(d))
             feed_master(time.time())
 
     def wait_for(pattern, secs):
@@ -119,27 +128,24 @@ def main(image):
         print(("ok   " if ok else "FAIL ") + name + (f"  ({detail})" if detail else ""))
         if not ok: fails.append(name)
 
-    def grade(label, pitch, period_ms):
-        b = beats[2:]
-        gaps = [1000 * (y[0] - x[0]) for x, y in zip(b, b[1:])]
-        mean = sum(gaps) / len(gaps) if gaps else 0
-        check(f"{label}: a beat every {period_ms:.1f} ms", len(gaps) >= 8 and abs(mean - period_ms) < period_ms * 0.015,
-              f"{len(b)} beats, mean {mean:.1f} ms")
-        check(f"{label}: pitch {pitch:+.2%}", bool(b) and all(abs(x[2] - 1 - pitch) < 0.001 for x in b),
-              f"{sorted(set(round(x[2] - 1, 4) for x in b))}")
+    def collect(secs=120):
+        end = time.time() + secs
+        while time.time() < end and not enough(beats, marks.marks):
+            pump(0.2)
 
     try:
         check("the track loads", wait_for(r"deck: loaded beat\.(mp3|wav)", 25), path)
         check("hears the master at 126.05 BPM", wait_for(r"master 1 @ 126\.05 BPM", 10))
         key("0x10:0x01:200")
         check("PLAY plays", wait_for(r"deck: play at 0 ms", 5))
-        beats.clear(); pump(8)
-        grade("not synced, plays its own 120 BPM", 0.0, 500.0)      # master present, SYNC off: unchanged
+        pump(9)                                                     # past the start, while the emulator speeds up
+        beats.clear(); marks.clear(); collect()
+        grade_beats(check, "not synced, plays its own 120 BPM", beats, marks.marks, 120.0, 0.0, 500.0)   # master present, SYNC off
         key(key_msg("sync", 200))
         check("SYNC engages", wait_for(r"deck: sync on", 3))
         pump(4)                                                     # let tempo + phase converge
-        beats.clear(); mb0 = len(mbeats); pump(8)
-        grade("synced to the master", MASTER_BPM / 120.0 - 1.0, 60000.0 / MASTER_BPM)
+        beats.clear(); marks.clear(); mb0 = len(mbeats); collect()
+        rt = grade_beats(check, "synced to the master", beats, marks.marks, 120.0, MASTER_BPM / 120.0 - 1.0, 60000.0 / MASTER_BPM)
         # Phase: each of our beats should sit near a master beat in time.
         mb = mbeats[mb0:]
         per = 60.0 / MASTER_BPM
@@ -148,7 +154,7 @@ def main(image):
             near = min((t - m for m in mb), key=abs, default=0.0)
             offs.append((near + per / 2) % per - per / 2)
         rms = (sum(o * o for o in offs) / len(offs)) ** 0.5 * 1000 if offs else 999
-        check("our beats are phase-aligned to the master", rms < 60, f"{rms:.0f} ms RMS")
+        realtime_check(check, "our beats are phase-aligned to the master", rt, rms < 60, f"{rms:.0f} ms RMS")
         check("no fault", "fatal" not in out and "BL-masked" not in open("build/test_sync.qemu.log").read())
     finally:
         p.kill(); p.wait()

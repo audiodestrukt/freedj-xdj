@@ -117,7 +117,6 @@ jobs:
   # DSP never comes up and every test in the job fails (seen on an EPYC 7763).
   emulator-tests:
     needs: [firmware, emulator-image]
-    continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -139,11 +138,11 @@ jobs:
           path: cdj2000
       - name: The runner's processor
         run: lscpu | grep -E 'Model name|^CPU\(s\)|MHz|Flags' | cut -c1-400; free -m
-      # Optional while they do not pass here: test_color (the KEY readout is
-      # not where the test looks), test_sync and test_audio (timing, by a few
-      # per cent, on an interpreted DSP).
+      # Every test is required. On a runner the emulator can fall behind
+      # real time: the checks that are in host time then skip, and say so
+      # (tools/deck_time.py); CI is set, so they know they are on a runner.
       - name: Emulator tests
-        run: make -C cdj2000 BOARD=${{ matrix.board }} test-emu-docker EMU_OPTIONAL="test_color test_sync test_audio"
+        run: make -C cdj2000 BOARD=${{ matrix.board }} test-emu-docker
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

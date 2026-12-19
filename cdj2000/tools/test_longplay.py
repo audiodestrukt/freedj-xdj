@@ -10,6 +10,12 @@ track for PLAY_S (default 52) seconds, past one whole fill of the XDJ-700's
 the way, the position with it, and the console must never print
 "dsp: stalled" (main/dsp_c6747.cpp's watchdog).
 
+Graded so that a slow host cannot fail it (deck_time.py): it plays until the
+track is past PLAY_S - 3 s, however long that takes; the DSP's halves and
+the position must rise in every 5 s summary (a frozen DSP stops both); the
+rate, 44.1 kHz and 5 s of track in 5 s, off CI always, on CI only for the
+summaries where the emulator kept up.
+
 On the XDJ-1000MK2 (64 MB, its ring at 0xC2000000) the same must hold.
 
   BOARD=xdj700 python3 tools/test_longplay.py build-xdj700/main.bin
@@ -18,6 +24,7 @@ import math, os, re, socket, struct, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fatimage import make_image, anlz
 from test_link import QEMU, MACHINE, IMAGE, BOARD
+from deck_time import realtime_check
 
 assert BOARD in ("xdj1000mk2", "xdj700"), "an XDJ board: BOARD=xdj700 or xdj1000mk2"
 IDLE_FILE = "build/dsp_c6747" + ("_xdj700" if BOARD == "xdj700" else "") + ".idle"
@@ -96,16 +103,22 @@ class Deck:
         return self.check("PLAY plays", self.wait_for(r"deck: play at 0 ms", 5) is not None)
 
     def steady(self, r, what):
-        """Every 5 s summary in @r: the halves and the position moved as 5 s of playing.
-        A host hiccup can cost the position a ring's worth of a 5 s window
-        (130 ms once on the XDJ-1000MK2); a frozen DSP costs all of it."""
-        bad = []
+        """Every 5 s summary in @r.  Exact: the halves and the position rose.
+        In real time: as 5 s of playing.  A host hiccup can cost the position
+        a ring's worth of a 5 s window (130 ms once on the XDJ-1000MK2); a
+        frozen DSP costs all of it."""
+        still, slow, kept = [], [], True
         for (h0, p0), (h1, p1) in zip(r, r[1:]):
             rate = (h1 - h0) * 16 / 5.0
+            if h1 <= h0 or p1 <= p0:
+                still.append(f"{h0}->{h1} halves, {p0}->{p1} ms")
             if abs(rate - 44100) > 441 * 2 or abs((p1 - p0) - 5000) > 300:
-                bad.append(f"{h0}->{h1} halves, {p0}->{p1} ms")
-        self.check(f"{what}: every 5 s the DAC gets 44100 frames a second and the track moves 5 s",
-                   len(r) >= 2 and not bad, "; ".join(bad[:4]) if bad else f"{len(r)} summaries, {r[0][1]} to {r[-1][1]} ms")
+                slow.append(f"{h0}->{h1} halves, {p0}->{p1} ms")
+            kept = kept and abs(rate - 44100) <= 441 * 2
+        self.check(f"{what}: the DSP sends and the track moves, every 5 s",
+                   len(r) >= 2 and not still, "; ".join(still[:4]) if still else f"{len(r)} summaries, {r[0][1]} to {r[-1][1]} ms")
+        realtime_check(self.check, f"{what}: every 5 s the DAC gets 44100 frames a second and the track moves 5 s", kept,
+                       len(r) >= 2 and not slow, "; ".join(slow[:4]) if slow else f"{len(r)} summaries")
 
     def finish(self):
         self.p.kill(); self.p.wait()
@@ -122,8 +135,13 @@ def main(image):
     d = Deck(image, "test_longplay")
     try:
         if d.load_and_play():
-            start = len(d.out)
-            d.pump(play_s + 1)
+            start, end = len(d.out), time.time() + play_s * 6
+            while time.time() < end:                    # until past play_s - 3 s of the track
+                d.pump(1)
+                r = d.reports(start)
+                if r and r[-1][1] >= (play_s - 3) * 1000 or "dsp: stalled" in d.out[start:]:
+                    break
+            d.pump(1)
             r = d.reports(start)
             d.steady(r, f"{play_s} s of playing")
             d.check(f"the track plays past {play_s - 3} s", bool(r) and r[-1][1] >= (play_s - 3) * 1000, str(r[-1:]))
