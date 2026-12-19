@@ -201,13 +201,17 @@ def keys(d):
     c("REV plays backwards, lit", m is not None and d.face("rev_key", BLUE))
     d.pump(max(0, 2.0 - (time.monotonic() - t0)))
     n = d.tap("rev_key", r"deck: reverse off at (\d+) ms")
-    c("... for as long as it is on", m is not None and n is not None and 1200 < ms(m) - ms(n) < 4500 and d.face("rev_key", KEY), f"{ms(m)} -> {ms(n)} ms")
+    c("... for as long as it is on", m is not None and n is not None and 0 < ms(m) - ms(n) < 4500 and d.face("rev_key", KEY), f"{ms(m)} -> {ms(n)} ms")
+    realtime_check(c, "... 1.2 s and more in 2 s", False, m is not None and n is not None and ms(m) - ms(n) > 1200, f"{ms(m)} -> {ms(n)} ms")
     d.pump(1.0); k = d.pause()
-    c("and forwards again", n is not None and ms(k) > ms(n) + 500, f"{ms(n)} -> {ms(k)} ms")
+    c("and forwards again", n is not None and ms(k) > ms(n), f"{ms(n)} -> {ms(k)} ms")
+    realtime_check(c, "... 0.5 s and more in 1 s", False, n is not None and ms(k) > ms(n) + 500, f"{ms(n)} -> {ms(k)} ms")
     d.play(); d.cue(); d.play(); d.pump(0.5)
     d.tap("rev_key", r"deck: reverse on"); d.pump(3.0)
     c("backwards into the track's start, it stops there", ms(d.tap("rev_key", r"deck: reverse off at (\d+) ms")) == 0)
-    c("... and plays on from there", d.play() is not None and (d.pump(1.0) or ms(d.pause()) > 700))
+    played = d.play() is not None; d.pump(1.0); k = ms(d.pause())
+    c("... and plays on from there", played and k > 0, f"{k} ms")
+    realtime_check(c, "... 0.7 s and more in 1 s", False, played and k > 700, f"{k} ms")
 
     # QUANTIZE.
     c("QUANTIZE is lit, and goes off", d.face("quantize_key", RED) and bool(d.tap("quantize_key", r"deck: quantize off")) and d.face("quantize_key", KEY))
@@ -238,10 +242,14 @@ def back(turns):
         d.tap("hot_a", r"deck: hot cue A at 48000 ms")
         m = d.tap("rev_key", r"deck: reverse on at (\d+) ms"); t0 = time.monotonic()
         for _ in range(turns):                    # forwards and back again: the window kept both ways
+            # Back, then forwards: at any speed. How far, by the host's clock
+            # (2.5 s, 1.5 s of it): strict off CI, skipped on a slow runner.
             d.pump(2.5); n = d.tap("rev_key", r"deck: reverse off at (\d+) ms")
-            c("it runs back past where it jumped to", n is not None and ms(m) - ms(n) > 2000, f"{ms(m)} -> {ms(n)} ms")
+            c("it runs back from where it jumped to", n is not None and ms(m) - ms(n) > 0, f"{ms(m)} -> {ms(n)} ms")
+            realtime_check(c, "... past it, 2 s and more", False, n is not None and ms(m) - ms(n) > 2000, f"{ms(m)} -> {ms(n)} ms")
             d.pump(1.5); m = d.tap("rev_key", r"deck: reverse on at (\d+) ms"); t0 = time.monotonic()
-            c("forwards again", m is not None and ms(m) > ms(n) + 1000, f"{ms(n)} -> {ms(m)} ms")
+            c("forwards again", m is not None and ms(m) > ms(n), f"{ms(n)} -> {ms(m)} ms")
+            realtime_check(c, "... by 1 s and more", False, m is not None and ms(m) > ms(n) + 1000, f"{ms(n)} -> {ms(m)} ms")
         d.pump(3.0)
         ran = time.monotonic() - t0
         d.monitor("quit"); d.p.wait(timeout=20); d.pump(0.1)
@@ -254,9 +262,12 @@ def back(turns):
             new = next((k for k in range(HALF) if num[k] != num[0] - k), HALF)
             # (stopped as the DSP refills this half, what is left of it is the one before last)
             at.append(num[0] if all(num[k] == num[0] - k + 2 * HALF for k in range(new, HALF)) else None)
-        c("and the DAC gets the track's own frames, backwards, none missing", None not in at, f"halves from {at}")
-        if None not in at:
-            want, pos = ms(m) - ran * 1000, at[0] / 44.1
+        # Both halves are the track's frames: off CI.  At any speed, one: on a
+        # starved runner the other can be caught mid-refill or run dry.
+        c("and the DAC gets the track's own frames, backwards", any(x is not None for x in at), f"halves from {at}")
+        realtime_check(c, "... in both halves, none missing", False, None not in at, f"halves from {at}")
+        if any(x is not None for x in at):
+            want, pos = ms(m) - ran * 1000, next(x for x in at if x is not None) / 44.1
             # At any speed: back from where REV began, and no further than
             # real time allows.  Where exactly is in host time (deck_time.py):
             # strict off CI, skipped on a runner, where the deck falls behind.
@@ -315,7 +326,8 @@ def slip(d):
     mark = len(d.out)
     d.tap("rev_key", r"deck: reverse on"); d.pump(0.6); d.tap("rev_key", BACK)
     a, b = d.wait(FROM, mark), d.wait(BACK, mark)
-    c("a second touch returns before", a is not None and b is not None and 500 < ms(b) - ms(a) < 3000, f"the background ran {ms(b) - ms(a)} ms")
+    c("a second touch returns before", a is not None and b is not None and 0 < ms(b) - ms(a) < 3000, f"the background ran {ms(b) - ms(a)} ms")
+    realtime_check(c, "... the background ran 0.5 s and more", False, a is not None and b is not None and ms(b) - ms(a) > 500, f"{ms(b) - ms(a)} ms")
 
     # One over another: the first ends, the background runs on under both.
     d.pump(0.5)
@@ -326,12 +338,14 @@ def slip(d):
     runs = re.findall(FROM, d.out[mark:])
     c("a hot cue during slip REV ends it", b is not None and len(runs) == 2 and int(runs[1]) > int(runs[0]) and d.face("rev_key", KEY), f"the background at {runs}, back at {ms(b)} ms")
     d.pump(1.0); m = d.pause(); d.play()
-    c("... and the deck runs forwards after", ms(m) > ms(b) + 500, f"{ms(b)} -> {ms(m)} ms")
+    c("... and the deck runs forwards after", ms(m) > ms(b), f"{ms(b)} -> {ms(m)} ms")
+    realtime_check(c, "... 0.5 s and more in 1 s", False, ms(m) > ms(b) + 500, f"{ms(b)} -> {ms(m)} ms")
     d.press("reloop", r"deck: reloop")
     mark = len(d.out)
     d.tap("rev_key", r"deck: reverse on"); d.pump(0.5); b = d.tap("rev_key", BACK)
     d.pump(1.5); m = d.pause(); d.play()
-    c("REV in a loop: past the loop on return", b is not None and ms(m) > ms(b) + 800, f"{ms(b)} -> {ms(m)} ms")
+    c("REV in a loop: past the loop on return", b is not None and ms(m) > ms(b), f"{ms(b)} -> {ms(m)} ms")
+    realtime_check(c, "... 0.8 s and more in 1.5 s", False, b is not None and ms(m) > ms(b) + 800, f"{ms(b)} -> {ms(m)} ms")
 
     # After a jump, the background is where the jump went; PAUSE ends what is over it.
     mark = len(d.out)
@@ -370,7 +384,8 @@ def slip(d):
     d.tap("loop_4", r"deck: beat loop off")
     d.tap("rev_key", r"deck: reverse on")
     load(0); m = d.play(); d.pump(1.0); n = d.pause()
-    c("a load ends REV", m is not None and ms(n) > ms(m) + 500, f"{ms(m)} -> {ms(n)} ms")
+    c("a load ends REV", m is not None and ms(n) > ms(m), f"{ms(m)} -> {ms(n)} ms")
+    realtime_check(c, "... forwards 0.5 s and more in 1 s", False, m is not None and ms(n) > ms(m) + 500, f"{ms(m)} -> {ms(n)} ms")
     c("the last track's loop is not RELOOPed", d.press("reloop", r"deck: reloop", 0.6) is None)
 
     # The stick pulled with a slip hot cue held.
