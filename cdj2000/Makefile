@@ -153,7 +153,7 @@ ifneq ($(B),build)
 $(B)/font.h: tools/font.py Makefile | $(B)
 	python3 tools/font.py $@ 1.7 xdj
 endif
-.PHONY: test-dsp-layout test-hid test-stick FORCE
+.PHONY: test-dsp-layout test-hid test-stick test-skin test-draw test-stream FORCE
 FORCE:
 # Rebuild deck_draw.o whenever SQ flips (the two variants share one object path).
 $(B)/sq.stamp: FORCE | $(B)
@@ -228,6 +228,14 @@ test-stemstream:
 	    tools/test_stemstream.cpp ../p4/deck/main/stemstream.cpp ../p4/deck/main/stems.cpp ../p4/deck/main/stream.cpp \
 	    build/lossless_flac_host.o build/mp3_host.o build/mpeg_pow43_host.o -o build/test_stemstream && build/test_stemstream $(STEMS_STICK)
 
+# The deck's TrackStream played backwards, on the host.
+test-stream:
+	mkdir -p build && gcc -std=c11 -O2 -c -I$(LDDIR)/include $(LDDIR)/src/lossless_flac.c -o build/ts_flac.o && \
+	gcc -std=c11 -O2 -ffp-contract=off -c -I$(MP3DIR)/include $(MP3DIR)/src/mp3.c -o build/ts_mp3.o && \
+	gcc -std=c11 -O2 -ffp-contract=off -c -I$(MP3DIR)/include $(MP3DIR)/src/mpeg_pow43.c -o build/ts_pow43.o && \
+	g++ -std=c++17 -O2 -Wall -Wextra -Itools/hostshim -Ishim -I../p4/deck/main -I$(LDDIR)/include -I$(MP3DIR)/include \
+	    tools/test_stream_back.cpp ../p4/deck/main/stream.cpp build/ts_flac.o build/ts_mp3.o build/ts_pow43.o -o build/test_stream_back && build/test_stream_back
+
 # The C6747's SDRAM map against each XDJ's real SDRAM (the XDJ-700 has 32 MB,
 # the MK2 64 MB; the emulator gives both 64), and each image's DSP program.
 test-dsp-layout:
@@ -235,6 +243,17 @@ test-dsp-layout:
 
 test-hid:
 	mkdir -p build && g++ -std=c++17 -O1 -Wall -Wextra -Imain -I../src tools/test_hid.cpp main/hid.cpp ../src/deck_event.cpp -o build/test_hid && build/test_hid
+
+# The XDJs' touch layout (common/xdj_skin.h), as built for each.
+test-skin:
+	mkdir -p build && for b in XDJ1000MK2 XDJ700; do echo "$$b"; \
+	  gcc -std=c11 -O1 -Wall -Wextra -Wno-unused-const-variable -DBOARD_$$b -Icommon tools/test_xdj_skin.c -o build/test_skin_$$b && build/test_skin_$$b || exit 1; done
+
+# The XDJ-700's PERFORM screen as common/deck_draw.c draws it, on the host: the
+# stem column needs a prepared stick in the emulator, not here.
+test-draw:
+	$(MAKE) BOARD=xdj700 build-xdj700/font.h && mkdir -p build && gcc -std=gnu11 -O1 -Wall -Wextra -Wno-unused-function -DBOARD_XDJ700 -DDD_RGB565 \
+	  -Ibuild-xdj700 -Icommon tools/test_perform_draw.c -o build/test_perform_draw && build/test_perform_draw
 
 # main/stick.cpp's hot-plug state machine, on the host against a fake port.
 test-stick:
@@ -267,6 +286,7 @@ test-emu:
 	python3 tools/test_touch.py $(B)/main.bin
 	python3 tools/test_browse.py $(B)/main.bin
 	python3 tools/test_taglist.py $(B)/main.bin
+	python3 tools/test_perform_keys.py $(B)/main.bin
 	python3 tools/test_playlist.py $(B)/main.bin
 	python3 tools/test_menu.py $(B)/main.bin
 	python3 tools/test_screen.py $(B)/main.bin
@@ -274,7 +294,7 @@ test-emu:
 	python3 tools/test_nfs_freedj.py $(B)/main.bin
 	python3 tools/test_dbserver.py $(B)/main.bin
 else
-test: $(B)/main.bin test-hid test-stick test-dsp-layout
+test: $(B)/main.bin test-hid test-stick test-skin test-draw test-stream test-dsp-layout
 	$(MAKE) test-emu
 test-emu:
 	BOARD=$(BOARD) python3 tools/test_panel.py $(B)/main.bin
@@ -294,6 +314,7 @@ test-emu:
 	BOARD=$(BOARD) python3 tools/test_touch.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_browse.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_taglist.py $(B)/main.bin
+	BOARD=$(BOARD) python3 tools/test_perform_keys.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_playlist.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_menu.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_nfs.py $(B)/main.bin

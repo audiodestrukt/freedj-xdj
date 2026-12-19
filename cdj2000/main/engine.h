@@ -23,7 +23,7 @@ void apply(const deck::Event &e);
 // ring, then tell Link.
 void service();
 
-struct Lamps { bool play, cue, loop_in, loop_out, reloop, master_tempo, tempo_reset, sync, slip, master; };
+struct Lamps { bool play, cue, loop_in, loop_out, reloop, master_tempo, tempo_reset, sync, slip, master, quantize; };
 bool playing();
 bool loaded();
 uint32_t position_ms();
@@ -47,7 +47,12 @@ struct View {
     uint8_t player;                     // our Link player number
     uint8_t mem_n;                      // memory cues, sorted, the first 8
     uint32_t mem_ms[8];
-    bool perform;                       // PERFORM: the stem pads are up
+    bool perform;                       // PERFORM is up: the stem pads, or the XDJ-700's own screen
+    // The XDJ-700's PERFORM keys. Bits per hot cue A-C:
+    bool hot_rec, hot_call;             // REC / CALL is on
+    uint8_t hot_loop, hot_new, hot_saved;   // holds a loop; recorded since REC came on; the stick's, not called yet
+    uint8_t loop_half_beats;            // the beat loop playing, in half beats (0 none)
+    bool quantize, grid;                // QUANTIZE on; the track has a beat grid (QUANTIZE needs one)
     bool phase_view;                    // the PHASE METER shown where the beat count is
     uint16_t phase_ours, phase_master;  // thousandths into the current beat: ours (grid), the master's (its beat packets); 0xFFFF none
     uint8_t master_bib, master_player;  // the master's beat in its bar now, and its player number

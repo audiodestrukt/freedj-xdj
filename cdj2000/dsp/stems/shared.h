@@ -160,7 +160,9 @@ DSPX_ASSERT(DSPX_TRACK + DSPX_TWINDOW <= DSPX_RING_AT(1) || DSPX_TRACK >= DSPX_R
 #define DSPX_DAC_WORD(s)  ((uint32_t)(uint16_t)(s) << DSPX_DAC_SHIFT)
 #define DSPX_DAC_SAMPLE(w) ((int16_t)((w) >> DSPX_DAC_SHIFT))
 #define DSPX_TMAXFR     48u                             /* MP3 frames a job */
-enum { DSPX_T_RESET = 1, DSPX_T_MP3 = 2, DSPX_T_PCM = 4, DSPX_T_MONO = 8, DSPX_T_FLAC = 16 };
+enum { DSPX_T_RESET = 1, DSPX_T_MP3 = 2, DSPX_T_PCM = 4, DSPX_T_MONO = 8, DSPX_T_FLAC = 16,
+       DSPX_T_KEEP = 32,       /* with RESET: what the ring holds before `first` stays */
+       DSPX_T_BACK = 64 };     /* frames before the ring's (reverse): the ring's too once they reach its start */
 #define DSPX_TFLAC_INFO 36u                             /* FLAC: STREAMINFO's room at TIN's start */
 #define DSPX_TFLAC_BLOCK 16384u                         /* FLAC: the largest block (FLAC's subset) */
 

@@ -524,7 +524,7 @@ struct DspTrack : TrackOffload {
     static_assert(sizeof(dspx_tjob) == 64 + 4 * DSPX_TMAXFR && DSPX_TMAXFR == kMaxFrames && DSPX_TIN_BYTES == kInBytes, "the DSP's layout");
     static_assert(DSPX_TFRAMES * 4 >= DSPX_TWINDOW, "the ring holds engine.cpp's window");
     static_assert(+kFlac == +DSPX_T_FLAC && +kMp3 == +DSPX_T_MP3 && +kPcm == +DSPX_T_PCM && +kMono == +DSPX_T_MONO
-                  && +kReset == +DSPX_T_RESET && kFlacInfo == DSPX_TFLAC_INFO, "the track job's flags and FLAC header, both sides");
+                  && +kReset == +DSPX_T_RESET && +kKeep == +DSPX_T_KEEP && +kBack == +DSPX_T_BACK && kFlacInfo == DSPX_TFLAC_INFO, "the track job's flags and FLAC header, both sides");
     void write(const void *p, uint32_t n) override
     {
         const uint8_t *b = static_cast<const uint8_t *>(p);
@@ -538,7 +538,7 @@ struct DspTrack : TrackOffload {
     void post(uint32_t flags, const uint32_t *offs, uint32_t nfr, uint32_t len, uint32_t skip, size_t first, uint32_t count,
               uint32_t spf) override
     {
-        const uint32_t w[8] = {DSPX_IDLE, flags, len, nfr, skip, static_cast<uint32_t>(first), count, spf};
+        const uint32_t w[8] = {DSPX_IDLE, flags | where, len, nfr, skip, static_cast<uint32_t>(first), count, spf};
         hpia() = DSPX_TJOB;
         for (uint32_t v : w) hpid_inc() = v;
         hpia() = DSPX_TJOB + offsetof(dspx_tjob, off);

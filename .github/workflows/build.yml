@@ -25,8 +25,8 @@ jobs:
           node-version: 22
       - name: Web installer, against a simulated deck
         run: make test-web
-      - name: Control maps and stick hot-plug
-        run: make -C cdj2000 test-hid test-stick
+      - name: Control maps, stick hot-plug, the XDJs' touch layout and the track stream
+        run: make -C cdj2000 test-hid test-stick test-skin test-stream
 
   firmware:
     runs-on: ubuntu-24.04
@@ -36,6 +36,9 @@ jobs:
       # tools/font.py bakes DejaVu into the image with Pillow.
       - name: Fonts and Pillow
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-dejavu-core python3-pil
+
+      - name: The XDJ-700's PERFORM screen, drawn on the host
+        run: make -C cdj2000 test-draw
 
       # The toolchains are GCC built from source: kept until a Dockerfile changes.
       # A PR reads the cache main saved, so only the first run is slow.

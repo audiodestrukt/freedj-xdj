@@ -135,14 +135,20 @@ def make_image(path, files, size_mb=32):
         f.write(img)
 
 
-def anlz(audio_path, bpm, beats=400, first_ms=0):
-    """A minimal rekordbox ANLZ0000.DAT: the audio's path (PPTH) and a beat grid (PQTZ)."""
+def anlz(audio_path, bpm, beats=400, first_ms=0, cues=()):
+    """A minimal rekordbox ANLZ0000.DAT: the audio's path (PPTH) and a beat grid (PQTZ).
+    `cues`: (hot, ms, loop_end_ms or None) each, hot 1.. = A.., 0 = a memory cue (PCOB)."""
     p = (audio_path + "\0").encode("utf-16-be")
     ppth = b"PPTH" + struct.pack(">III", 16, 16 + len(p), len(p)) + p
     period = 60000.0 / bpm
     entries = b"".join(struct.pack(">HHI", i % 4 + 1, int(round(bpm * 100)), int(first_ms + i * period)) for i in range(beats))
     pqtz = b"PQTZ" + struct.pack(">IIIII", 24, 24 + len(entries), 0, 0x80000, beats) + entries
     body = ppth + pqtz
+    for kind, some in ((0, [c for c in cues if not c[0]]), (1, [c for c in cues if c[0]])):
+        if not some: continue                       # memory cues and hot cues are a section each
+        pcpt = b"".join(b"PCPT" + struct.pack(">IIIIIHHBBHII", 28, 56, hot, 1, 0x10000, 0xFFFF, 0xFFFF, 2 if end else 1, 0, 1000,
+                                              ms, end if end else 0xFFFFFFFF) + b"\0" * 16 for hot, ms, end in some)
+        body += b"PCOB" + struct.pack(">IIIHHI", 24, 24 + len(pcpt), kind, 0, len(some), 0xFFFFFFFF) + pcpt
     return b"PMAI" + struct.pack(">II", 28, 28 + len(body)) + b"\0" * 16 + body
 
 

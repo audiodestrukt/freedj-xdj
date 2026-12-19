@@ -463,7 +463,7 @@ static void draw_browse(void)
 #define X_GOLD   RGB(0xf0, 0xb0, 0x20)
 #define X_BLACK  RGB(0, 0, 0)
 
-enum { RG_MODE, RG_BAND, RG_LEFT, RG_KEYS, RG_TITLE, RG_RIGHT, RG_PHASE, RG_INFO, RG_BOTTOM, RG_OVERVIEW, RG_STEMS, RG_N };
+enum { RG_MODE, RG_BAND, RG_LEFT, RG_KEYS, RG_TITLE, RG_RIGHT, RG_PHASE, RG_INFO, RG_BOTTOM, RG_OVERVIEW, RG_STEMS, RG_PERFORM, RG_N };
 static uint16_t *xd_bufs[2];
 static uint32_t xd_sig[2][RG_N];
 static int xd_b;                                     /* the buffer being drawn: 0 or 1 */
@@ -576,12 +576,16 @@ static void xd_keys(const dd_xdj *x)
 static void xd_stems(const dd_xdj *x)
 {
     if (!changed(RG_STEMS, mix(mix(mix(23, x->perform), x->stems), x->stem_on))) return;
+#if XDJ_PERFORM_KEYS                        /* PERFORM's own screen (xd_perform): its column, for a track with stems */
+    if (!x->perform || !x->stems) return;
+#else
     rfill(xdj_stems, X_BG);
     if (!x->perform) return;
+#endif
     static const char *const name[XDJ_STEM_PADS] = {"DRUMS", "VOCAL", "HARMONICS", "FULL MIX"};
     const int ready = x->stems == 2;
     for (int i = 0; i < XDJ_STEM_PADS; i++) {
-        const xdj_rect r = xdj_stem(i);
+        const xdj_rect r = XDJ_PERFORM_KEYS ? xdj_perform_stem(i) : xdj_stem(i);
         const char *t = name[i];
         uint16_t face = X_KEY_LO, ink = X_FAINT;
         if (i == 3 && !ready) t = x->stems == 1 ? "LOADING" : x->stems == 3 ? "NO MATCH" : "NO STEMS";
@@ -593,6 +597,57 @@ static void xd_stems(const dd_xdj *x)
         text_cc(f, cx, cy, t, ink, face);
     }
 }
+
+#if XDJ_PERFORM_KEYS
+/* A PERFORM key: its face, a lamp along its top edge (as the unit's), its name. */
+static void xlamp_key(xdj_rect r, const char *s, uint16_t face, uint16_t ink, uint16_t lamp)
+{
+    rfill(r, face);
+    fill(r.x0 + 4, r.y0 + 3, r.x1 - 4, r.y0 + 6, lamp);
+    text_cc(&xf_key, (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2 + 2, s, ink, face);
+}
+
+/* The XDJ-700's PERFORM keys (its manual, pages 16 and 21). HOT CUE's lamps:
+ * green a cue, orange a loop, dark empty; red while REC is on, flashing once
+ * recorded; while CALL is on, those still to call flash and the rest are dark. */
+static void xd_perform(const dd_xdj *x, int mode)
+{
+    const int rev = (dd_st->flags & SL_REVERSE) != 0;
+    const int flash = x->hot_call || x->hot_new ? x->flash : 0;
+    uint32_t h = mix(mix(mix(41, (uint32_t)mode), (uint32_t)rev), x->loop_half_beats);
+    h = mix(mix(mix(mix(mix(h, x->hot_rec), x->hot_call), x->hot_loop), x->hot_new), x->hot_saved);
+    h = mix(h, (uint32_t)flash);
+    for (int i = 0; i < 3; i++) h = mix(h, dd_st->hot_ms[i] != 0xFFFFFFFFu);
+    if (!changed(RG_PERFORM, h)) return;
+    const uint16_t dark = X_KEY_LO;
+    xlamp_key(xdj_rev, "REV", rev ? X_BLUE : X_KEY, X_TEXT, rev ? X_TEXT : dark);
+    const int cx = (xdj_rev.x0 + xdj_rev.x1) / 2;
+    static const char *const size[XDJ_LOOP_KEYS] = {"1/2", "1", "2", "4", "8", "16"};
+    for (int i = 0; i < XDJ_LOOP_KEYS; i++) {
+        const xdj_rect r = xdj_loop_key(i, mode);
+        const int on = x->loop_half_beats == xdj_loop_half_beats(i);
+        rfill(r, on ? X_ORANGE : X_KEY);
+        frame_rect(r, X_ORANGE);
+        text_cc(&xf_key, (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, size[i], on ? X_BLACK : X_TEXT, on ? X_ORANGE : X_KEY);
+        if (!i) text_cc(&xf_cap, cx, (r.y0 + r.y1) / 2, "BEAT LOOP", X_DIM, X_BG);
+    }
+    static const char *const name[XDJ_HOT_PADS + 2] = {"A", "B", "C", "REC", "CALL"};
+    for (int i = 0; i < XDJ_HOT_PADS + 2; i++) {
+        const xdj_rect r = xdj_hot_key(i, mode);
+        uint16_t lamp = dark, face = X_KEY;
+        if (i < XDJ_HOT_PADS) {
+            const uint16_t kind = x->hot_loop >> i & 1 ? X_ORANGE : X_GREEN;
+            if (x->hot_rec) lamp = (x->hot_new >> i & 1) && flash ? dark : X_RED;
+            else if (x->hot_call) lamp = (x->hot_saved >> i & 1) && !flash ? kind : dark;
+            else if (dd_st->hot_ms[i] != 0xFFFFFFFFu) lamp = kind;
+        } else if (i == XDJ_HOT_PADS ? x->hot_rec : x->hot_call) {
+            face = i == XDJ_HOT_PADS ? X_RED : X_BLUE; lamp = X_TEXT;
+        }
+        xlamp_key(r, name[i], face, X_TEXT, lamp);
+        if (!i) text_cc(&xf_cap, cx, (r.y0 + r.y1) / 2, "HOT CUE", X_DIM, X_BG);
+    }
+}
+#endif
 
 static void note_glyph(int x, int y, uint16_t c)                /* ♪ at (x, y) its top left, 12 px tall */
 {
@@ -706,9 +761,10 @@ static void xd_phase(const dd_xdj *x, uint32_t pos)
     text(&xf_cap, bx + 44, xdj_bars.y0 + row + row / 2 - xf_cap.h / 2 + 1, "Bars", X_BLUE, X_BG);
 }
 
-static void xd_right(int zoomed)
+static void xd_right(const dd_xdj *x, int mode, int zoomed)
 {
-    if (!changed(RG_RIGHT, mix(19, (uint32_t)zoomed))) return;
+    const int perform = mode >= XDJ_M_PERFORM;
+    if (!changed(RG_RIGHT, mix(mix(19, (uint32_t)zoomed), perform ? 2u + x->quantize + 2u * x->grid : 0u))) return;
     fill(xdj_cueloop.x0 - 4, xdj_title.y1 + 2, XDJ_W, xdj_sync.y0 - 2, X_BG);
     bracket(xdj_cueloop, "CUE / LOOP");
     xkey(xdj_half(xdj_cueloop, 0), "DELETE", "", X_KEY);
@@ -718,6 +774,12 @@ static void xd_right(int zoomed)
     rfill(l, X_KEY); rfill(r, X_KEY);
     tri((l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2, 9, -1, X_TEXT);
     tri((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, 9, 1, X_TEXT);
+    if (perform) {                                          /* QUANTIZE: red when on, grey for a track without a grid */
+        const uint16_t face = x->quantize && x->grid ? X_RED : x->grid ? X_KEY : X_KEY_LO;
+        rfill(xdj_quantize, face);
+        text_cc(&xf_key, (xdj_quantize.x0 + xdj_quantize.x1) / 2, (xdj_quantize.y0 + xdj_quantize.y1) / 2, "QUANTIZE", x->grid ? X_TEXT : X_FAINT, face);
+        return;
+    }
     /* ZOOM - GRID: ZOOM lit (GRID ADJUST isn't there yet). */
     const int mid = (xdj_zoom.x0 + xdj_zoom.x1) / 2, cy = (xdj_zoom.y0 + xdj_zoom.y1) / 2;
     fill(xdj_zoom.x0, xdj_zoom.y0, mid, xdj_zoom.y1, X_BLUE);
@@ -893,29 +955,36 @@ static void draw_xdj(const dd_xdj *x, uint32_t pos)
     const int have = dd_st->flags & SL_LOADED, listing = dd_browsing;
     /* The middle band changes hands between the list and the deck view:
      * clear it, and what sits in it is drawn again. */
-    if (changed(RG_MODE, listing ? 2 : 4)) {
+    const int mode = xdj_mode(listing, x->perform, x->stems != 0);
+    if (changed(RG_MODE, mode == XDJ_M_LIST ? 2 : mode == XDJ_M_PLAY ? 4 : mode == XDJ_M_PERFORM ? 8 : 16)) {
         fill(xdj_keys.x0, xdj_title.y1, xdj_cueloop.x0 - 4, xdj_track.y0 - 8, X_BG);
         xd_sig[xd_b][RG_PHASE] = 0;
         xd_sig[xd_b][RG_BAND] = 0;                   /* and the list draws itself next */
         xd_sig[xd_b][RG_STEMS] = 0;
+        xd_sig[xd_b][RG_PERFORM] = 0;
     }
     xp(0);
     xd_left(x);
     xd_keys(x);
     xd_title(x, have, listing);
-    xd_right(dd_mspp < dd_L->ms_per_px);
+    xd_right(x, mode, dd_mspp < dd_L->ms_per_px);
     xp(1);
     if (listing) xd_list();
     else {
         xd_phase(x, pos);
         xd_stems(x);
+#if XDJ_PERFORM_KEYS
+        if (mode >= XDJ_M_PERFORM) xd_perform(x, mode);
+#endif
         xp(2);
+        const int strip = mode >= XDJ_M_PERFORM;            /* PERFORM's waveform is a short strip */
+        const xdj_rect w = strip ? xdj_strip(mode) : xdj_wave;
         if (have) {
-            dd_wx0 = xdj_wave.x0; dd_wx1 = xdj_wave.x1; dd_wy0 = xdj_wave.y0; dd_wy1 = xdj_wave.y1;
-            dd_whx = (xdj_wave.x0 + xdj_wave.x1) / 2;
-            dd_winset = 14; dd_wbar = 12; dd_wbeat = 6; dd_wdim = 0; dd_wbg = X_BG;
+            dd_wx0 = w.x0; dd_wx1 = w.x1; dd_wy0 = w.y0; dd_wy1 = w.y1;
+            dd_whx = (w.x0 + w.x1) / 2;
+            dd_winset = strip ? 5 : 14; dd_wbar = strip ? 4 : 12; dd_wbeat = strip ? 2 : 6; dd_wdim = 0; dd_wbg = X_BG;
             draw_wave(pos);
-        } else rfill(xdj_wave, X_BG);
+        } else rfill(w, X_BG);
     }
     xp(3);
     xd_info(x, pos, have);

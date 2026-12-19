@@ -6,6 +6,7 @@
 // window ahead filled; the audio task reads frames with get(). Track length
 // doesn't matter, and jog/cue/short seeks inside the window are instant.
 // A seek outside the window restarts it there (a brief gap while it refills).
+// Played backwards (setReverse()), the window also grows at its start.
 #include <atomic>
 #include <stddef.h>
 #include <stdint.h>
@@ -17,7 +18,10 @@
 // back. A FLAC job's bytes start with the stream's 34-byte STREAMINFO (kFlacInfo
 // bytes, padded), its frames' offsets counted from the job's start.
 struct TrackOffload {
-    enum { kReset = 1, kMp3 = 2, kPcm = 4, kMono = 8, kFlac = 16 };
+    enum { kReset = 1, kMp3 = 2, kPcm = 4, kMono = 8, kFlac = 16,
+           kKeep = 32,      // with kReset: what the ring holds before `first` stays
+           kBack = 64 };    // frames that go before the ring's, theirs once they reach its start
+    uint32_t where = 0;     // kKeep / kBack for the next job: post() adds it to the flags
     static constexpr uint32_t kFlacInfo = 36;
     static constexpr uint32_t kInBytes = 65536, kMaxFrames = 48;
     virtual void write(const void* p, uint32_t n) = 0;          // the job's bytes (from 0)
@@ -54,6 +58,7 @@ public:
     const char* name() const { return name_; }
     float  seconds() const { return rate_ ? (float)frames_ / rate_ : 0; }
     void   setPlayhead(size_t frame) { playhead_ = frame; }
+    void   setReverse(bool on) { reverse_ = on; }      // the playhead runs backwards: frames before it are wanted too
     size_t playhead() const { return playhead_; }
     size_t windowStart() const { return winStart_; }   // the decoded window: [start, end)
     size_t windowEnd() const { return winEnd_; }
@@ -90,6 +95,8 @@ public:
 
 private:
     bool serviceOff();
+    void planBack();
+    void backDone(size_t upto);
     TrackOffload* off_ = nullptr;
     bool oreset_ = true, inflight_ = false;
     size_t jobFirst_ = 0, jobCount_ = 0;
@@ -105,4 +112,7 @@ private:
     std::atomic<size_t> peakBins_{0};
     std::atomic<bool>   open_{false};
     std::atomic<size_t> winStart_{0}, winEnd_{0}, playhead_{0};
+    std::atomic<bool>   reverse_{false};
+    bool   back_ = false, jobBack_ = false;   // [backStart_, winStart_) is being decoded; the job in flight is for it
+    size_t backStart_ = 0, backPos_ = 0;      // ... and has come to backPos_
 };
