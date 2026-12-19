@@ -30,6 +30,7 @@ static uint8_t *const peaks = (uint8_t *)DSPX_TPEAKS;
 static int busy;
 static uint32_t at_fr, skip, kept, nbins, t0;
 static int32_t t, bin0;
+static int32_t back, bk_lo, bk_hi;              /* DSPX_T_BACK: the job is one; the frames made before the ring's */
 
 static inline int16_t s16(float v)
 {
@@ -80,8 +81,13 @@ static void done(uint32_t state, uint32_t err)
 {
     wb_frames(job->first, t);
     wb(peaks, nbins);
-    track_hi = t;
-    if (track_hi - track_lo > (int32_t)DSPX_TFRAMES) track_lo = track_hi - (int32_t)DSPX_TFRAMES;
+    if (back) {
+        bk_hi = t;
+        if (state == DSPX_DONE && bk_lo < track_lo && bk_hi >= track_lo) track_lo = bk_lo;
+    } else {
+        track_hi = t;
+        if (track_hi - track_lo > (int32_t)DSPX_TFRAMES) track_lo = track_hi - (int32_t)DSPX_TFRAMES;
+    }
     job->made = kept; job->err = err; job->cycles = tscl() - t0;
     wb(job, 64);
     job->state = state;
@@ -97,15 +103,21 @@ int track_poll(void)
         if (job->state != DSPX_POSTED) return 0;
         inv(job, sizeof *job);
         t0 = tscl();
+        back = (job->flags & DSPX_T_BACK) != 0;
+        t = back ? bk_hi : track_hi; kept = nbins = 0;       /* refused: nothing made */
         if (job->len > DSPX_TIN_BYTES || job->nfr > DSPX_TMAXFR) { done(DSPX_ERROR, 1000 + __LINE__); return 0; }
         inv((const void *)DSPX_TIN, job->len);
         if ((job->flags & DSPX_T_FLAC) && (job->len < DSPX_TFLAC_INFO
                 || lossless_flac_parse_stream_info((const uint8_t *)DSPX_TIN, 34, &fsi) != LOSSLESS_FLAC_OK
                 || fsi.max_block_size > DSPX_TFLAC_BLOCK)) { done(DSPX_ERROR, 1000 + __LINE__); return 0; }
         if (job->flags & DSPX_T_RESET) {
-            track_lo = track_hi = job->first;
+            if (back) {                          /* their room, from the ring's far end */
+                bk_lo = bk_hi = job->first;
+                if (track_hi - bk_lo > (int32_t)DSPX_TFRAMES) track_hi = bk_lo + (int32_t)DSPX_TFRAMES;
+            } else if ((job->flags & DSPX_T_KEEP) && job->first >= track_lo && job->first <= track_hi) track_hi = job->first;
+            else track_lo = track_hi = job->first;
             if (job->flags & DSPX_T_MP3) mpeg_mp3_init(&st);
-        } else if (job->first != track_hi) { done(DSPX_ERROR, 1000 + __LINE__); return 0; }   /* doesn't follow on */
+        } else if (job->first != (back ? bk_hi : track_hi)) { done(DSPX_ERROR, 1000 + __LINE__); return 0; }   /* doesn't follow on */
         t = job->first; skip = job->skip; kept = 0; at_fr = 0;
         bin0 = t >> 7;
         nbins = job->count ? (uint32_t)(((t + (int32_t)job->count - 1) >> 7) - bin0 + 1) : 0;

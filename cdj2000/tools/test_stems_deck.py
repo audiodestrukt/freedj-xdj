@@ -11,13 +11,14 @@ Needs the prepared stick image at ~/.local/share/opendeck-test/cdj2-stems.img
 """
 import os, re, socket, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_link import QEMU, MACHINE, dsp_idle_env
+from test_link import QEMU, BOARD, MACHINE, dsp_idle_env
 from test_browse import ppm, W, H
 
 IMG = os.environ.get("STEMS_IMG", os.path.expanduser("~/.local/share/opendeck-test/cdj2-stems.img"))
 TRACK = "Davani"                        # 002 - Davani - Brand New Funk.mp3: has stems on that stick
 PERFORM = (725, 31)                     # the top row's fifth key (common/xdj_skin.h)
 PADS = [(113, 135), (113, 187), (113, 239), (113, 291)]   # xdj_stem(0..3)'s middles
+if BOARD == "xdj700": PADS = [(598, 174 + 42 * i) for i in range(4)]   # xdj_perform_stem(0..3)'s: the column beside its PERFORM keys
 BLUE = (0x2f, 0x7f, 0xe0)
 
 

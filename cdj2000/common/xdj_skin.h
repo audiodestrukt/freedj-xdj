@@ -32,7 +32,30 @@ enum xdj_hit {
     XDJ_OVERVIEW, XDJ_RANGE,
     XDJ_LIST,                       /* the browse / menu list in the middle band */
     XDJ_STEM,                       /* + 0..3: DRUMS, VOCAL, HARMONICS, FULL MIX (PERFORM) */
+    /* The XDJ-700's PERFORM keys. */
+    XDJ_HOT = XDJ_STEM + 4,         /* + 0..2: HOT CUE A, B, C */
+    XDJ_HOT_REC = XDJ_HOT + 3, XDJ_HOT_CALL, XDJ_REV, XDJ_QUANTIZE,
+    XDJ_BEATLOOP,                   /* + 0..5: 1/2, 1, 2, 4, 8, 16 beats */
 };
+
+/* The XDJ-700's PERFORM takes the middle band over with the unit's own keys
+ * (its manual, page 16); on the XDJ-1000MK2 PERFORM puts the stem pads beside
+ * the waveform. */
+#ifdef BOARD_XDJ700
+#define XDJ_PERFORM_KEYS 1
+#else
+#define XDJ_PERFORM_KEYS 0
+#endif
+
+/* What the middle band shows: the drawing and the touch routing both ask
+ * xdj_mode(). */
+enum xdj_mode { XDJ_M_PLAY = 0, XDJ_M_LIST, XDJ_M_PERFORM, XDJ_M_PERFORM_STEMS /* with the stem column */ };
+static inline int xdj_mode(int listing, int perform, int stems)
+{
+    if (listing) return XDJ_M_LIST;
+    if (!XDJ_PERFORM_KEYS || !perform) return XDJ_M_PLAY;
+    return stems ? XDJ_M_PERFORM_STEMS : XDJ_M_PERFORM;
+}
 
 static const xdj_rect
     xdj_logo     = XR(0.004, 0.010, XDJ_LC - 0.004, 0.225),
@@ -88,6 +111,40 @@ static inline xdj_rect xdj_stem(int i)
     return r;
 }
 
+/* The XDJ-700's PERFORM, as the unit's: the phase meter keeps its place; under
+ * it REV and a short waveform, then BEAT LOOP's six keys, then HOT CUE's A, B,
+ * C, REC and CALL. Ours besides: the stem pads, a column at the right while
+ * the track has stems (mode XDJ_M_PERFORM_STEMS), the rest narrower for it. */
+#define XDJ_P_X0 150                    /* the keys' left edge; the rows' names are left of it */
+#define XDJ_P_X1(mode) ((mode) == XDJ_M_PERFORM_STEMS ? 552 : 636)
+static const xdj_rect
+    xdj_rev      = { 82, 154, 142, 204 },
+    xdj_quantize = { 649, 296, 797, 326 };  /* the right column, where ZOOM - GRID is on the playback screen */
+static inline xdj_rect xdj_strip(int mode) { const xdj_rect r = { XDJ_P_X0, 154, (short)XDJ_P_X1(mode), 204 }; return r; }
+#define XDJ_LOOP_KEYS 6
+static inline xdj_rect xdj_loop_key(int i, int mode)
+{
+    const int gap = 4, w = (XDJ_P_X1(mode) - XDJ_P_X0 - gap * (XDJ_LOOP_KEYS - 1)) / XDJ_LOOP_KEYS, x = XDJ_P_X0 + i * (w + gap);
+    const xdj_rect r = { (short)x, 212, (short)(x + w), 256 };
+    return r;
+}
+/* BEAT LOOP's sizes, in half beats. */
+static inline int xdj_loop_half_beats(int i) { return 1 << i; }
+/* HOT CUE's row: 0..2 the cues, 3 REC, 4 CALL (these two 3/4 as wide). */
+#define XDJ_HOT_PADS 3
+static inline xdj_rect xdj_hot_key(int i, int mode)
+{
+    const int gap = 6, u = (XDJ_P_X1(mode) - XDJ_P_X0 - gap * 4) / 18;      /* 3 x 4 units and 2 x 3 */
+    const int x = XDJ_P_X0 + (i < 3 ? i * (4 * u + gap) : 3 * (4 * u + gap) + (i - 3) * (3 * u + gap));
+    const xdj_rect r = { (short)x, 266, (short)(x + (i < 3 ? 4 : 3) * u), 320 };
+    return r;
+}
+static inline xdj_rect xdj_perform_stem(int i)
+{
+    const xdj_rect r = { 560, (short)(154 + i * 42), 636, (short)(154 + i * 42 + 40) };
+    return r;
+}
+
 /* A two-key rect's halves (DELETE | MEMORY, ◀ | ▶). */
 static inline xdj_rect xdj_half(xdj_rect r, int i)
 {
@@ -105,8 +162,8 @@ static inline xdj_rect xdj_half(xdj_rect r, int i)
 
 static inline int xdj_in(xdj_rect r, int x, int y) { return x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1; }
 
-/* What (x, y) lands on. `listing`: BROWSE or MENU has the middle band. */
-static inline int xdj_hit_test(int x, int y, int listing)
+/* What (x, y) lands on. `mode`: what has the middle band (xdj_mode). */
+static inline int xdj_hit_test(int x, int y, int mode)
 {
     if (xdj_in(xdj_link, x, y)) return XDJ_LINK;
     if (xdj_in(xdj_usb, x, y)) return XDJ_USB;
@@ -119,12 +176,22 @@ static inline int xdj_hit_test(int x, int y, int listing)
     if (xdj_in(xdj_half(xdj_cueloop, 1), x, y)) return XDJ_MEMORY;
     if (xdj_in(xdj_half(xdj_call, 0), x, y)) return XDJ_CALL_PREV;
     if (xdj_in(xdj_half(xdj_call, 1), x, y)) return XDJ_CALL_NEXT;
-    if (listing) { if (xdj_in(xdj_band, x, y)) return XDJ_LIST; }
-    else {
+    if (mode == XDJ_M_LIST) { if (xdj_in(xdj_band, x, y)) return XDJ_LIST; }
+    else if (mode >= XDJ_M_PERFORM) {
+        if (xdj_in(xdj_phase, x, y)) return XDJ_PHASE;
+        if (xdj_in(xdj_strip(mode), x, y)) return XDJ_WAVE;
+        if (xdj_in(xdj_rev, x, y)) return XDJ_REV;
+        if (xdj_in(xdj_quantize, x, y)) return XDJ_QUANTIZE;
+        for (int i = 0; i < XDJ_LOOP_KEYS; i++) if (xdj_in(xdj_loop_key(i, mode), x, y)) return XDJ_BEATLOOP + i;
+        for (int i = 0; i < XDJ_HOT_PADS + 2; i++) if (xdj_in(xdj_hot_key(i, mode), x, y)) return XDJ_HOT + i;
+        if (mode == XDJ_M_PERFORM_STEMS)
+            for (int i = 0; i < XDJ_STEM_PADS; i++) if (xdj_in(xdj_perform_stem(i), x, y)) return XDJ_STEM + i;
+    } else {
         if (xdj_in(xdj_phase, x, y)) return XDJ_PHASE;
         if (xdj_in(xdj_wave, x, y)) return XDJ_WAVE;
         if (xdj_in(xdj_zoom, x, y)) return XDJ_ZOOM;
-        for (int i = 0; i < XDJ_STEM_PADS; i++) if (xdj_in(xdj_stem(i), x, y)) return XDJ_STEM + i;
+        if (!XDJ_PERFORM_KEYS)
+            for (int i = 0; i < XDJ_STEM_PADS; i++) if (xdj_in(xdj_stem(i), x, y)) return XDJ_STEM + i;
     }
     if (xdj_in(xdj_mt, x, y)) return XDJ_MT;
     if (xdj_in(xdj_time, x, y)) return XDJ_TIME;

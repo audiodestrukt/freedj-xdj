@@ -240,10 +240,13 @@ void service()
     // The XDJ skin's extras (common/xdj_skin.h): the keys, SYNC / MASTER, the
     // Link player, the track number, the memory cues.
     static dd_xdj xx;
-    xx.sync = v.sync; xx.master = v.master; xx.slip = v.slip; xx.quantize = 1;
+    xx.sync = v.sync; xx.master = v.master; xx.slip = v.slip; xx.quantize = v.quantize;
     xx.linked = v.linked; xx.auto_cue = v.auto_cue; xx.player = v.player;
     xx.active_key = engine::menu_open() ? 3 : engine::browsing() ? (engine::browse_source() == 3 ? 1 : 0) : v.perform ? 4 : -1;
     xx.perform = v.perform; xx.stems = v.stems; xx.stem_on = v.stem_on;
+    xx.hot_rec = v.hot_rec; xx.hot_call = v.hot_call; xx.hot_loop = v.hot_loop; xx.hot_new = v.hot_new; xx.hot_saved = v.hot_saved;
+    xx.loop_half_beats = v.loop_half_beats; xx.grid = v.grid;
+    xx.flash = static_cast<uint8_t>(tmu_us64() / 300000 & 1);
     xx.phase_view = v.phase_view; xx.phase_ours = v.phase_ours; xx.phase_master = v.phase_master;
     xx.master_bib = v.master_bib; xx.master_player = v.master_player;
     xx.track_no = v.track_no; xx.source = v.source; xx.browse_src = engine::browse_source(); xx.mem_n = v.mem_n;

@@ -103,7 +103,7 @@ extern "C" int main()
         hid::set_lamp(lamps.b, lm.reloop, l.reloop);
         hid::set_lamp(lamps.b, lm.master_tempo, l.master_tempo);
         hid::set_lamp(lamps.b, lm.tempo_reset, l.tempo_reset);
-        hid::set_lamp(lamps.b, lm.quantize, true);          // FreeDJ quantizes (Utility default)
+        hid::set_lamp(lamps.b, lm.quantize, l.quantize);
         if (!cdj::panel_ready()) {
             // the panel is still busy with the last frame: come back next pass
         } else if (cdj::panel_exchange(lamps, report)) {

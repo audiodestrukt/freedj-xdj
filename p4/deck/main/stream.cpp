@@ -774,7 +774,7 @@ bool TrackStream::open(const char* path)
     const char* base = strrchr(path, '/');
     snprintf(name_, sizeof name_, "%s", base ? base + 1 : path);
     winStart_ = winEnd_ = playhead_ = 0;
-    oreset_ = true; inflight_ = false;
+    oreset_ = true; inflight_ = false; back_ = jobBack_ = false;
     if (off_) off_->length(frames_);
     size_t bins = frames_ / kPeakFrames + 1;
     if (bins > peakCap_) bins = peakCap_;
@@ -783,6 +783,25 @@ bool TrackStream::open(const char* path)
     open_ = true;
     ESP_LOGI(TAG, "%s: %u Hz %s, %.1f s", name_, (unsigned)rate_, src->channels == 2 ? "stereo" : "mono", seconds());
     return true;
+}
+
+// Backwards, nothing used to come before the window's start: after a jump that
+// is 46 ms away, and reverse stood still there. So a second at a time is
+// decoded before it, and joins the window once it reaches its start.
+void TrackStream::planBack()
+{
+    const size_t ws = winStart_;
+    if (winEnd_ <= ws) return;                      // just jumped: the window's first frames come first
+    if (back_ || !reverse_ || !ws || playhead_ >= ws + 4 * (size_t)rate_) return;
+    backStart_ = backPos_ = ws > rate_ ? ws - rate_ : 0;
+    if (winEnd_ > backStart_ + cap_) winEnd_ = backStart_ + cap_;   // their room in the ring, from its far end
+    back_ = true;
+}
+
+void TrackStream::backDone(size_t upto)
+{
+    backPos_ = upto;
+    if (backPos_ >= winStart_) { winStart_ = backStart_; back_ = false; }
 }
 
 // Decoded elsewhere: a job in flight at a time; its frames are ours to
@@ -795,7 +814,7 @@ bool TrackStream::serviceOff()
         inflight_ = false;
         if (k < 0) {
             ESP_LOGE(TAG, "the decoder refused frames from %u", (unsigned)jobFirst_);
-            oreset_ = true;
+            oreset_ = true; back_ = false;
             srcPos_ = (size_t)-1;                   // seek again: start over from the window's end
             return true;
         }
@@ -807,7 +826,8 @@ bool TrackStream::serviceOff()
             const size_t bins = peakBins_;
             for (size_t i = 0; i < nb && b0 + i < bins; i++) if (pk[i] > peaks_[b0 + i]) peaks_[b0 + i] = pk[i];
         }
-        winEnd_ = jobFirst_ + jobCount_;
+        if (jobBack_) backDone(jobFirst_ + jobCount_);
+        else winEnd_ = jobFirst_ + jobCount_;
         return true;
     }
     const size_t behind = cap_ * 35 / 100;
@@ -816,6 +836,7 @@ bool TrackStream::serviceOff()
         const size_t start = ph > 2048 ? ph - 2048 : 0;
         winEnd_ = start;
         winStart_ = start;
+        back_ = false;
     }
     if (src_->frames != frames_) {
         frames_ = src_->frames;
@@ -825,27 +846,31 @@ bool TrackStream::serviceOff()
         if (bins > peakBins_) memset(peaks_ + peakBins_, 0, bins - peakBins_);
         peakBins_ = bins;
     }
+    planBack();
     size_t end = ph + (cap_ - behind);
     if (end > frames_) end = frames_;
-    const size_t we = winEnd_;
+    if (back_) end = winStart_;
+    const size_t we = back_ ? backPos_ : (size_t)winEnd_;
     if (we >= end) return src_->background();
     // The most a job makes, out of the window's back before it is written.
     const size_t most = TrackOffload::kMaxFrames * 1152 + TrackOffload::kInBytes / 2;
-    if (we + most - winStart_ > cap_) winStart_ = we + most - cap_;
+    if (!back_ && we + most - winStart_ > cap_) winStart_ = we + most - cap_;
     if (srcPos_ != we) {
         if (!src_->seek(we)) { ESP_LOGE(TAG, "seek to %u failed", (unsigned)we); return false; }
         srcPos_ = we;
         oreset_ = true;
     }
+    off_->where = back_ ? TrackOffload::kBack : winStart_ < we ? TrackOffload::kKeep : 0;
     const long got = src_->offload(off_, we, end - we, oreset_);
     if (got < 0) {
         if (src_->pending()) return true;
+        if (back_) { back_ = false; return false; }
         frames_ = src_->frames = we;
         off_->length(frames_);
         return false;
     }
     oreset_ = false;
-    inflight_ = true;
+    inflight_ = true; jobBack_ = back_;
     jobFirst_ = we; jobCount_ = (size_t)got;
     srcPos_ += (size_t)got;
     return true;
@@ -863,6 +888,7 @@ bool TrackStream::service()
         const size_t start = ph > 2048 ? ph - 2048 : 0;
         winEnd_ = start;     // publish "empty" before moving the start
         winStart_ = start;
+        back_ = false;
     }
 
     // The source's length firms up as an MP3's index completes.
@@ -873,16 +899,18 @@ bool TrackStream::service()
         if (bins > peakBins_) memset(peaks_ + peakBins_, 0, bins - peakBins_);
         peakBins_ = bins;
     }
+    planBack();
     size_t end = ph + (cap_ - behind);
     if (end > frames_) end = frames_;
-    const size_t we = winEnd_;
+    if (back_) end = winStart_;
+    const size_t we = back_ ? backPos_ : (size_t)winEnd_;
     if (we >= end) return src_->background();
     size_t n = end - we;
     if (n > kChunk) n = kChunk;
 
     // Free ring space by dropping the oldest frames first, so a reader never
     // accepts a slot that's about to be overwritten.
-    if (we + n - winStart_ > cap_) winStart_ = we + n - cap_;
+    if (!back_ && we + n - winStart_ > cap_) winStart_ = we + n - cap_;
 
     if (srcPos_ != we) {
         if (!src_->seek(we)) { ESP_LOGE(TAG, "seek to %u failed", (unsigned)we); return false; }
@@ -892,6 +920,7 @@ bool TrackStream::service()
     srcPos_ += got;
     if (got == 0) {
         if (src_->pending()) return true;           // the index catching up: try again
+        if (back_) { back_ = false; return false; }
         frames_ = src_->frames = we;                // shorter than the header said
         return false;
     }
@@ -909,7 +938,8 @@ bool TrackStream::service()
         const size_t bin = (we + i) / kPeakFrames;
         if (bin < bins && v > peaks_[bin]) peaks_[bin] = v;
     }
-    winEnd_ = we + got;
+    if (back_) backDone(we + got);
+    else winEnd_ = we + got;
     return true;
 }
 

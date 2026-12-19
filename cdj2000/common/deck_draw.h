@@ -45,9 +45,14 @@ typedef struct {
     uint8_t browse_src;                     /* the list browses: 0 none or everything, 1 our USB, 2 LINK (that key lit) */
     uint8_t mem_n;                          /* memory cues (ms), up to 8 */
     uint32_t mem_ms[8];
-    uint8_t perform;                        /* PERFORM: the stem pads are up */
+    uint8_t perform;                        /* PERFORM is up: the stem pads, or the XDJ-700's screen */
     uint8_t stems;                          /* 0 none for this track, 1 aligning, 2 ready, 3 refused */
     uint8_t stem_on;                        /* bit per stem (drums, vocal, harmonics): playing */
+    uint8_t hot_rec, hot_call;              /* the XDJ-700's PERFORM: REC / CALL is on */
+    uint8_t hot_loop, hot_new, hot_saved;   /* bits A-C: a loop; recorded since REC came on; still to CALL */
+    uint8_t loop_half_beats;                /* the beat loop playing, in half beats (0 none) */
+    uint8_t grid;                           /* the track has a beat grid (QUANTIZE needs one) */
+    uint8_t flash;                          /* 0 / 1 in turn: the flashing pads' phase */
     uint8_t phase_view;                     /* the PHASE METER where the beat count is */
     uint16_t phase_ours, phase_master;      /* thousandths into the beat: ours, the master's; 0xFFFF none */
     uint8_t master_bib, master_player;      /* the master's beat in its bar, its player number */

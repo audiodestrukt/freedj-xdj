@@ -37,6 +37,10 @@ TAPS = {
     "xdj1000mk2": {"sync": (683, 360), "master": (760, 360), "slip": (37, 444), "menu": (581, 31)},
     "xdj700":     {"sync": (683, 360), "master": (760, 360), "slip": (37, 444), "menu": (581, 31)},
 }
+# The XDJ-700's PERFORM screen, for a track without stems (xdj_skin.h: xdj_hot_key, xdj_loop_key ...).
+TAPS["xdj700"].update({"perform": (725, 31), "hot_a": (200, 293), "hot_b": (306, 293), "hot_c": (412, 293), "hot_rec": (505, 293),
+                       "hot_call": (586, 293), "rev_key": (112, 179), "quantize_key": (723, 311),
+                       **{f"loop_{n}": (188 + 81 * i, 234) for i, n in enumerate(("1/2", "1", "2", "4", "8", "16"))}})
 LADDER_MS = 200      # long enough for a 100 ms settle, under suite load
 
 

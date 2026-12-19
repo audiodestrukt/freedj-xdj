@@ -34,17 +34,17 @@ Deliberately not targeted for this port, by hardware reality or decision:
 | Master Tempo (key lock) | ✅ (3 engines) | **done** (WSOLA) | WSOLA is the Pi-Zero-grade engine; fine for the deck |
 | Varispeed pitch, jog bend, reverse | ✅ | **done** | — |
 | Jog: vinyl (scratch) + CDJ (nudge) modes | ✅ | **partial** (scratch + bend; no touch-plate vinyl brake) | Add vinyl-speed / touch&release brake |
-| **Slip mode** | ✅ | **done** | Shadow playhead runs on under loops/reverse; snaps to it on exit (`tools/test_perform.py`) |
-| Quantize (cues & loops) | ✅ | **done** | — |
+| **Slip mode** | ✅ | **done** | Shadow playhead runs on under loops/reverse; snaps to it on exit (`tools/test_perform.py`). XDJ-700 PERFORM: slip hot cue (held, 4 beats at most), slip beat loop (held), slip reverse (8 beats) (`tools/test_perform_keys.py`) |
+| Quantize (cues & loops) | ✅ | **done** | QUANTIZE toggles it. Hot cues and REV jump at once, not on the next beat |
 
 ### Cues & loops
 
 | Factory XDJ feature | Reference | Firmware today | Gap / plan |
 | --- | --- | --- | --- |
-| Hot cues (8) | ✅ A–H | **partial** — logic A–H, panel wires A–C | Expose 8 via the touch UI; data layer already supports it |
+| Hot cues (8) | ✅ A–H | **partial** — logic A–H, panel wires A–C | XDJ-700: A–C with REC and CALL on its PERFORM screen, recorded cues kept until the next load (`tools/test_perform_keys.py`). Expose 8 via the XDJ-1000MK2's touch UI; write cues to the stick |
 | Memory cues (set / call ± / delete) | ✅ | **done** (session-only) | Persist; read rekordbox memory cues (already parsed) |
 | Manual loop IN/OUT, reloop/exit | ✅ | **done** | — |
-| Auto beat loop (1/32–64 bars) | ✅ 1/2–16 | **partial** (4-beat + beat loops) | Widen range; UI for loop size |
+| Auto beat loop (1/32–64 bars) | ✅ 1/2–16 | **partial** (4-beat + beat loops; 1/2–16 on the XDJ-700's PERFORM) | Widen range; UI for loop size on the XDJ-1000MK2 |
 | Active loop, loop cut/double, loop adjust | ✅ | **partial** — cut/double + reloop/exit done | Loop in/out live-adjust still to do (`LoopHalve`/`LoopDouble` + `ReloopExit` done) |
 | **Beat Jump / loop move** | ✅ | **done** | `engine` beat-jump ±N beats, keeps phase (`tools/test_perform.py`) |
 

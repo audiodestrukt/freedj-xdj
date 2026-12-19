@@ -116,7 +116,15 @@ struct Deck {
     bool autoCue = true;          // cue at the first beat on load (Utility)
     bool timeElapsed = false;     // big readout shows elapsed, not remaining (Utility)
     bool jogBright = true;        // jog-ring brightness (Utility; display only)
-    bool perform = false;         // PERFORM: the stem pads are up (XDJ)
+    bool perform = false;         // PERFORM: the stem pads are up (XDJ-1000MK2), or the XDJ-700's PERFORM screen
+    // The XDJ-700's PERFORM keys (manual pages 16, 19, 21-23).
+    HotCue hotSaved[3];           // the stick's hot cues A-C, as loaded: CALL brings them back
+    bool hotRec = false, hotCall = false;       // REC / CALL is on: what a hot cue pad does
+    uint8_t hotNew = 0, callLeft = 0;           // bits A-C: recorded since REC came on; still to call
+    int held = XDJ_NONE;          // the touch key the finger went down on, until it lifts
+    // SLIP: what is played over the background (slipPos) now, and for how long.
+    enum class Over : uint8_t { None, Hot, Reverse, Loop } over = Over::None;
+    double overFrom = 0, overBeats = 0;         // slipPos where it began; its length in beats, 0 = until released
     bool phaseView = false;       // the PHASE METER where the beat count is (touch it, XDJ)
     bool stemOn[3] = {true, true, true};   // drums, vocal, harmonics playing (as the pads ask)
     bool stemHeard[3] = {true, true, true};   // ... as the mix has them: it follows stemOn once the stems that takes are made
@@ -156,6 +164,131 @@ void tempoFromFader()
     d.tempo = d.tempoReset ? 1.0f : 1.0f + (d.fader - 0.5f) * 2.0f * kRanges[d.range];
 }
 
+// ---- the XDJ-700's PERFORM keys, and SLIP under them ----
+constexpr bool kPerformKeys = XDJ_PERFORM_KEYS;
+constexpr double kNoGridBpm = 130;               // a track without a grid, as the unit takes it
+unsigned msOf(double frame) { return static_cast<unsigned>(frame > 0 ? frame * 1000.0 / rate() : 0); }
+double beatsBetween(double a, double b) { return grid.empty() ? (b - a) / rate() * kNoGridBpm / 60.0 : beatOf(b) - beatOf(a); }
+
+// Something is about to play over the background: that goes on from here,
+// unless something over it plays already (slipPos is only kept in step while
+// it does; a jump before this one left it behind).
+void slipAnchor()
+{
+    if (d.slip && d.playing && !d.looping && !d.reverse && d.over == Deck::Over::None) d.slipPos = d.pos;
+}
+// The action ends where it stands, with no return to the background (PLAY,
+// CUE or a jump took over).
+void slipDrop()
+{
+    if (d.over == Deck::Over::Reverse) d.reverse = false;
+    else if (d.over != Deck::Over::None) d.looping = false;
+    d.over = Deck::Over::None;
+}
+// False: SLIP is off, or nothing plays: the key does its plain action.
+bool slipBegin(Deck::Over what, double beats)
+{
+    if (!d.slip || !d.playing) return false;
+    slipAnchor();
+    slipDrop();                                  // one after another: the last one's REV or loop ends, the background runs on
+    d.over = what; d.overFrom = d.slipPos; d.overBeats = beats;
+    con_printf("deck: slip, the background goes on from %u ms\n", msOf(d.slipPos));
+    return true;
+}
+void slipReturn()
+{
+    if (d.over == Deck::Over::None) return;
+    slipDrop();
+    d.looping = false;                           // a loop REV ran in, too: the background is past it
+    seek(d.slipPos);
+    con_printf("deck: slip release to %u ms\n", msOf(d.slipPos));
+}
+// Each pass: a hot cue's 4 beats, REV's 8, the track's start or end reached,
+// or its end by the background.
+void slipService()
+{
+    if (d.over == Deck::Over::None) return;
+    if (!d.playing) { d.playing = true; slipReturn(); }      // (PLAY, CUE and the fader ended it themselves)
+    else if (d.overBeats > 0 && (beatsBetween(d.overFrom, d.slipPos) >= d.overBeats ||
+                                 d.slipPos >= static_cast<double>(stream.frames()))) slipReturn();
+}
+
+void hotSet(int i)                               // the loop playing, or where we are
+{
+    HotCue &h = d.hot[i];
+    h.set = true; h.loop = d.looping;
+    h.start = d.looping ? d.loopStart : snap(d.pos);
+    h.end = d.looping ? d.loopEnd : 0;
+    con_printf("deck: hot cue %c set at %u ms%s\n", 'A' + i, msOf(h.start), h.loop ? " (loop)" : "");
+}
+void hotPlay(int i)
+{
+    const HotCue &h = d.hot[i];
+    seek(h.start);
+    if (h.loop) setLoop(h.start, h.end, 0); else d.looping = false;
+    d.playing = true; d.previewing = false; d.scratching = false;
+}
+
+void modesOff() { d.hotRec = d.hotCall = false; d.hotNew = d.callLeft = 0; }
+void performClose()                              // the XDJ-700's, when a list takes the band
+{
+    if (!kPerformKeys || !d.perform) return;
+    d.perform = false;
+    modesOff();
+    con_printf("deck: perform off\n");
+}
+// A track goes: its modes, a key still held and what played over the
+// background go with it. The XDJ-700 also leaves SLIP (as the unit) and REV.
+void performReset()
+{
+    modesOff();
+    d.held = XDJ_NONE;
+    slipDrop();
+    d.loopStart = d.loopEnd = d.loopBeats = 0;       // RELOOP is not for the next track
+    for (HotCue &h : d.hotSaved) h = HotCue{};
+    if (kPerformKeys) d.slip = d.reverse = false;
+}
+
+void performHot(int i)
+{
+    const uint8_t bit = static_cast<uint8_t>(1 << i);
+    if (d.hotRec) { hotSet(i); d.hotNew |= bit; return; }
+    if (d.hotCall) {
+        if (!(d.callLeft & bit)) return;
+        d.hot[i] = d.hotSaved[i];
+        d.callLeft &= static_cast<uint8_t>(~bit);
+        con_printf("deck: hot cue %c called\n", 'A' + i);
+        if (!d.callLeft) { d.hotCall = false; con_printf("deck: hot cue call off\n"); }
+        return;
+    }
+    if (!d.hot[i].set) { con_printf("deck: hot cue %c is empty\n", 'A' + i); return; }
+    const bool over = slipBegin(Deck::Over::Hot, 4);
+    hotPlay(i);
+    con_printf("deck: hot cue %c at %u ms%s\n", 'A' + i, msOf(d.hot[i].start), over ? " (slip)" : "");
+}
+void performRec()
+{
+    d.hotRec = !d.hotRec; d.hotCall = false; d.hotNew = d.callLeft = 0;
+    con_printf("deck: hot cue rec %s\n", d.hotRec ? "on" : "off");
+}
+void performCall()
+{
+    uint8_t saved = 0;
+    for (int i = 0; i < 3; i++) if (d.hotSaved[i].set) saved |= static_cast<uint8_t>(1 << i);
+    const bool on = !d.hotCall && saved;
+    d.hotRec = false; d.hotNew = 0;
+    d.hotCall = on; d.callLeft = on ? saved : 0;
+    con_printf("deck: hot cue call %s\n", on ? "on" : saved ? "off" : "off (none saved)");
+}
+void performRev()
+{
+    if (d.over == Deck::Over::Reverse) { slipReturn(); return; }
+    const bool over = !d.reverse && slipBegin(Deck::Over::Reverse, 8);
+    d.reverse = !d.reverse;
+    ws.reset(); klSync = true;
+    con_printf("deck: reverse %s at %u ms%s\n", d.reverse ? "on" : "off", msOf(d.pos), over ? " (slip)" : "");
+}
+
 uint32_t loaded_id;      // the loaded track's rekordbox ID, for Link
 char loaded_key[12];     // the loaded track's musical key ("" if none)
 int loaded_no;           // the loaded track's place in the list, 1-based
@@ -182,6 +315,7 @@ bool loadPath(const std::string &audio, const std::string &anlz, uint32_t id, co
     loaded_id = 0;
     loaded_from = 0;
     loaded_key[0] = 0;
+    performReset();
     d.playing = d.previewing = d.looping = d.loopInSet = d.scratching = false;
     d.loaded = false;
     dsp::flush();
@@ -220,6 +354,7 @@ bool loadPath(const std::string &audio, const std::string &anlz, uint32_t id, co
             d.mem.push_back(c.ms * r / 1000.0);
         }
     }
+    for (int i = 0; i < 3; i++) d.hotSaved[i] = d.hot[i];
     // The cue: the first memory cue, else the first beat, as a CDJ loads.
     d.cue = !d.mem.empty() ? d.mem.front() : (!grid.empty() && d.autoCue) ? grid.beats.front().ms * r / 1000.0 : 0;
     seek(d.cue);
@@ -833,6 +968,7 @@ void browseRefresh()
 void browseOpen(uint8_t src = 0)
 {
     prolink::Source s[8];
+    performClose();
     d.browseSrc = src;
     d.browseTree = src != 3 && (src == 2 || !plTree.empty() || (src == 0 && linkSources(s, 8) > 0));
     d.browsing = true; d.menuOpen = false; d.browseNode = 0; d.browseLink = 0; d.selected = 0;
@@ -922,6 +1058,7 @@ void eject()
         con_printf("deck: the stick's tracks gone; the LINK track plays on\n");
         return;
     }
+    performReset();
     d.playing = d.previewing = d.looping = d.loopInSet = d.scratching = false;
     d.loaded = d.browsing = false;
     dsp::flush();                                // silence now, not after the ring
@@ -964,7 +1101,7 @@ void apply(const deck::Event &e)
                                   d.stemOn[2] ? "on" : "off", stems.state() == StemStream::kReady ? "" : " (no stems playing)");
         break;
     case Type::Menu:
-        if (e.pressed) { d.menuOpen = !d.menuOpen; if (d.menuOpen) d.browsing = false;
+        if (e.pressed) { d.menuOpen = !d.menuOpen; if (d.menuOpen) { d.browsing = false; performClose(); }
                          con_printf("menu: %s\n", d.menuOpen ? "open" : "closed"); }
         break;
     case Type::Browse: {
@@ -1011,6 +1148,7 @@ void apply(const deck::Event &e)
         else if (d.browsing) browseBack();           // up a level, or close at the root
         else {                                       // closed (a track loaded): back to the list where it was
             const int sel = d.selected;
+            performClose();
             d.browsing = true;
             browseRebuild();
             d.selected = sel < static_cast<int>(browseRows.size()) ? sel : 0;
@@ -1025,6 +1163,7 @@ void apply(const deck::Event &e)
         break;
     case Type::PlayPause:
         if (e.pressed && d.loaded) {
+            slipDrop();
             d.scratching = false;
             d.playing = !d.playing;
             d.previewing = false;
@@ -1034,6 +1173,7 @@ void apply(const deck::Event &e)
     case Type::Cue:
         if (!d.loaded) break;
         if (e.pressed) {
+            slipDrop();
             if (d.playing) { seek(d.cue); d.playing = false; }
             else { d.cue = snap(d.pos); if (d.cue != d.pos) seek(d.cue); d.previewing = true; d.playing = true; }
         } else if (d.previewing) {
@@ -1043,25 +1183,20 @@ void apply(const deck::Event &e)
     case Type::HotCue: {
         const int i = e.delta - 1;
         if (!e.pressed || !d.loaded || i < 0 || i > 7) break;
-        HotCue &h = d.hot[i];
-        if (!h.set) {
-            h.set = true; h.loop = d.looping;
-            h.start = d.looping ? d.loopStart : snap(d.pos);
-            h.end = d.looping ? d.loopEnd : 0;
-            con_printf("deck: hot cue %c set\n", 'A' + i);
-        } else {
-            seek(h.start);
-            if (h.loop) setLoop(h.start, h.end, 0); else d.looping = false;
-            d.playing = true; d.previewing = false;
-        }
+        slipDrop();
+        if (!d.hot[i].set) hotSet(i);
+        else hotPlay(i);
         break;
     }
     case Type::BeatLoop: {
-        if (!e.pressed || !d.loaded || grid.empty()) break;
+        if (!e.pressed || !d.loaded) break;
         const double beats = e.position > 0 ? e.position : 4;
-        const double start = d.quantize ? frameOf(floor(beatOf(d.pos) + 1e-6)) : d.pos;
-        setLoop(start, frameOf(beatOf(start) + beats), beats);
-        con_printf("deck: beat loop %.0f beats at %u ms\n", beats, static_cast<unsigned>(start * 1000.0 / rate()));
+        slipAnchor();
+        const double start = d.quantize && !grid.empty() ? std::max(0.0, frameOf(floor(beatOf(d.pos) + 1e-6))) : d.pos;
+        const double end = grid.empty() ? start + beats * 60.0 / kNoGridBpm * rate() : frameOf(beatOf(start) + beats);
+        setLoop(start, end, beats);
+        if (beats < 1) con_printf("deck: beat loop 1/2 beat at %u ms, %u ms long\n", msOf(start), msOf(end - start));
+        else con_printf("deck: beat loop %.0f beats at %u ms, %u ms long\n", beats, msOf(start), msOf(end - start));
         break;
     }
     case Type::LoopIn:
@@ -1071,14 +1206,15 @@ void apply(const deck::Event &e)
         if (!e.pressed || !d.loaded) break;
         if (d.loopInSet && snap(d.pos) > d.loopIn) {
             const double out = snap(d.pos);
+            slipAnchor();
             setLoop(d.loopIn, out, 0); d.loopInSet = false;
             con_printf("deck: loop %u..%u ms\n", static_cast<unsigned>(d.loopIn * 1000.0 / rate()), static_cast<unsigned>(out * 1000.0 / rate()));
         }
         break;
     case Type::ReloopExit:
         if (!e.pressed || !d.loaded) break;
-        if (d.looping) { d.looping = false; if (d.slip) { seek(d.slipPos); con_printf("deck: slip release to %u ms\n", static_cast<unsigned>(d.slipPos * 1000.0 / rate())); } }   // slip: jump to where play ran on
-        else if (d.loopEnd > d.loopStart) { seek(d.loopStart); setLoop(d.loopStart, d.loopEnd, d.loopBeats); }
+        if (d.looping) { d.over = Deck::Over::None; d.looping = false; if (d.slip) { seek(d.slipPos); con_printf("deck: slip release to %u ms\n", static_cast<unsigned>(d.slipPos * 1000.0 / rate())); } }   // slip: jump to where play ran on
+        else if (d.loopEnd > d.loopStart) { slipDrop(); slipAnchor(); con_printf("deck: reloop at %u ms\n", msOf(d.loopStart)); seek(d.loopStart); setLoop(d.loopStart, d.loopEnd, d.loopBeats); }
         break;
     case Type::CueCall: {
         if (!e.pressed || !d.loaded || d.mem.empty()) break;
@@ -1089,6 +1225,7 @@ void apply(const deck::Event &e)
         else { for (int i = n - 1; i >= 0; i--) if (d.mem[i] < d.pos - eps) { pick = i; break; } }
         if (pick < 0) break;
         d.cue = d.mem[pick];
+        slipDrop();
         d.looping = false;
         seek(d.cue);
         break;
@@ -1122,19 +1259,30 @@ void apply(const deck::Event &e)
     case Type::Reverse:                          // the DIRECTION lever: down = REV
         if (d.loaded) {
             const bool was = d.reverse;
+            if (!was && e.pressed) slipAnchor();
             d.reverse = e.pressed;
             if (was && !d.reverse && d.slip) { seek(d.slipPos); con_printf("deck: slip release to %u ms\n", static_cast<unsigned>(d.slipPos * 1000.0 / rate())); }   // slip: resume where forward play would be
             else { ws.reset(); klSync = true; }
         }
         break;
+    case Type::Quantize:
+        if (e.pressed) { d.quantize = !d.quantize; con_printf("deck: quantize %s\n", d.quantize ? "on" : "off"); }
+        break;
     case Type::Master:                           // take the Pro DJ Link tempo master
         if (e.pressed && d.loaded) { prolink::requestMaster(); con_printf("deck: master requested\n"); }
         break;
     case Type::Touch: {                          // a tap on the XDJ screen: what it lands on (xdj_skin.h)
+        // The finger lifts (wherever it has moved to): the key it went down on
+        // is released. Only what SLIP plays while a key is held listens.
+        const int up = d.held;
+        d.held = XDJ_NONE;
+        if ((up >= XDJ_HOT && up < XDJ_HOT + XDJ_HOT_PADS && d.over == Deck::Over::Hot) ||
+            (up >= XDJ_BEATLOOP && up < XDJ_BEATLOOP + XDJ_LOOP_KEYS && d.over == Deck::Over::Loop)) slipReturn();
         if (!e.pressed) break;
         const int tx = static_cast<int>(e.delta), ty = static_cast<int>(e.position);
         const bool listing = d.menuOpen || d.browsing;
-        const int hit = xdj_hit_test(tx, ty, listing);
+        const int hit = xdj_hit_test(tx, ty, xdj_mode(listing, d.perform, stems.state() != StemStream::kNone));
+        d.held = hit;
         auto press = [](deck::Type t, int16_t delta = 0) { deck::Event k{}; k.type = t; k.pressed = true; k.delta = delta; apply(k); };
         switch (hit) {
         case XDJ_LIST: {
@@ -1152,13 +1300,32 @@ void apply(const deck::Event &e)
             else { d.menuOpen = false; browseOpen(); }
             break;
         case XDJ_KEY_MENU: press(Type::Menu); break;
-        case XDJ_KEY_PERFORM:                    // the stem pads
-            d.perform = !d.perform;
+        case XDJ_KEY_PERFORM:                    // the stem pads; the XDJ-700's own screen, over a list too
+            if (kPerformKeys && listing) { d.browsing = d.menuOpen = false; d.perform = true; }
+            else d.perform = !d.perform;
+            if (!d.perform) modesOff();
             con_printf("deck: perform %s\n", d.perform ? "on" : "off");
             break;
         case XDJ_STEM: case XDJ_STEM + 1: case XDJ_STEM + 2: case XDJ_STEM + 3:
             if (d.perform) press(Type::Stem, static_cast<int16_t>(hit - XDJ_STEM + 1));
             break;
+        case XDJ_HOT: case XDJ_HOT + 1: case XDJ_HOT + 2: if (d.loaded) performHot(hit - XDJ_HOT); break;
+        case XDJ_HOT_REC: if (d.loaded) performRec(); break;
+        case XDJ_HOT_CALL: if (d.loaded) performCall(); break;
+        case XDJ_REV: if (d.loaded) performRev(); break;
+        case XDJ_QUANTIZE: press(Type::Quantize); break;
+        case XDJ_BEATLOOP: case XDJ_BEATLOOP + 1: case XDJ_BEATLOOP + 2:
+        case XDJ_BEATLOOP + 3: case XDJ_BEATLOOP + 4: case XDJ_BEATLOOP + 5: {
+            if (!d.loaded) break;
+            const double beats = xdj_loop_half_beats(hit - XDJ_BEATLOOP) * 0.5;
+            // The lit key leaves its loop: RELOOP/EXIT's place among the
+            // XDJ-700's panel bits isn't known yet (main/hid.cpp).
+            if (d.looping && d.loopBeats == beats) { press(Type::ReloopExit); con_printf("deck: beat loop off\n"); break; }
+            slipBegin(Deck::Over::Loop, 0);
+            deck::Event k{}; k.type = Type::BeatLoop; k.pressed = true; k.position = static_cast<float>(beats);
+            apply(k);
+            break;
+        }
         case XDJ_KEY_TAGLIST: press(Type::TagList); break;
         case XDJ_KEY_INFO:
             con_printf("deck: that screen isn't there yet\n");
@@ -1186,6 +1353,7 @@ void apply(const deck::Event &e)
             if (d.loaded && stream.frames() > 0) {
                 double frac = static_cast<double>(tx - xdj_overview.x0) / (xdj_overview.x1 - xdj_overview.x0);
                 frac = frac < 0 ? 0 : frac > 1 ? 1 : frac;
+                slipDrop();
                 seek(frac * stream.frames());
                 con_printf("deck: needle seek to %u ms\n", static_cast<unsigned>(d.pos * 1000.0 / rate()));
             }
@@ -1196,6 +1364,7 @@ void apply(const deck::Event &e)
     }
     case Type::Slip:                             // SLIP: shadow playhead runs on underneath
         if (e.pressed && d.loaded) {
+            if (d.slip) slipReturn();            // what plays over the background gives way to it
             d.slip = !d.slip;
             if (d.slip) d.slipPos = d.pos;
             con_printf("deck: slip %s\n", d.slip ? "on" : "off");
@@ -1205,6 +1374,7 @@ void apply(const deck::Event &e)
         if (e.pressed && d.loaded && !grid.empty()) {
             double nb = beatOf(d.pos) + e.delta;
             if (nb < 0) nb = 0;
+            slipDrop();
             seek(frameOf(nb));
             con_printf("deck: beat jump %+d -> beat %ld\n", static_cast<int>(e.delta), static_cast<long>(floor(beatOf(d.pos))) + 1);
         }
@@ -1254,9 +1424,12 @@ void service()
     }
     const int fs = prolink::takeFaderStart();
     if (fs && d.loaded) {
+        slipDrop();
         if (fs == 1 && !d.playing) { seek(d.cue); d.playing = true; d.previewing = false; }
         else if (fs == 2 && d.playing) { d.playing = false; seek(d.cue); dsp::flush(); }
     }
+    stream.setReverse(d.reverse && d.playing);   // frames behind the playhead, too
+    slipService();                               // a slip hot cue's or REV's beats run out
     syncUpdate();                                // match the master's tempo + phase
 
     // Auto tempo master: a CDJ playing with no master on the network takes it
@@ -1385,6 +1558,10 @@ View view()
     v.source = !d.loaded ? 0 : loaded_from ? 2 : 1;
     v.mem_n = 0;
     v.perform = d.perform;
+    v.hot_rec = d.hotRec; v.hot_call = d.hotCall; v.hot_new = d.hotNew; v.hot_saved = d.callLeft;
+    for (int k = 0; k < 3; k++) if (d.hotCall ? d.hotSaved[k].loop : d.hot[k].set && d.hot[k].loop) v.hot_loop |= static_cast<uint8_t>(1 << k);
+    v.loop_half_beats = d.looping && d.loopBeats >= 0.5 && d.loopBeats <= 64 ? static_cast<uint8_t>(d.loopBeats * 2) : 0;
+    v.quantize = d.quantize; v.grid = !grid.empty();
     v.phase_view = d.phaseView;
     v.phase_ours = v.phase_master = 0xFFFF;      // none, until the grid and a master say otherwise
     v.stems = stems.state() == StemStream::kAligning ? 1 : stems.state() == StemStream::kReady ? 2 : stems.state() == StemStream::kFailed ? 3 : 0;
@@ -1491,6 +1668,7 @@ Lamps lamps()
     l.sync = d.sync;
     l.slip = d.slip;
     l.master = prolink::isMaster();
+    l.quantize = d.quantize;
     return l;
 }
 
