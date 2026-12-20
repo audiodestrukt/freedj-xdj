@@ -320,6 +320,8 @@ test-emu:
 	BOARD=$(BOARD) python3 tools/test_nfs.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_nfs_freedj.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_dbserver.py $(B)/main.bin
+	BOARD=$(BOARD) python3 tools/test_link_share.py $(B)/main.bin
+	BOARD=$(BOARD) python3 tools/test_link_sync.py $(B)/main.bin
 	BOARD=$(BOARD) python3 tools/test_screen.py $(B)/main.bin
 endif
 

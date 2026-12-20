@@ -237,9 +237,12 @@ static void onStatus(const uint8_t* d, int n, uint32_t fromIp, int64_t now)
             takeMaster("handed over");
         // Two masters (each took it, neither hearing the other in time): the
         // newer claim, the higher sync counter, keeps it; the older yields.
-        if (p->master && s_weMaster && s_handoffTo != player && p->syncN > s_ourSyncN) {
+        // Equal counters (two decks that each played alone before they were
+        // joined, or that took it at once): the lower player number keeps it.
+        if (p->master && s_weMaster && s_handoffTo != player &&
+            (p->syncN > s_ourSyncN || (p->syncN == s_ourSyncN && player < s_player))) {
             s_weMaster = false;
-            note("player %u is master too, with a newer claim (sync %u > %u): yielding",
+            note("player %u is master too (sync %u, ours %u): yielding",
                  player, (unsigned)p->syncN, (unsigned)s_ourSyncN);
         }
         // The player we granted master to has claimed it: let go.
@@ -271,9 +274,11 @@ bool master(Master& out)
         if (p.master && now - p.statusUs < 2000000) m = &p;
         if (p.beatUs && now - p.beatUs < 2000000) { beaters++; beater = &p; }
     }
+    const bool claimed = m || (beater && now - beater->statusUs >= 2000000);
     if (!m && beaters == 1) m = beater;
     if (m) {
         out.present = true;
+        out.claimed = claimed;
         out.player = m->player;
         const bool fresh = m->beatUs && m->beatBpm > 0;
         // Status updates the tempo 5x a second, beats once per beat; prefer
@@ -411,12 +416,13 @@ static int buildStatus(uint8_t* p, const Ours& o, uint32_t counter)
     p[0x29] = o.loaded ? o.trackSlot : 0;
     p[0x2a] = o.loaded ? 0x01 : 0;
     if (o.loaded && o.trackId) put32(p + 0x2c, o.trackId);
-    // Our USB and SD slots read as empty. The template came from an XDJ with a
-    // stick in (0x6f = 0x00, "USB loaded"), so peers listed our USB under LINK
-    // and then failed to browse it ("link error"): we answer neither media
-    // queries nor the dbserver (TCP 12523). freedj-3000 serves its media; we don't.
+    // Our USB slot reads as loaded (0x6f = 0x00, as in the template, from an
+    // XDJ with a stick in) only when we serve the stick: without a dbserver
+    // (the ESP deck) peers listed our USB under LINK and then failed to browse
+    // it ("link error"). SD reads as empty.
     p[0x6a] = 0x04; p[0x6b] = 0x04;   // no USB / SD activity
-    p[0x6f] = 0x04; p[0x73] = 0x04;   // USB / SD local: no media
+    p[0x6f] = o.usbMedia ? 0x00 : 0x04;   // USB local: loaded, or no media
+    p[0x73] = 0x04;                   // SD local: no media
     p[0x75] = 0x00;                   // no Link media on our side
     p[0x7b] = !o.loaded ? 0x00 : o.emergencyLoop ? 0x12 : o.playing ? 0x03 : 0x05;
     memcpy(p + 0x7c, "0.1 ", 4);

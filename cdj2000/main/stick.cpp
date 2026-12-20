@@ -95,6 +95,17 @@ void walk(const std::string &dir, int depth, std::vector<std::string> &out)
     }
 }
 
+// A track the export doesn't name, served to linked players all the same: by
+// its file name, under an ID of ours above any of rekordbox's.
+void serve_unnamed(const char *audio, const char *anlz, float bpm)
+{
+    static uint32_t next_id = 0x40000000u;          // never used twice: a peer may still hold the last stick's
+    const char *slash = strrchr(audio, '/');
+    const char *const path = audio + 4;             // past "/usb"
+    dbserver::add_track(pdb::Track{next_id++, anlz[0] ? anlz + 4 : "", "", slash ? slash + 1 : audio, "", "", path, "", "",
+                                   static_cast<uint32_t>(bpm * 100.0f + 0.5f), 0, 0});
+}
+
 // Mount the stick and hand its tracks to the deck, the dbserver and NFS.
 bool scan()
 {
@@ -104,11 +115,15 @@ bool scan()
     // track by the ID a peer finds in the same export.pdb over NFS.
     struct Id { std::string anlz; uint32_t id; std::string key; };
     std::vector<Id> ids;
+    std::vector<std::string> named;                 // the export's audio, lower case: served under its own IDs
     const bool pdb = pdb::tracks("/usb/PIONEER/rekordbox/export.pdb", [&](const pdb::Track &t) {
         ids.push_back(Id{t.anlz, t.id, t.key});
+        named.push_back(lower(std::string("/usb") + t.path));
         dbserver::add_track(t);                     // what the dbserver serves of it
     });
     con_printf(pdb ? "usb: export.pdb, %d track%s\n" : "usb: no export.pdb\n", static_cast<int>(ids.size()), ids.size() == 1 ? "" : "s");
+    std::sort(named.begin(), named.end());
+    auto unnamed = [&](const char *audio) { return !std::binary_search(named.begin(), named.end(), lower(audio)); };
     int n = 0;
     std::vector<std::string> analysed;              // their audio, lower case, to leave out of the plain list
     rekordbox::scan("/usb", [&](const char *audio, const char *anlz, float bpm) {
@@ -118,6 +133,7 @@ bool scan()
         for (const auto &i : ids) if (!strcasecmp(i.anlz.c_str(), rel)) { id = i.id; key = i.key.c_str(); break; }
         con_printf("track %d: %s  (%.2f BPM; analysis %s; id %u%s%s)\n", ++n, audio, static_cast<double>(bpm), anlz, static_cast<unsigned>(id), key[0] ? "; key " : "", key);
         engine::add_track(audio, anlz, bpm, id, key);   // the first one is loaded
+        if (!id && unnamed(audio)) serve_unnamed(audio, anlz, bpm);
         analysed.push_back(lower(audio));
         return true;
     });
@@ -130,6 +146,7 @@ bool scan()
         if (std::binary_search(analysed.begin(), analysed.end(), lower(p))) continue;
         if (++m <= kPrinted) con_printf("track %d: %s  (no analysis)\n", n + m, p.c_str());
         engine::add_track(p.c_str(), "", 0.0f, 0, "");
+        if (unnamed(p.c_str())) serve_unnamed(p.c_str(), "", 0.0f);
     }
     if (m > kPrinted) con_printf("track ...: %d more\n", m - kPrinted);
     con_printf("usb: %d other audio file%s (MP3, WAV, FLAC) on the stick%s\n", m, m == 1 ? "" : "s",

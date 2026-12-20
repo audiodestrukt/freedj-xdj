@@ -17,6 +17,8 @@ namespace prolink {
 // The tempo master as last heard. All times are esp_timer microseconds.
 struct Master {
     bool    present = false;   // a master is on the network (status or beats seen recently)
+    bool    claimed = false;   // its status says master, or we have no status of it; false: only the
+                               // one player beating, and it says it isn't: the mastership is free
     uint8_t player = 0;
     float   bpm = 0;           // effective tempo: track BPM x pitch
     bool    beating = false;   // it sent a beat within the last two beat periods
@@ -41,6 +43,9 @@ struct Ours {
     // and its slot there (3 USB), named in our status as a CDJ does.
     uint8_t  trackPlayer = 0;
     uint8_t  trackSlot = 3;
+    // A stick is in our USB slot and we serve it (a dbserver and NFS): our
+    // status says so, and peers offer it under LINK.
+    bool     usbMedia = false;
     // The next beat as it will be heard, for our beat packets: when
     // (esp_timer us; 0 = none), its number and position in the bar.
     int64_t  nextBeatUs = 0;

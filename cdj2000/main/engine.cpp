@@ -15,6 +15,7 @@
 #include "wsola.h"
 #include "rekordbox.h"
 #include "prolink.h"
+#include "net.h"
 #include "dbserver.h"
 #include "pdb.h"
 #include "nfsc.h"
@@ -434,6 +435,25 @@ bool loadLink(int k)
     return true;
 }
 
+// Every linked player, by number.
+std::vector<prolink::Source> linkPlayers()
+{
+    prolink::Source all[8];
+    std::vector<prolink::Source> v(all, all + prolink::sources(all, 8));
+    std::sort(v.begin(), v.end(), [](const prolink::Source &a, const prolink::Source &b) { return a.player < b.player; });
+    return v;
+}
+// What the LINK key's list is made from, to see it change.
+std::string linkState()
+{
+    const uint32_t ip = net::ip();
+    std::string s(reinterpret_cast<const char *>(&ip), 4);
+    s += static_cast<char>(prolink::player());
+    for (const prolink::Source &p : linkPlayers()) { s += static_cast<char>(p.player); s += p.usb ? '+' : '-'; s += p.name; }
+    return s;
+}
+std::string linkSeen;            // as the list now shows it
+
 // The linked players with media to browse.
 int linkSources(prolink::Source *src, int max)
 {
@@ -696,25 +716,27 @@ double heardMs()
 }
 
 // BEAT SYNC: match the tempo master's effective BPM and pull our beats onto
-// its phase.  Recomputed every service pass while synced and playing; off when
+// its phase.  Recomputed every service pass while synced; off when
 // there is no master, or when we are the master.  Uses the heard position so
 // our audible beats line up with the master's (its beatUs is esp_timer =
 // tmu_us64, the same clock our beat packets use).
 void syncUpdate()
 {
     d.syncNudge = 0.0f;
-    if (!d.sync || !d.loaded || !d.playing || d.reverse || grid.empty()) return;
+    if (!d.sync || !d.loaded || grid.empty()) return;
     prolink::Master m;
-    if (!prolink::master(m) || !m.present || !m.beating || m.bpm <= 0) return;
+    if (!prolink::master(m) || !m.present || m.bpm <= 0) return;
     const double ms = heardMs();
     const double ourBpm = grid.bpmAt(ms);
     if (ourBpm <= 0) return;
     // Tempo: play our grid at the master's effective BPM (the fader is inert
-    // while synced).  Clamp to a sane varispeed range.
+    // while synced), also while either of us is paused, so the BPM shows it
+    // and PLAY starts at it.  Clamp to a sane varispeed range.
     double target = m.bpm / ourBpm;
     if (target < 0.5) target = 0.5;
     if (target > 2.0) target = 2.0;
     d.tempo = static_cast<float>(target);
+    if (!d.playing || d.reverse || !m.beating) return;
     // Phase: fraction of a beat we are into ours vs the master into its beat,
     // both at the same instant; nudge speed to drive the error to zero.
     const double periodUs = 60e6 / m.bpm;
@@ -739,6 +761,7 @@ void publish()
     o.trackId = d.loaded ? loaded_id : 0;
     o.trackPlayer = d.loaded ? loaded_from : 0;
     o.trackSlot = 3;                             // USB: ours, or the linked player's
+    o.usbMedia = !list.empty();                  // our stick's tracks, which dbserver and nfsd serve
     if (d.loaded && !grid.empty()) {
         const double ms = heardMs(), b = grid.beatAt(ms);
         o.trackBpm = grid.bpmAt(ms);
@@ -779,6 +802,7 @@ volatile LinkJob linkJob = LinkJob::None;
 uint8_t linkJobPlayer;
 int linkJobRow;
 void browseRebuild();
+void linkPrint();
 
 void linkList_fetch(uint8_t player)
 {
@@ -814,7 +838,7 @@ void linkList_fetch(uint8_t player)
     linkList.swap(got);
     con_printf("deck: browse LINK player %u, %d tracks by %s (%u ms)\n", player, static_cast<int>(linkList.size()), how,
                static_cast<unsigned>((tmu_us() - t0) / 1000));
-    if (waiting) { d.browseLink = player; d.selected = 0; browseRebuild(); }
+    if (waiting) { d.browseLink = player; d.selected = 0; browseRebuild(); linkPrint(); }
 }
 
 void linkWorker(void *)
@@ -924,7 +948,23 @@ void browseRebuild()
                 snprintf(label, sizeof label, "LINK %s (player %u)", src[i].name[0] ? src[i].name : "player", src[i].player);
                 browseRows.push_back({label, "LINK", 4, src[i].player});
             }
-            if (!n && d.browseSrc == 2) browseRows.push_back({"No linked media", "", 6, 0});
+            if (d.browseSrc == 2) {                   // the LINK key: who else is there, and that nobody is
+                const std::vector<prolink::Source> all = linkPlayers();
+                for (const prolink::Source &p : all) {
+                    if (p.usb) continue;
+                    char label[48];
+                    snprintf(label, sizeof label, "%s (player %u): no USB", p.name[0] ? p.name : "player", p.player);
+                    browseRows.push_back({label, "", 6, 0});
+                }
+                if (all.empty()) {                    // with our own address: two decks showing the same one can't hear each other
+                    const uint32_t ip = net::ip();
+                    char label[80];
+                    snprintf(label, sizeof label, "No other player heard (this is %u, %u.%u.%u.%u)", prolink::player(),
+                             static_cast<unsigned>(ip & 255), static_cast<unsigned>(ip >> 8 & 255), static_cast<unsigned>(ip >> 16 & 255), static_cast<unsigned>(ip >> 24));
+                    browseRows.push_back({label, "", 6, 0});
+                }
+                linkSeen = linkState();
+            }
         }
         std::vector<const PlNode *> kids;
         if (d.browseSrc != 2) for (const auto &nd : plTree) if (nd.parent == d.browseNode) kids.push_back(&nd);
@@ -948,6 +988,14 @@ void browseRebuild()
     if (d.selected < 0) d.selected = 0;
     d.browseTop = 0;
 }
+// The LINK list on the console: what is on its screen.
+void linkPrint()
+{
+    if (d.browseSrc != 2) return;
+    std::string s;
+    for (int i = 0; i < static_cast<int>(browseRows.size()) && i < kBrowseRowsMax; i++) s += (i ? " | " : "") + browseRows[i].label;
+    con_printf("deck: list:%s\n", s.c_str());
+}
 void browseScroll()
 {
     if (d.selected < d.browseTop) d.browseTop = d.selected;
@@ -963,6 +1011,15 @@ void browseRefresh()
     d.browseTop = top;
     browseScroll();
 }
+// The LINK key's list while it is open: players and their sticks come and go.
+void linkWatch()
+{
+    if (!d.browsing || d.browseSrc != 2 || d.browseLink || !d.browseTree) return;
+    if (browseRows.size() == 1 && browseRows[0].label == "Loading...") return;   // a player's tracks on their way
+    if (linkState() == linkSeen) return;
+    browseRefresh();
+    linkPrint();
+}
 // Open the list at its root: everything (BROWSE), our stick (the USB key)
 // or the linked players' media (the LINK key), as the unit's source keys.
 void browseOpen(uint8_t src = 0)
@@ -974,6 +1031,7 @@ void browseOpen(uint8_t src = 0)
     d.browsing = true; d.menuOpen = false; d.browseNode = 0; d.browseLink = 0; d.selected = 0;
     browseRebuild();
     con_printf("deck: browse %s, %d rows\n", src == 3 ? "TAG LIST" : src == 2 ? "LINK" : src == 1 ? "USB" : "all", static_cast<int>(browseRows.size()));
+    linkPrint();
 }
 void browseActivate(int row)
 {
@@ -1428,6 +1486,7 @@ void service()
         if (fs == 1 && !d.playing) { seek(d.cue); d.playing = true; d.previewing = false; }
         else if (fs == 2 && d.playing) { d.playing = false; seek(d.cue); dsp::flush(); }
     }
+    linkWatch();
     stream.setReverse(d.reverse && d.playing);   // frames behind the playhead, too
     slipService();                               // a slip hot cue's or REV's beats run out
     syncUpdate();                                // match the master's tempo + phase
@@ -1436,7 +1495,7 @@ void service()
     // for itself after ~2 s (prolink then seizes, nobody having it).
     if (d.playing && !prolink::isMaster()) {
         prolink::Master m;
-        const bool hasMaster = prolink::master(m) && m.present;
+        const bool hasMaster = prolink::master(m) && m.present && m.claimed;
         const int64_t now = tmu_us64();
         if (hasMaster) d.aloneSince = 0;
         else if (!d.aloneSince) d.aloneSince = now;
