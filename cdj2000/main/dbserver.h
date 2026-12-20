@@ -12,8 +12,10 @@
 // Served: the root menu (TRACK, PLAYLIST, FILENAME), all tracks, file
 // names, the playlist tree and its playlists, a track's metadata and info
 // (its path, for NFS), beat grid and overview waveform from its ANLZ file,
-// and an empty cue list.  Asked for anything else, it answers as a player
-// with no such data does ("no data", or 0x4003 for a menu).
+// and an empty cue list.  Tracks the export doesn't name (plain audio files)
+// are served by file name, under IDs of ours (main/stick.cpp).  Asked for
+// anything else, it answers as a player with no such data does ("no data",
+// or 0x4003 for a menu).
 #pragma once
 #include <stdint.h>
 #include "pdb.h"

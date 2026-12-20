@@ -83,6 +83,7 @@ bool get_fh(Reader &r, Handle &h)
 {
     const uint8_t *f = r.fixed(32);
     if (!f || memcmp(f, "FDJ2", 4)) return false;
+    if (!fat::mounted()) return false;              // the stick was pulled: every handle is stale
     h = Handle{be32(f + 4), be32(f + 8), f[12] != 0, be32(f + 13)};
     return true;
 }
