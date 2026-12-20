@@ -10,7 +10,10 @@ first.  On the second, by the touch screen alone:
   - one of each loads and plays, over the network, while the first deck plays
     its own stick;
   - the first deck, the other having no stick, says that under LINK;
-  - the stick pulled out of the first: the second's LINK list loses it.
+  - the stick pulled out of the first while the second plays from it: the
+    first doesn't fault (its NFS server refuses the reads still coming, where
+    it divided by the cluster size of a stick no longer there), the second
+    plays on what it holds, and its LINK list loses the stick.
 
   BOARD=xdj700 python3 tools/test_link_share.py build-xdj700/main.bin
 """
@@ -70,7 +73,7 @@ def main(image):
     where = "/PIONEER/USBANLZ/P001/00000001/ANLZ0000.DAT"
     make_image(stick, {"/Contents/boxed.wav": tone, where: anlz("/Contents/boxed.wav", 120.0, beats=60),
                        "/PIONEER/rekordbox/export.pdb": export_pdb([(41, "/Contents/boxed.wav", where, "Boxed")]),
-                       accented: tone, "/plain.wav": tone})
+                       accented: tone, "/plain.wav": wav(120)})     # long: still being read when the stick goes
     seg = Segment()
     fails, decks = [], []
     def check(name, ok, detail=""):
@@ -115,7 +118,7 @@ def main(image):
         check("the first says the second has no stick", tap(a, *LINK_KEY, r"deck: browse LINK") and listed(a, r"\(player \d\): no USB"))
         a.send(PLAY); check("the first plays its own stick", wait(a, r"deck: play at", 5))
 
-        for n, (label, file) in enumerate((("Boxed", "boxed.wav"), ("plain", "plain.wav"), ("vu", "vu.wav"))):
+        for n, (label, file) in enumerate((("Boxed", "boxed.wav"), ("vu", "vu.wav"), ("plain", "plain.wav"))):
             if n: tap(b, *LINK_KEY, r"deck: browse LINK")
             mark = len(b.out)
             row(b, "LINK ", r"deck: browse LINK player \d, 3 tracks")
@@ -124,17 +127,25 @@ def main(image):
             row(b, label, r"deck: browse load")
             check(f"... and loads {label} over the network", wait(b, r"deck: LINK loaded in", 30, mark) and file in b.out[mark:])
             b.send(PLAY); check(f"... {label} plays", wait(b, r"deck: play at", 5, mark))
-            pos = r"deck: [^\n]*?\s([\d.]+)/30\.0 s[^\n]*playing"
+            pos = r"deck: [^\n]*?\s([\d.]+)/(?:30|120)\.0 s[^\n]*playing"
             first = wait(b, pos, 20, mark)
             at = len(b.out); second = wait(b, pos, 20, at)
             check("... and its playhead moves", first and second and float(second.group(1)) > float(first.group(1)),
                   f"{first and first.group(1)} -> {second and second.group(1)} s")
-            b.send(PLAY); pump(0.5)
+            if label != "plain": b.send(PLAY); pump(0.5)      # plain plays on, into the pull
         check("the first played on", "playing" in a.out[-3000:])
 
         tap(b, *LINK_KEY, r"deck: browse LINK"); mark = len(b.out)
         a.monitor("device_del stk")
-        check("the stick pulled out of the first leaves the second's list", listed(b, r"\(player \d\): no USB", 15, mark))
+        check("the stick pulled out of the first while the second plays from it", wait(a, r"usb: stick removed", 10))
+        win = re.search(r"I \(stream\) window [\d.]+ MB = (\d+) s", b.out)
+        if win and int(win.group(1)) < 120:     # the XDJ-700: still reading the 120 s track when the stick goes
+            check("... the second's reads after it are refused", wait(b, r"nfsc: READ at \d+ refused", 15, mark))
+        else:                                   # the MK2 holds all 120 s by then: nothing left to read
+            print(f"ok   ... the second holds the whole track, nothing left to read  ({win and win.group(1)} s window)")
+        check("... it leaves the second's list", listed(b, r"\(player \d\): no USB", 15, mark))
+        at = len(b.out)
+        check("... and the second plays on what it holds", wait(b, r"deck: plain\.wav [^\n]*playing", 10, at))   # its length now what it holds
         for d in decks: check(f"no fault ({d.name})", "fatal" not in d.out and "BL-masked" not in open(d.log).read())
     except Exception as e:
         check(f"no exception ({type(e).__name__}: {e})", False)

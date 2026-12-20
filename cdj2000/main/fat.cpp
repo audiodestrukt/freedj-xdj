@@ -60,6 +60,7 @@ bool same(const char *a, const char *b, int bn)
 // The 32-byte entry at a position in a directory; null at its end.
 const uint8_t *entry_at(const Dir &d, uint32_t index)
 {
+    if (!spc) return nullptr;                       // unmounted: no cluster size to divide by
     uint32_t lba;
     if (d.fixed_root) {
         if (index >= root_entries) return nullptr;
@@ -193,6 +194,7 @@ bool lookup(uint32_t dir_cluster, const char *name, Dirent &e)
     return false;
 }
 
+bool mounted() { return spc != 0; }
 uint32_t cluster_bytes() { return spc * 512; }
 uint32_t total_clusters() { return clusters; }
 
@@ -208,6 +210,7 @@ int read(File &f, void *dst, uint32_t n)
 {
     uint8_t *out = static_cast<uint8_t *>(dst);
     const uint32_t csize = spc * 512;
+    if (!csize) return -1;                          // unmounted (the stick pulled): an error, not a division by 0
     if (f.pos >= f.size) return 0;
     if (n > f.size - f.pos) n = f.size - f.pos;
     uint32_t done = 0;
@@ -247,7 +250,7 @@ struct Bg { File f; uint32_t start, at, end; uint8_t *out; bool busy, usb; } bg;
 
 bool read_begin(File &f, uint32_t pos, uint32_t n, uint8_t *dst, uint32_t &skip)
 {
-    if (bg.busy || !n || pos + n > f.size || (reinterpret_cast<uintptr_t>(dst) & 3)) return false;
+    if (!spc || bg.busy || !n || pos + n > f.size || (reinterpret_cast<uintptr_t>(dst) & 3)) return false;
     bg.f = f;
     bg.start = bg.at = pos & ~511u;
     bg.end = (pos + n + 511) & ~511u;
