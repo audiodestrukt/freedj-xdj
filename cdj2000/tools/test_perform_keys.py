@@ -24,6 +24,7 @@ A_MS, B_MS, B_END = 8000, 16000, 18000  # track 1's saved hot cues: A a cue, B a
 TAP = TAPS.get(BOARD, {})
 LAMP_Y = 270                            # the hot cue pads' lamps
 OFF_KEY = (700, 200)                    # nothing there
+CTL_DSP, RING_DSP, RING = 0x11818F00, 0x11819000, 8192      # dsp/stems/shared.h DSPX_CTL, DSPX_RING; its words
 
 
 def wav(seconds):
@@ -250,11 +251,28 @@ def back(turns):
             d.pump(1.5); m = d.tap("rev_key", r"deck: reverse on at (\d+) ms"); t0 = time.monotonic()
             c("forwards again", m is not None and ms(m) > ms(n), f"{ms(n)} -> {ms(m)} ms")
             realtime_check(c, "... by 1 s and more", False, m is not None and ms(m) > ms(n) + 1000, f"{ms(n)} -> {ms(m)} ms")
+        # On until the deck says it is half a second before the jump (it reports
+        # every 5 s): a slow one takes longer, one standing still at the start
+        # of what was decoded never gets there.
+        mark, past = len(d.out), min(ms(m), 48000) - 500
         d.pump(3.0)
+        def reported(): return [float(x) * 1000 for x in re.findall(r"deck: 01 trk\.\w+\s+([\d.]+)/", d.out[mark:])]
+        while time.monotonic() - t0 < 30 and not any(x < past for x in reported()): d.pump(0.1)
         ran = time.monotonic() - t0
+        c("it goes on backwards, past where it jumped to", any(x < past for x in reported()), f"{ms(m)} -> {reported()} ms in {ran:.0f} s")
         d.monitor("quit"); d.p.wait(timeout=20); d.pump(0.1)
         l2 = open(os.path.join(d.dump, "l2.bin"), "rb").read()
         w = struct.unpack_from(f"<{4 * HALF}I", l2, PP_DSP - L2_BASE)
+        # What the DSP made last, in the ring the DAC's buffer is filled from:
+        # the track's frames, backwards, at any speed. (The DAC is clocked
+        # always: on a starved runner that ring runs dry, and the DAC's buffer
+        # is silence.)
+        wr, rd = struct.unpack_from("<2I", l2, CTL_DSP + 4 - L2_BASE)
+        ring = struct.unpack_from(f"<{RING}I", l2, RING_DSP - L2_BASE)
+        rw = [ring[(wr - 4 * HALF + k) % RING] >> SHIFT & 0xFFFF for k in range(4 * HALF)]
+        made = [rw[2 * k] + ((rw[2 * k + 1] - 4096) // 1021 << 16) for k in range(2 * HALF)]
+        c("the DSP makes the track's own frames, backwards, none missing", all(made[k] == made[0] - k for k in range(2 * HALF)),
+          f"{made[0]}..{made[-1]}, {(wr - rd) % RING // 2} frames waiting for the DAC")
         at = []
         for half in (0, 1):
             hw = [v >> SHIFT & 0xFFFF for v in w[2 * HALF * half:2 * HALF * (half + 1)]]
@@ -262,17 +280,13 @@ def back(turns):
             new = next((k for k in range(HALF) if num[k] != num[0] - k), HALF)
             # (stopped as the DSP refills this half, what is left of it is the one before last)
             at.append(num[0] if all(num[k] == num[0] - k + 2 * HALF for k in range(new, HALF)) else None)
-        # Both halves are the track's frames: off CI.  At any speed, one: on a
-        # starved runner the other can be caught mid-refill or run dry.
-        c("and the DAC gets the track's own frames, backwards", any(x is not None for x in at), f"halves from {at}")
-        realtime_check(c, "... in both halves, none missing", False, None not in at, f"halves from {at}")
-        if any(x is not None for x in at):
-            want, pos = ms(m) - ran * 1000, next(x for x in at if x is not None) / 44.1
-            # At any speed: back from where REV began, and no further than
-            # real time allows.  Where exactly is in host time (deck_time.py):
-            # strict off CI, skipped on a runner, where the deck falls behind.
-            c("backwards from where REV began, no faster than real time", want - 700 < pos < ms(m), f"{pos:.0f} ms, between {want:.0f} and {ms(m)}")
-            realtime_check(c, "from where it should be by then", False, abs(pos - want) < 700, f"{pos:.0f} ms, {want:.0f} expected")
+        realtime_check(c, "and the DAC gets them, in both halves of its buffer", False, None not in at, f"halves from {at}")
+        # At any speed: back from where REV began, and no further than real
+        # time allows.  Where exactly is in host time (deck_time.py): strict
+        # off CI, skipped on a runner, where the deck falls behind.
+        want, pos = ms(m) - ran * 1000, made[-1] / 44.1
+        c("backwards from where REV began, no faster than real time", want - 700 < pos < ms(m), f"{pos:.0f} ms, between {want:.0f} and {ms(m)}")
+        realtime_check(c, "from where it should be by then", False, abs(pos - want) < 700, f"{pos:.0f} ms, {want:.0f} expected")
         d.no_fault()
     return go
 

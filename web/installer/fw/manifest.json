@@ -1,8 +1,8 @@
 {
- "commit": "c173ef1795d67bb548ef48da9e98033e8d5e0c23",
- "built": "2026-12-17",
+ "commit": "6ebc045ca5a337edaea9eb0cf28b4842561c32d9",
+ "built": "2026-12-19",
  "board": "xdj1000mk2",
  "stock": "1.45",
- "image_bytes": 942020,
- "image_hash": 1282696772
+ "image_bytes": 946868,
+ "image_hash": 3381320203
 }
